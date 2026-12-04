@@ -46,10 +46,9 @@ impl EscapedText {
             return full;
         }
         if max_chars <= 3 {
-            let truncated: String = full.0.chars().take(max_chars).collect();
-            return Self(truncated);
+            return Self(take_whole_escapes(&full.0, max_chars).to_owned());
         }
-        let mut truncated: String = full.0.chars().take(max_chars - 3).collect();
+        let mut truncated = take_whole_escapes(&full.0, max_chars - 3).to_owned();
         truncated.push_str("...");
         Self(truncated)
     }
@@ -64,6 +63,31 @@ impl EscapedText {
 impl fmt::Display for EscapedText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// Takes at most `n` chars of escaped text without splitting an escape
+/// sequence, so a cut never leaves an ambiguous fragment like `\x1`.
+fn take_whole_escapes(escaped: &str, n: usize) -> &str {
+    let end = escaped
+        .char_indices()
+        .nth(n)
+        .map_or(escaped.len(), |(i, _)| i);
+    // Every `\` in escaped text starts a sequence (a literal backslash is
+    // itself `\x5c`), so only the last one before the cut can be split.
+    match escaped[..end].rfind('\\') {
+        Some(i) if i + escape_len(&escaped[i..]) > end => &escaped[..i],
+        _ => &escaped[..end],
+    }
+}
+
+/// Byte length of the ASCII escape sequence at the start of `rest`:
+/// `\u{...}` up to its closing brace, otherwise `\xHH`.
+fn escape_len(rest: &str) -> usize {
+    if rest.starts_with("\\u{") {
+        rest.find('}').map_or(rest.len(), |p| p + 1)
+    } else {
+        4
     }
 }
 
@@ -171,6 +195,27 @@ mod tests {
     fn escapes_literal_backslash_to_keep_output_unambiguous() {
         let escaped = EscapedText::from_untrusted(b"\\x1b");
         assert_eq!(escaped.as_str(), "\\x5cx1b");
+    }
+
+    #[test]
+    fn bounding_never_splits_an_escape_sequence() {
+        // ESC escapes to the 4-char `\x1b`; a 7-char bound would cut inside it.
+        let hex = EscapedText::from_untrusted_bounded(b"ab\x1bcdef", 7);
+        assert_eq!(hex.as_str(), "ab...");
+
+        // U+202E escapes to the 8-char `\u{202e}`; the cut lands inside it.
+        let uni = EscapedText::from_untrusted_bounded("a\u{202E}bcdef".as_bytes(), 8);
+        assert_eq!(uni.as_str(), "a...");
+
+        // Sequence fully inside the bound is kept.
+        let kept = EscapedText::from_untrusted_bounded(b"\x1bcdefgh", 8);
+        assert_eq!(kept.as_str(), "\\x1bc...");
+
+        let tiny = EscapedText::from_untrusted_bounded(b"a\x1b", 3);
+        assert_eq!(tiny.as_str(), "a");
+        for (t, max) in [(&hex, 7), (&uni, 8), (&kept, 8), (&tiny, 3)] {
+            assert!(t.as_str().chars().count() <= max);
+        }
     }
 
     #[test]
