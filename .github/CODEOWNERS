@@ -1,0 +1,12 @@
+# Sensitive policy, supply-chain, database, and test files (ADR-0007 / ADR-0010)
+/clippy.toml @Dani1lopez
+/deny.toml @Dani1lopez
+/.github/ @Dani1lopez
+/db/ @Dani1lopez
+/tests/ @Dani1lopez
+/Cargo.toml @Dani1lopez
+/Cargo.lock @Dani1lopez
+/AGENTS.md @Dani1lopez
+/SECURITY.md @Dani1lopez
+/.gitignore @Dani1lopez
+/.gitattributes @Dani1lopez

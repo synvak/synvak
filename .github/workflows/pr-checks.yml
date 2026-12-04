@@ -1,0 +1,48 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, edited, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-title:
+    name: conventional-title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|db|docs|ci|chore|refactor|test)(\([a-z0-9-]+\))?!?: .+'
+          if ! printf '%s' "$PR_TITLE" | grep -qE "$re"; then
+            echo "ERROR: PR title must follow Conventional Commits: $PR_TITLE" >&2
+            exit 1
+          fi
+
+  no-ai-attribution:
+    name: no-ai-attribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Check commits and PR metadata for AI attribution
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pattern='(Co-Authored-By:|Generated (by|with)|Signed-off-by:.*(Claude|Gemini|Copilot|ChatGPT|Antigravity))'
+          if git log --format=%B "$BASE_SHA..$HEAD_SHA" | grep -iE "$pattern"; then
+            echo "ERROR: AI attribution or Co-Authored-By trailer found in commit messages" >&2
+            exit 1
+          fi
+          if printf '%s\n%s' "$PR_TITLE" "$PR_BODY" | grep -iE 'Co-Authored-By:|Generated (by|with) (AI|Claude|Gemini|Copilot|ChatGPT)'; then
+            echo "ERROR: AI attribution found in PR title or body" >&2
+            exit 1
+          fi
