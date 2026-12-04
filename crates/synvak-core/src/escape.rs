@@ -1,0 +1,163 @@
+use std::fmt;
+use std::fmt::Write as _;
+
+/// Untrusted repository text sanitized for terminal, JSON, and CI log output (X20).
+///
+/// Renderers accept `EscapedText` exclusively so unescaped repository strings
+/// cannot reach `stdout` or forge UIs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EscapedText(String);
+
+impl EscapedText {
+    /// Escapes untrusted bytes into a terminal- and CI-safe string.
+    ///
+    /// Invalid UTF-8 sequences are replaced with `U+FFFD` before escaping.
+    #[must_use]
+    pub fn from_untrusted(bytes: &[u8]) -> Self {
+        let lossy = String::from_utf8_lossy(bytes);
+        let mut out = String::with_capacity(lossy.len());
+
+        for ch in lossy.chars() {
+            if is_dangerous_char(ch) {
+                push_escaped_char(&mut out, ch);
+            } else {
+                out.push(ch);
+            }
+        }
+
+        Self(neutralize_workflow_commands(&out))
+    }
+
+    /// Escapes untrusted bytes and bounds the resulting text to `max_chars` characters.
+    #[must_use]
+    pub fn from_untrusted_bounded(bytes: &[u8], max_chars: usize) -> Self {
+        let full = Self::from_untrusted(bytes);
+        if full.0.chars().count() <= max_chars {
+            return full;
+        }
+        if max_chars <= 3 {
+            let truncated: String = full.0.chars().take(max_chars).collect();
+            return Self(truncated);
+        }
+        let mut truncated: String = full.0.chars().take(max_chars - 3).collect();
+        truncated.push_str("...");
+        Self(truncated)
+    }
+
+    /// Returns the escaped string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for EscapedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn push_escaped_char(out: &mut String, ch: char) {
+    let code = ch as u32;
+    if code <= 0xFF {
+        let _ = write!(out, "\\x{code:02x}");
+    } else {
+        let _ = write!(out, "\\u{{{code:04x}}}");
+    }
+}
+
+fn is_dangerous_char(ch: char) -> bool {
+    let code = ch as u32;
+    matches!(
+        code,
+        0x0000..=0x001F // C0 controls (ESC, CR, BS, LF, etc.)
+            | 0x007F..=0x009F // DEL and C1 controls (8-bit CSI/OSC 52)
+            | 0x00AD // Soft hyphen (Default_Ignorable)
+            | 0x034F // Combining grapheme joiner
+            | 0x061C // Arabic letter mark (Bidi_Control)
+            | 0x115F..=0x1160 // Hangul fillers
+            | 0x17B4..=0x17B5 // Khmer vowel inherent
+            | 0x180B..=0x180F // Mongolian free variation selectors
+            | 0x200B..=0x200F // ZWSP, ZWNJ, ZWJ, LRM, RLM
+            | 0x2028..=0x202E // Line/Paragraph sep + Bidi embeddings/overrides
+            | 0x2060..=0x206F // Word joiner, invisible ops, Bidi isolates
+            | 0x3164 // Hangul filler
+            | 0xFE00..=0xFE0F // Variation selectors
+            | 0xFEFF // BOM / ZWNBSP
+            | 0xFFA0 // Halfwidth Hangul filler
+            | 0xFFF0..=0xFFF8 // Interlinear annotation controls
+            | 0xE0000..=0xE0FFF // Tag characters (Unicode Tags block)
+    )
+}
+
+fn neutralize_workflow_commands(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < input.len() {
+        if bytes[i..].starts_with(b"::") {
+            out.push_str("\\x3a\\x3a");
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = [bytes[i + 1], bytes[i + 2]];
+            if hex.eq_ignore_ascii_case(b"0A") || hex.eq_ignore_ascii_case(b"0D") || hex == *b"25" {
+                out.push_str("\\x25");
+                i += 1;
+                continue;
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EscapedText;
+
+    #[test]
+    fn escapes_c0_del_c1_and_line_separators() {
+        let payload = b"a\x1b[31mred\r\x7fb\xc2\x9d52;c;YQ==\xc2\x9c\xe2\x80\xa8c";
+        let escaped = EscapedText::from_untrusted(payload);
+        assert_eq!(
+            escaped.as_str(),
+            "a\\x1b[31mred\\x0d\\x7fb\\x9d52;c;YQ==\\x9c\\u{2028}c"
+        );
+    }
+
+    #[test]
+    fn escapes_bidi_and_default_ignorable_controls() {
+        let payload = "safe\u{202E}evil\u{200B}\u{2066}x\u{E0041}".as_bytes();
+        let escaped = EscapedText::from_untrusted(payload);
+        assert_eq!(
+            escaped.as_str(),
+            "safe\\u{202e}evil\\u{200b}\\u{2066}x\\u{e0041}"
+        );
+    }
+
+    #[test]
+    fn neutralizes_github_workflow_commands() {
+        let payload = b"::error::spoofed%0A%0d%25";
+        let escaped = EscapedText::from_untrusted(payload);
+        assert_eq!(
+            escaped.as_str(),
+            "\\x3a\\x3aerror\\x3a\\x3aspoofed\\x250A\\x250d\\x2525"
+        );
+    }
+
+    #[test]
+    fn bounds_long_text_with_ellipsis() {
+        let bounded = EscapedText::from_untrusted_bounded(b"abcdefghij", 7);
+        assert_eq!(bounded.as_str(), "abcd...");
+        assert_eq!(bounded.as_str().chars().count(), 7);
+    }
+}
