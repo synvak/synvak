@@ -9,5 +9,9 @@ homepage.workspace = true
 authors.workspace = true
 description = "Open database loader and schema types for synvak"
 
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+
 [lints]
 workspace = true
