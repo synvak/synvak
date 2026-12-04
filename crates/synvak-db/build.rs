@@ -33,9 +33,17 @@ fn main() {
 fn collect_toml(root: &Path, dir: &Path, files: &mut Vec<(String, String)>) {
     let read = fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
     for item in read {
-        let path = item.expect("directory entry").path();
-        if path.is_dir() {
+        let item = item.expect("directory entry");
+        let path = item.path();
+        // `DirEntry::file_type` does not follow symlinks: a link could point
+        // outside the repository, which ADR-0007 forbids build.rs to read.
+        let kind = item.file_type().expect("file type");
+        if kind.is_symlink() {
+            panic!("symlink not allowed in db/entries: {}", path.display());
+        } else if kind.is_dir() {
             collect_toml(root, &path, files);
+        } else if path.file_name().is_some_and(|n| n == ".gitkeep") {
+            continue;
         } else if path.extension().is_some_and(|ext| ext == "toml") {
             let rel = path.strip_prefix(root).expect("path under root");
             // Forward slashes keep the relative name OS-independent.
@@ -46,6 +54,9 @@ fn collect_toml(root: &Path, dir: &Path, files: &mut Vec<(String, String)>) {
                 .join("/");
             // Not canonicalized: on Windows that yields a verbatim `\\?\` path.
             files.push((rel, path.to_str().expect("UTF-8 path").to_owned()));
+        } else {
+            // Fail closed: a typo like `entry.tml` must not silently drop an entry.
+            panic!("unexpected file in db/entries: {}", path.display());
         }
     }
 }

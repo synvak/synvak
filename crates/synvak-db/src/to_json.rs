@@ -75,7 +75,7 @@ fn tool(t: &Tool) -> Json {
 fn matcher(m: &Matcher) -> Json {
     let mut o = Obj::new();
     let kind = match m {
-        Matcher::FilePresence => "file_presence",
+        Matcher::FilePresence {} => "file_presence",
         Matcher::KeyExists { selector } => {
             o.insert("selector", strs(selector));
             "key_exists"
