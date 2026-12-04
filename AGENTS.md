@@ -64,6 +64,6 @@ Run all checks locally before opening or updating a PR:
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --workspace --locked
-cargo deny check --all-features
+cargo deny --all-features check
 bash scripts/check-file-lines.sh
 ```
