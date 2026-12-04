@@ -10,7 +10,7 @@ authors.workspace = true
 description = "Deterministic analysis engine for synvak"
 
 [dependencies]
-synvak-db = { path = "../synvak-db" }
+synvak-db = { version = "0.1.0", path = "../synvak-db" }
 
 [lints]
 workspace = true
