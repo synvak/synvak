@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --workspace --locked
+
+  determinism-matrix:
+    name: determinism-matrix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Run binary under hostile env permutations
+        shell: bash
+        run: |
+          cargo build --release --locked -p synvak-cli
+          TZ=UTC LC_ALL=C ./target/release/synvak > out-utc.bin
+          TZ=America/Los_Angeles LC_ALL=tr_TR.UTF-8 ./target/release/synvak > "out-${{ matrix.os }}.bin"
+          cmp -s out-utc.bin "out-${{ matrix.os }}.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: determinism-${{ matrix.os }}
+          path: out-${{ matrix.os }}.bin
+
+  determinism-cross-os:
+    name: determinism-cross-os
+    needs: determinism-matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: determinism-*
+          merge-multiple: true
+      - name: Verify identical SHA-256 across Linux, macOS, and Windows
+        run: |
+          sha256sum out-ubuntu-latest.bin out-macos-latest.bin out-windows-latest.bin
+          cmp -s out-ubuntu-latest.bin out-macos-latest.bin
+          cmp -s out-ubuntu-latest.bin out-windows-latest.bin
+
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          arguments: --all-features
+
+  file-size-limit:
+    name: file-size-limit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/check-file-lines.sh
+
+  no-private-files:
+    name: no-private-files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check tracked paths against private/agent/secret patterns
+        run: |
+          forbidden_re='^(contexto|research_notes|reports|\.engram|\.codegraph|scratch|tmp)/|(^|/)(\.claude|\.gemini|\.cursor|\.codex|\.windsurf|\.copilot|\.aider|\.continue|\.roo|\.cline|\.kiro|\.trae|\.orca|\.opencode|\.agents|\.antigravity|AGENTS\.local\.md|CLAUDE.*\.md|GEMINI.*\.md|\.env(\..*)?|\.envrc|\.cargo/(credentials|config\.toml|config))(/|$)|\.(pem|key|p12|pfx|jks|keystore|minisign|kdbx?)$'
+          bad=$(git ls-files | grep -iE "$forbidden_re" || true)
+          if [ -n "$bad" ]; then
+            echo "ERROR: forbidden private/agent/secret files tracked:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+      - name: Check tracked files for private key headers
+        run: |
+          if git grep -I -E '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' -- ':!db/fixtures/**'; then
+            echo "ERROR: private key header detected in tracked file" >&2
+            exit 1
+          fi
