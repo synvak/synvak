@@ -23,7 +23,7 @@
 ### 3. `main` Protection (GitHub Rulesets) & `CODEOWNERS`
 - Block direct pushes, force-pushes, and branch deletion on `main`.
 - **Required Status Checks:** `fmt`, `clippy` (with `disallowed-types`/`methods`), `test` (Linux/macOS/Windows), `determinism-cross-os`, `db-validate`, `file-size-limit (≤ 350)`, `cargo-deny`, `no-private-files`, `conventional-title`, `no-ai-attribution` (plus dogfooding `synvak diff` from v0.2).
-- **`CODEOWNERS` mandatory review** on `clippy.toml`, `deny.toml`, `.github/**`, `db/**`, `tests/**`, `Cargo.toml`, `Cargo.lock`, `AGENTS.md`, `SECURITY.md`, `.gitignore`, and `.gitattributes`.
+- **`CODEOWNERS`** covers `clippy.toml`, `deny.toml`, `.github/**`, `db/**`, `tests/**`, `Cargo.toml`, `Cargo.lock`, `AGENTS.md`, `SECURITY.md`, `.gitignore`, and `.gitattributes`. *Require review from Code Owners* is enabled in the Ruleset only once the project has ≥ 2 maintainers (GitHub forbids self-approval, so a solo maintainer would be blocked or forced to bypass). Until then, the `review:*` labels and the PR checklist are mandatory and the maintainer explicitly self-reviews every flagged PR.
 
 ### 4. Label Taxonomy (Compact, ~15 Labels)
 - **Type:** `type:bug`, `type:feat`, `type:db-entry`, `type:false-positive`, `type:security`, `type:docs`.

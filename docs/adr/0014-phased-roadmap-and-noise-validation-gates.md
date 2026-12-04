@@ -11,10 +11,10 @@
 
 ### 1. Six Balanced Product Phases to `v1.0.0`
 - **Phase 1 (`v0.1.0`) — Foundation + `db/` v1 + `audit` & `diff` (autorun):**
-  - 3-crate workspace scaffolding, cross-OS CI + determinism matrix + `cargo-deny` + SHA-256 git fixture + `.gitignore` + `.gitattributes` + `AGENTS.md` + `SECURITY.md`.
-  - `db/` v1 (~15–20 highest-impact entries with primary evidence + inert virtual-tree fixtures + compiled signed `synvak-db.json`).
+  - 3-crate workspace scaffolding, cross-OS CI + determinism matrix + `cargo-deny` + SHA-256 repo fail-closed rejection test + `.gitignore` + `.gitattributes` + `AGENTS.md` + `SECURITY.md`.
+  - `db/` v1 (~15–20 highest-impact entries with primary evidence + inert virtual-tree fixtures + build-generated `synvak-db.json`).
   - Unified `diff(base, head)` engine exposing `audit`, `diff` (autorun `db/`, A7 modes, X6 symlinks, X20 `EscapedText`, X22 JSONC/duplicate keys, X25 direct indirection, D2 sensitive filenames), and `explain`, with `text` + `json` outputs.
-  - Distribution: signed GitHub Releases (Linux/macOS/Windows) + `synvak-db.json` + `cargo-binstall`.
+  - Distribution: GitHub Releases (Linux/macOS/Windows) with `SHA256SUMS` + artifact attestations + `synvak-db.json` + `cargo-binstall`.
 - **Phase 2 (`v0.2.0`) — Daily Workflow (`watch` + `pre-commit`) + Guardrails (Family C) + `BaseConfig`:**
   - `synvak watch` (local post-merge/post-checkout/post-rewrite hook on Tier 1 < 150 ms directly addressing VS Code #342836 trust drift).
   - `pre-commit` mode (staged index), `synvak.toml` (`BaseConfig` fail-closed + High alert `SVK9xxx` when modified), Family C (C1 net suppressions, C2 skipped/deleted tests, C5 semantic `CODEOWNERS`, C6 disabled TLS/signature verification), A9 (`.gitattributes` review evasion), `markdown` + `compact` outputs + multi-output `--output`, and dogfooding `synvak diff` in our own CI.
