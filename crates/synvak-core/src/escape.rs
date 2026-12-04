@@ -11,7 +11,17 @@ pub struct EscapedText(String);
 impl EscapedText {
     /// Escapes untrusted bytes into a terminal- and CI-safe string.
     ///
-    /// Invalid UTF-8 sequences are replaced with `U+FFFD` before escaping.
+    /// Invalid UTF-8 sequences are replaced with `U+FFFD` before escaping so
+    /// non-UTF-8 git filenames still render deterministically without panicking.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use synvak_core::EscapedText;
+    ///
+    /// let safe = EscapedText::from_untrusted(b"\x1b[31m::error::hi");
+    /// assert_eq!(safe.as_str(), "\\x1b[31m\\x3a\\x3aerror\\x3a\\x3ahi");
+    /// ```
     #[must_use]
     pub fn from_untrusted(bytes: &[u8]) -> Self {
         let lossy = String::from_utf8_lossy(bytes);
@@ -90,6 +100,8 @@ fn is_dangerous_char(ch: char) -> bool {
     )
 }
 
+/// Prevents untrusted text from spoofing GitHub Actions workflow commands
+/// (`::error::`, `::set-output::`, or URL-encoded line breaks `%0A`/`%0D`/`%25`).
 fn neutralize_workflow_commands(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());

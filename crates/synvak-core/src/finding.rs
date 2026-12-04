@@ -44,7 +44,24 @@ impl fmt::Display for Severity {
 pub struct SignalId([u8; 7]);
 
 impl SignalId {
-    /// Validates and constructs a permanent `SVKdddd` signal identifier.
+    /// Validates and constructs a permanent `SVKdddd` signal identifier (`SVK1001`–`SVK9999`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidSignalId`] if `raw` does not start with
+    /// `"SVK"` followed by four ASCII digits in the `1000`–`9999` range.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use synvak_core::SignalId;
+    ///
+    /// # fn main() -> Result<(), synvak_core::EngineError> {
+    /// let id = SignalId::new("SVK1001")?;
+    /// assert_eq!(id.as_str(), "SVK1001");
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new(raw: &str) -> Result<Self, EngineError> {
         let bytes = raw.as_bytes();
         if bytes.len() != 7 || !bytes.starts_with(b"SVK") {
@@ -77,6 +94,9 @@ impl fmt::Display for SignalId {
 }
 
 /// A single deterministic analysis finding with total ordering across all fields.
+///
+/// Field order defines the canonical sort key so parallel workers inserting into
+/// a `BTreeSet<Finding>` always produce identical, tie-free output across OSes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
     /// Finding severity.

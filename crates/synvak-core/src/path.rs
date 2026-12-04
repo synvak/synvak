@@ -9,7 +9,24 @@ use crate::escape::EscapedText;
 pub struct RepoPath(Vec<u8>);
 
 impl RepoPath {
-    /// Validates and wraps a raw repository-relative POSIX path.
+    /// Validates and wraps a repository-relative POSIX path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidRepoPath`] if `raw` is empty, starts or ends
+    /// with `/`, contains `\` or NUL bytes, or has empty, `.`, or `..` segments.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use synvak_core::RepoPath;
+    ///
+    /// # fn main() -> Result<(), synvak_core::EngineError> {
+    /// let path = RepoPath::new(b".vscode/tasks.json".to_vec())?;
+    /// assert_eq!(path.file_name(), b"tasks.json");
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new(raw: Vec<u8>) -> Result<Self, EngineError> {
         if raw.is_empty()
             || raw.starts_with(b"/")
