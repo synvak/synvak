@@ -151,7 +151,9 @@ pub enum Gate {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Matcher {
     /// The path exists.
-    FilePresence,
+    // Struct form, not unit: serde ignores `deny_unknown_fields` on unit
+    // variants of internally tagged enums, so `selector` would be accepted.
+    FilePresence {},
     /// The selected key exists and is non-null and non-empty.
     KeyExists {
         /// Selector as segments; `"[]"` is any array element, `"*"` any map key.
