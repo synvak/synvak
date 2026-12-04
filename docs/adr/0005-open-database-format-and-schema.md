@@ -10,7 +10,7 @@
 ## Decision
 
 1. **Authoring format and compiled artifact:**
-   - **Source of truth:** One TOML file per trigger mechanism in `db/entries/<category>/<id>.toml`, validated in CI against `db/schema/v1/entry.schema.json` with strict `deny_unknown_fields` (`additionalProperties: false`).
+   - **Source of truth:** One TOML file per trigger mechanism in `db/entries/<category>/<id>.toml`, validated in CI by the `synvak-db` schema types with strict `deny_unknown_fields` (the Rust types are the v1 schema). A published `db/schema/v1/entry.schema.json` for external consumers is deferred until there is demand, to avoid a second hand-maintained schema drifting from the types.
    - **Compiled artifact:** Every build deterministically generates `synvak-db.json` from `db/entries/` (build artifact: never committed, gitignored, attached to each GitHub Release; canonical compact JSON per RFC 8785 / JCS: UTF-8, LF trailing newline, no `float` types allowed, object keys sorted by ASCII byte order, entries sorted by `id`, non-precedence sets like `platforms` sorted ASCII, precedence arrays like `paths` and `tools` preserved in declared order, zero build timestamps).
    - **Snapshot hash:** The embedded DB SHA-256 reported in every `synvak` output is computed **exclusively** over the canonical `synvak-db.json` bytes (never raw `.toml` files on disk, preventing Windows CRLF drift). `.gitattributes` sets `db/** text=auto eol=lf` and `db/fixtures/** -text`.
    - **Consumer compatibility:** `schema_version` (`1.0`, `1.1`...) allows additive optional fields in `synvak-db.json` without breaking v1 readers.
