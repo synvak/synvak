@@ -2,6 +2,15 @@
 
 //! Pure deterministic analysis engine for `synvak`.
 
+pub mod error;
+pub mod escape;
+pub mod finding;
+pub mod path;
+
+pub use error::EngineError;
+pub use escape::EscapedText;
+pub use finding::{Finding, Severity, SignalId};
+pub use path::RepoPath;
 pub use synvak_db::SCHEMA_VERSION;
 
 /// Placeholder engine version matching the workspace package version.
