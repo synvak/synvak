@@ -9,7 +9,7 @@ use std::fmt;
 pub enum DbError {
     /// The entry file is not valid TOML or does not match the schema types.
     Parse {
-        /// Parser message (line/column and expected field).
+        /// Parser message, prefixed with the 1-based line when known.
         message: String,
     },
     /// The entry parsed but violates an ADR-0005 rule.

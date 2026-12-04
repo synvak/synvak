@@ -24,8 +24,15 @@ impl Entry {
     /// assert!(matches!(Entry::from_toml("id = 1.5"), Err(DbError::Parse { .. })));
     /// ```
     pub fn from_toml(text: &str) -> Result<Self, DbError> {
-        let entry: Self = toml::from_str(text).map_err(|e| DbError::Parse {
-            message: e.message().to_owned(),
+        let entry: Self = toml::from_str(text).map_err(|e| {
+            // `message()` drops the location, so prefix the 1-based line.
+            let line = e.span().map(|s| 1 + text[..s.start].matches('\n').count());
+            DbError::Parse {
+                message: match line {
+                    Some(n) => format!("line {n}: {}", e.message()),
+                    None => e.message().to_owned(),
+                },
+            }
         })?;
         entry.validate().map_err(|reason| DbError::Invalid {
             id: entry.id.clone(),
@@ -44,6 +51,7 @@ impl Entry {
         check(!self.platforms.is_empty(), "platforms is empty")?;
         check(!has_duplicates(&self.platforms), "platforms has duplicates")?;
         check(!self.paths.is_empty(), "paths is empty")?;
+        check(!has_duplicates(&self.paths), "paths has duplicates")?;
         check(
             self.paths.iter().all(|p| is_valid_glob(p)),
             "path outside closed glob grammar",
@@ -114,7 +122,7 @@ fn check(ok: bool, reason: &'static str) -> Result<(), &'static str> {
 
 fn is_valid_matcher(matcher: &Matcher) -> bool {
     match matcher {
-        Matcher::FilePresence => true,
+        Matcher::FilePresence {} => true,
         Matcher::KeyExists { selector } => is_valid_selector(selector),
         Matcher::KeyEquals { selector, values } => {
             is_valid_selector(selector) && !values.is_empty()
@@ -194,11 +202,23 @@ checked_at = "2026-12-04"
             VALID.replace("values = [\"folderOpen\"]", "values = [1.5]"),
             VALID.replace("kind = \"key_equals\"", "kind = \"regex\""),
             VALID.replace("gate = \"trust\"", "gate = \"trust\"\nscope = \"x\""),
+            VALID.replace("kind = \"key_equals\"", "kind = \"file_presence\""),
         ] {
             assert!(
                 matches!(Entry::from_toml(&text), Err(DbError::Parse { .. })),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn parse_errors_report_the_line() {
+        let text = VALID.replace("format = \"jsonc\"", "format = 1");
+        match Entry::from_toml(&text) {
+            Err(DbError::Parse { message }) => {
+                assert!(message.starts_with("line 6: "), "{message}")
+            }
+            other => panic!("expected DbError::Parse, got {other:?}"),
         }
     }
 
