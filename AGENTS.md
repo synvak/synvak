@@ -47,6 +47,14 @@ crates/
    - Never run `--no-verify`, `push --force`, `reset --hard`, or create/move `v*` tags.
    - Never commit secrets, `.env*`, `.cargo/credentials*`, or local scratch/agent files.
 
+## Rust Style & Module Conventions
+
+- **Modules:** Rust 2018+ layout (`foo.rs` + `foo/`), never `mod.rs`.
+- **Tests:** unit tests in `#[cfg(test)] mod tests` at the bottom of each file; integration tests in `tests/`.
+- **Constructors & errors:** validate domain types with `::new(...) -> Result<Self, ...>`; no ad-hoc string errors.
+- **Visibility & docs:** keep internals private; add concise `///` docstrings on all `pub` items.
+- **Formatting & imports:** `cargo fmt` is canonical; group imports (`std`, external crates, `crate::`).
+
 ## Pre-PR Verification Commands
 
 Run all checks locally before opening or updating a PR:
