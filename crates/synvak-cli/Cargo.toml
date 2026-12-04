@@ -1,0 +1,20 @@
+[package]
+name = "synvak-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "CLI entrypoint for synvak"
+
+[[bin]]
+name = "synvak"
+path = "src/main.rs"
+
+[dependencies]
+synvak-core = { path = "../synvak-core" }
+
+[lints]
+workspace = true

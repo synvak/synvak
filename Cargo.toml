@@ -1,0 +1,29 @@
+[workspace]
+members = [
+    "crates/synvak-db",
+    "crates/synvak-core",
+    "crates/synvak-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/synvak/synvak"
+homepage = "https://synvak.dev"
+authors = ["synvak contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+disallowed_types = "deny"
+disallowed_methods = "deny"
+unwrap_used = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

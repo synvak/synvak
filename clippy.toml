@@ -1,0 +1,11 @@
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "Use BTreeMap for deterministic iteration order (ADR-0006)" },
+    { path = "std::collections::HashSet", reason = "Use BTreeSet for deterministic iteration order (ADR-0006)" },
+    { path = "std::time::SystemTime", reason = "Wall-clock time violates determinism contract (ADR-0006)" },
+    { path = "std::time::Instant", reason = "Wall-clock time violates determinism contract (ADR-0006)" },
+]
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "Wall-clock time violates determinism contract (ADR-0006)" },
+    { path = "std::time::Instant::now", reason = "Wall-clock time violates determinism contract (ADR-0006)" },
+]
