@@ -7,7 +7,7 @@ mod rules;
 pub mod schema;
 mod validate;
 
-pub use error::DbError;
+pub use error::{DbError, InvalidReason};
 pub use schema::Entry;
 
 /// Placeholder schema version constant until `db/schema/v1` is implemented.
