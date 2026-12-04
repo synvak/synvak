@@ -1,0 +1,19 @@
+#![forbid(unsafe_code)]
+
+//! Pure deterministic analysis engine for `synvak`.
+
+pub use synvak_db::SCHEMA_VERSION;
+
+/// Placeholder engine version matching the workspace package version.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::{ENGINE_VERSION, SCHEMA_VERSION};
+
+    #[test]
+    fn core_links_db_and_version() {
+        assert_eq!(SCHEMA_VERSION, "1.0");
+        assert!(!ENGINE_VERSION.is_empty());
+    }
+}
