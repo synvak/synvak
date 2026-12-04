@@ -14,7 +14,7 @@ name = "synvak"
 path = "src/main.rs"
 
 [dependencies]
-synvak-core = { path = "../synvak-core" }
+synvak-core = { version = "0.1.0", path = "../synvak-core" }
 
 [lints]
 workspace = true
