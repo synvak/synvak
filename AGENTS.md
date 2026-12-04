@@ -52,7 +52,8 @@ crates/
 - **Modules:** Rust 2018+ layout (`foo.rs` + `foo/`), never `mod.rs`.
 - **Tests:** unit tests in `#[cfg(test)] mod tests` at the bottom of each file; integration tests in `tests/`.
 - **Constructors & errors:** validate domain types with `::new(...) -> Result<Self, ...>`; no ad-hoc string errors.
-- **Visibility & docs:** keep internals private; add concise `///` docstrings on all `pub` items.
+- **Visibility & docs:** keep internals private; add concise `///` docstrings on all `pub` items, `# Errors` on `Result` functions, and `# Examples` doctests using `?` (never `.unwrap()`).
+- **Comments (why, not what):** explain intent, invariants, tradeoffs, or subtle bugs prevented—never narrate obvious syntax.
 - **Formatting & imports:** `cargo fmt` is canonical; group imports (`std`, external crates, `crate::`).
 
 ## Pre-PR Verification Commands
