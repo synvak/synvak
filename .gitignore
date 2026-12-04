@@ -31,6 +31,7 @@ GEMINI.local.md
 .trae/
 .orca/
 .opencode/
+.codegraph/
 .agents/
 .antigravity/
 .antigravity-ide/
@@ -116,8 +117,8 @@ kubeconfig
 *.sqlite3
 *.db-shm
 *.db-wal
-core
-core.*
+/core
+/core.[0-9]*
 *.core
 *.dmp
 *.mdmp

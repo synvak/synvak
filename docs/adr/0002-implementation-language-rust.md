@@ -5,13 +5,13 @@
 
 ## Context
 
-`synvak` requires a single, fast, offline, cross-platform static binary that safely processes untrusted repository inputs (arbitrary non-UTF-8 paths, hostile YAML/JSON/TOML, large diffs, binary files) with strict determinism, low memory overhead, and long-term maintainability (5–15 years). Future phases will also require `tree-sitter` for AST-level checks (e.g., C3) and native git object reading with SHA-256 fallback.
+`synvak` requires a single, fast, offline, cross-platform static binary that safely processes untrusted repository inputs (arbitrary non-UTF-8 paths, hostile YAML/JSON/TOML, large diffs, binary files) with strict determinism, low memory overhead, and long-term maintainability (5–15 years). Future phases will also require `tree-sitter` for AST-level checks (e.g., C3) and native git object reading.
 
 ## Decision
 
 1. **Core engine language:** Use **Rust** (Edition 2024).
 2. **MSRV policy:** Pin an explicit `rust-version` (MSRV) in `Cargo.toml` at v0.1 initialization, verify it in CI, and only bump it in minor or major releases (never in patch releases).
-3. **Git reading strategy:** Use `gitoxide` (`gix`) for local object/tree reading with a documented fallback to the `git` CLI binary for edge cases such as SHA-256 repositories until `gix` SHA-256 support is complete.
+3. **Git reading strategy:** Use `gitoxide` (`gix`) for local object/tree reading. Only SHA-1 object-format repositories are supported initially; SHA-256 repositories are rejected fail-closed with exit code `2` and an explicit message. A `git` CLI fallback for SHA-256 is deferred until real demand exists; if introduced, it must use the single hardened invocation defined in ADR-0007.
 4. **Ignore matchers:** Implement `.dockerignore` and `.npmignore`/`files` matchers in Rust validated by differential tests against `git check-ignore`, `moby/patternmatcher`, and `npm pack --dry-run`.
 
 ## Alternatives Considered

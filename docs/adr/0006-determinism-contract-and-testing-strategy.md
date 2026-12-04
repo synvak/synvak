@@ -12,7 +12,7 @@
 ### 1. Formal Determinism Contract
 For a given `synvak` version, canonical output (`json`, `sarif`, and `text --color=never`) is a pure function:
 `report_bytes = f(base_tree, head_tree, synvak_version, db_sha256, base_config, ref_time)`
-producing **100% identical bytes** across Linux, macOS, and Windows.
+producing **100% identical bytes** across Linux, macOS, and Windows. Host-environment diagnostics that are not inputs of `f` (e.g., local `.git/config` hazards, ADR-0007) go only to `stderr` and are never part of the canonical report bytes.
 
 ### 2. Compiler-Enforced & Structural Guarantees (Zero Runtime Bloat)
 1. **No unsafe code:** `#![forbid(unsafe_code)]` across `synvak-db`, `synvak-core`, and `synvak-cli`.
@@ -27,7 +27,7 @@ producing **100% identical bytes** across Linux, macOS, and Windows.
    - `Finding` implements a strict total `Ord` across all discriminating fields with exact deduplication (ties are impossible).
    - Iterative (heap-backed) traversal for trees/symlinks/graphs with explicit low limits (`MAX_NESTING_DEPTH = 64`, `MAX_SYMLINK_HOPS = 16`) so Windows' 1 MB default stack never overflows before limits trigger.
 6. **Isolated git & structured errors:**
-   - Ignore user/system `~/.gitconfig`; `git` CLI fallback (for SHA-256) runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null|NUL`, `-c diff.renames=false`, `-c core.quotepath=false`, `-c core.autocrlf=false`, `LC_ALL=C`.
+   - Ignore user/system/local git config (`gix` isolated mode). Any future `git` CLI fallback uses the single hardened invocation defined in ADR-0007.
    - Never embed raw OS/crate `err.to_string()` in findings; map to deterministic `synvak` error enums.
    - Rename detection disabled (exact OID equality only); `TZ` ignored (UTC ISO-8601); no host absolute paths in output.
 
@@ -39,21 +39,21 @@ producing **100% identical bytes** across Linux, macOS, and Windows.
    - Thread commutativity: `f(X, threads=1) == f(X, threads=N)`.
    - Canonicalization idempotency: `canon(canon(x)) == canon(x)`.
    - Fail-closed monotonicity: corrupting/truncating a valid exec-config always produces `>= 1` finding.
-   - Ignore antisymmetry (v0.2 D1): removing exclusion rules can only shrink the ignored canary set.
+   - Ignore antisymmetry (v0.3 D1): removing exclusion rules can only shrink the ignored canary set.
 2. **Cross-OS & environment determinism matrix (CI):**
    - Run on Linux (x86_64), macOS (arm64), Windows (x86_64): verify `1 vs N` threads, hostile env permutations (`TZ`, `LC_ALL=tr_TR.UTF-8`, different `cwd`), and assert **identical SHA-256** of JSON/SARIF outputs across all 3 OSes.
-   - Differential backend test: `gix` vs `git` CLI fallback must produce identical bytes on the full fixture suite (including a SHA-256 repo fixture from day 1).
+   - Differential backend test (`gix` vs `git` CLI): required only if the CLI fallback is ever introduced (ADR-0002). From v0.1, a test asserts SHA-256 repositories are rejected fail-closed.
 3. **Golden files, incident corpus & differential ignore tests:**
    - Inert incident fixtures (Contagious Interview, TasksJacker, PolinRider, Shai-Hulud, CVE-2025-59536, xz-utils test binaries).
-   - Differential tests (v0.2+) against real `git check-ignore`, `moby/patternmatcher`, and `npm pack --dry-run`.
+   - Differential tests (v0.3+) against real `git check-ignore`, `moby/patternmatcher`, and `npm pack --dry-run`.
 4. **Fuzzing & optional bounded model checking:**
    - `proptest` on PRs + weekly `cargo-fuzz` on hostile parsers (JSONC, YAML, TOML, lockfiles, ignore, Unicode).
-   - Optional weekly **Kani** verification (deferred to v0.2+) strictly scoped to the 3 smallest pure security kernels (≤ 100 LOC: X20 escaper, X6 symlink loop detector, closed DB glob matcher).
+   - Optional weekly **Kani** verification (deferred to v0.5) strictly scoped to the 3 smallest pure security kernels (≤ 100 LOC: X20 escaper, X6 symlink loop detector, closed DB glob matcher).
 
 ### 4. Anti-Cheating Safeguards (AI Agents)
 - CI rejects `clippy::unwrap_used` in production code and any new `#[ignore]` without a linked tracking issue.
 - Dogfooding: once v0.2 lands, `synvak diff` runs in `synvak`'s own CI watching C1 (suppressions) and C2 (skipped/deleted tests).
-- Any PR modifying `tests/` or golden files triggers mandatory human review (`CODEOWNERS` + `test-change` label).
+- Any PR modifying `tests/` or golden files is auto-labeled `review:test-change` and requires explicit human review (`CODEOWNERS` approval becomes a required check once there are ≥ 2 maintainers, ADR-0010).
 
 ## Alternatives Considered
 

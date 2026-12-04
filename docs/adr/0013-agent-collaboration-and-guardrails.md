@@ -25,7 +25,7 @@ Maintain a single, operational `AGENTS.md` at repository root that links to `doc
 
 ### 2. Automated Anti-Cheating Gates (Never Trust Agent Goodwill)
 - **Compile-time / Clippy:** `#![forbid(unsafe_code)]`, `disallowed-types`/`methods` (`HashMap`, `HashSet`, `SystemTime`, `Instant`), `clippy::unwrap_used`, `deny_unknown_fields`.
-- **Remote CI (non-bypassable boundary):** Enforces ≤ 350 lines/file, rejects new `#[ignore]` without linked issue, catches test-count drops, enforces `no-ai-attribution` and `no-private-files`, applies `review:test-change` / `review:policy-change` labels with mandatory `CODEOWNERS` review, and dogfoods `synvak diff` (C1/C2) from v0.2.
+- **Remote CI (non-bypassable boundary):** Enforces ≤ 350 lines/file, rejects new `#[ignore]` without linked issue, catches test-count drops, enforces `no-ai-attribution` and `no-private-files`, applies `review:test-change` / `review:policy-change` labels requiring explicit maintainer review (`CODEOWNERS` approval required once there are ≥ 2 maintainers, ADR-0010), and dogfoods `synvak diff` (C1/C2) from v0.2.
 - **4-question human/reviewer merge checklist:** (1) 100% deterministic & fail-closed? (2) Any unnecessary overengineering for this phase? (3) Were any tests, lints, or policies weakened? (4) Does it pass the 15-year scope filter (*"What does this grant or remove?"*)?
 
 ### 3. Clean Separation: Public `AGENTS.md` vs Personal Local Agent Setup

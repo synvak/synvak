@@ -11,10 +11,10 @@
 
 1. **Authoring format and compiled artifact:**
    - **Source of truth:** One TOML file per trigger mechanism in `db/entries/<category>/<id>.toml`, validated in CI against `db/schema/v1/entry.schema.json` with strict `deny_unknown_fields` (`additionalProperties: false`).
-   - **Compiled artifact:** Every build/release deterministically compiles `synvak-db.json` (canonical compact JSON per RFC 8785 / JCS: UTF-8, LF trailing newline, no `float` types allowed, object keys sorted by ASCII byte order, entries sorted by `id`, non-precedence sets like `platforms` sorted ASCII, precedence arrays like `paths` and `tools` preserved in declared order, zero build timestamps).
+   - **Compiled artifact:** Every build deterministically generates `synvak-db.json` from `db/entries/` (build artifact: never committed, gitignored, attached to each GitHub Release; canonical compact JSON per RFC 8785 / JCS: UTF-8, LF trailing newline, no `float` types allowed, object keys sorted by ASCII byte order, entries sorted by `id`, non-precedence sets like `platforms` sorted ASCII, precedence arrays like `paths` and `tools` preserved in declared order, zero build timestamps).
    - **Snapshot hash:** The embedded DB SHA-256 reported in every `synvak` output is computed **exclusively** over the canonical `synvak-db.json` bytes (never raw `.toml` files on disk, preventing Windows CRLF drift). `.gitattributes` sets `db/** text=auto eol=lf` and `db/fixtures/** -text`.
    - **Consumer compatibility:** `schema_version` (`1.0`, `1.1`...) allows additive optional fields in `synvak-db.json` without breaking v1 readers.
-   - **Signing:** Release `synvak-db.json` artifacts are signed with Ed25519 (algorithm-agile envelope `alg = "ed25519"` for future post-quantum migration such as ML-DSA / FIPS 204). Runtime execution uses the binary-embedded DB by default; any future `--db <path>` flag requires signature verification unless `--allow-unsigned-db` is explicitly passed with a warning.
+   - **Integrity:** Release `synvak-db.json` artifacts are covered by `SHA256SUMS` and GitHub Artifact Attestations (ADR-0007). Runtime uses only the binary-embedded DB. Loading an external DB (e.g., a future `--db <path>` flag) is out of scope until a dedicated ADR defines its verification.
 
 2. **Strict inclusion rule and neutrality:**
    - An entry is included **only** if it executes code or expands trust without an explicit user command (opening a folder, cloning, `cd`, package install, starting an agent session).
@@ -40,5 +40,5 @@
 
 ## Consequences
 
-- **Positive:** Byte-identical DB snapshots across Linux, macOS, and Windows; safe, multi-file, cross-platform fixtures; zero-ambiguity schema consumable by competing tools and agents; tamper-evident signed releases.
+- **Positive:** Byte-identical DB snapshots across Linux, macOS, and Windows; safe, multi-file, cross-platform fixtures; zero-ambiguity schema consumable by competing tools and agents; tamper-evident attested releases.
 - **Negative:** Slightly stricter authoring rules for contributors (mitigated by clear templates and CI error messages); test harness must build virtual/ephemeral git trees from `fixture.toml`.

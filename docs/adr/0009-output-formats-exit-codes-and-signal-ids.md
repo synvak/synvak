@@ -20,22 +20,22 @@
 - **Supported formats:**
   - `text` (default, v0.1): 5-second capability summary at top + mandatory scope header (`mode`, `base_oid`, `head_oid`, `files_scanned`, `files_skipped`, `db_sha256`, `config_source`, prominent warning if `base_oid == head_oid`) + sorted detail. Respects `NO_COLOR` and `--color=never|auto|always`.
   - `json` (v0.1): versioned canonical JSON (`report_schema_version = "1.0"`, RFC 8785 / sorted keys, no floats, no BOM, trailing LF), structurally separating trusted metadata from untrusted repo fields (`untrusted_path`, `untrusted_snippet` ≤ 120 escaped chars) and including a structured `warnings[]` array.
-  - `markdown` (v0.2/v0.3): forge-agnostic GFM (GitHub `$GITHUB_STEP_SUMMARY`, GitLab MR, Forgejo/Gitea PRs), bounded < 1 MiB.
+  - `markdown` (v0.2): forge-agnostic GFM (GitHub `$GITHUB_STEP_SUMMARY`, GitLab MR, Forgejo/Gitea PRs), bounded < 1 MiB.
   - `compact` (v0.2): single-line `path:line:col: SVK1001 ...` for editors/problem matchers.
-  - `sarif` (v0.3): SARIF 2.1.0 (`message.text` only, never markdown), validated against the official SARIF 2.1.0 JSON Schema in CI; RFC 3986 percent-encoded `artifactLocation.uri` from raw `RepoPath`; deterministic `partialFingerprints`; deterministic truncation before 5,000 results and < 10 MB gzip emitting a synthetic `high` `SVK9001` truncation finding.
+  - `sarif` (v0.4): SARIF 2.1.0 (`message.text` only, never markdown), validated against the official SARIF 2.1.0 JSON Schema in CI; RFC 3986 percent-encoded `artifactLocation.uri` from raw `RepoPath`; deterministic `partialFingerprints`; deterministic truncation before 5,000 results and < 10 MB gzip emitting a synthetic `high` `SVK9001` truncation finding.
 - **Multi-output in a single run:** Repeatable `--output <format>:<path>` flag (e.g., `--output sarif:report.sarif --output markdown:summary.md`) renders multiple formats from the same in-memory `Report` without re-running analysis.
-- **Deferred / Rejected:** GitLab Code Quality JSON deferred to multi-forge phase (v0.5+); HTML, PDF, CSV, and JUnit XML rejected (XSS risk / overengineering — transform `json` externally if needed).
+- **Deferred / Rejected:** GitLab Code Quality JSON deferred to post-1.0, demand-driven (ADR-0014); HTML, PDF, CSV, and JUnit XML rejected (XSS risk / overengineering — transform `json` externally if needed).
 
 ### 3. Output Security & Stream Discipline
 - **`EscapedText` escaping:** Escape all `C0` (`0x00–0x1F`, blocking `\r`/`\b` line erasure and `ESC`), `DEL` (`0x7F`), all `C1` (`U+0080–U+009F`, blocking 8-bit CSI/OSC 52 clipboard hijacking), `U+2028`/`U+2029`, and all `Bidi_Control`/`Default_Ignorable_Code_Point` to `\xHH`/`\u{XXXX}`. Neutralize GitHub Actions workflow commands (`::`, `%0A`, `%0D`, `%25`).
 - **Markdown escaping:** Escape HTML (`<>&"'`), Markdown syntax, defang URLs (`hxxps://`), and neutralize `@` mentions in untrusted strings.
-- **Strict `stdout` / `stderr` separation:** `stdout` emits only the requested format document (never polluted by warnings/progress); CLI diagnostics go to `stderr`, and critical warnings also live inside `warnings[]` in JSON/SARIF.
+- **Strict `stdout` / `stderr` separation:** `stdout` emits only the requested format document (never polluted by warnings/progress); CLI diagnostics go to `stderr`, and critical warnings also live inside `warnings[]` in JSON/SARIF. `warnings[]` only contains warnings derived from inputs of the determinism contract (ADR-0006); host-environment diagnostics go to `stderr` only.
 
 ### 4. Exit Codes & Fail-Closed Severity
 - `0`: Run succeeded without findings meeting/exceeding `--fail-on` (default `--fail-on none`: inform-only for frictionless adoption).
 - `1`: One or more findings meet/exceed `--fail-on <info|low|medium|high|critical>`.
   - `UNANALYZED` on **Tier 1** paths (exec-configs, `synvak.toml`, ignore files, lockfiles) has automatic **`high`** severity so attackers cannot evade `--fail-on high` by corrupting or inflating configs; Tier 2 `UNANALYZED` defaults to `low`.
-- `2`: CLI usage, configuration (`synvak.toml`), or git range error (e.g., unknown config key, shallow clone missing parent).
+- `2`: CLI usage, configuration (`synvak.toml`), or git range error (e.g., unknown config key, shallow clone missing parent, unsupported SHA-256 repository).
 - `3`: Fatal environment / I/O error.
 - Precedence: fatal errors (`2`, `3`) always override `0`/`1`.
 

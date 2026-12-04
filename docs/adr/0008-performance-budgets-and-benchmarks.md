@@ -25,7 +25,7 @@
    - General source files and scripts: **≤ 5 MB**.
    - Lockfiles (streaming parser): **≤ 50 MB**.
    - Binaries: bounded header/window reads only (first 8000 bytes + bounded magic scan), never loaded whole into RAM.
-3. **Git blob-bomb protection:** Inspect uncompressed git object header size (`obj.size` / `cat-file --batch-check`) *before* decompressing; oversized blobs only stream the first 8000 bytes and emit `UNANALYZED`.
+3. **Git blob-bomb protection:** Inspect uncompressed git object header size (`gix` object header size) *before* decompressing; oversized blobs only stream the first 8000 bytes and emit `UNANALYZED`.
 4. **Correctness-preserving fast tree scan in `diff`:** Do not blindly skip unchanged subtrees (which breaks X6 directory symlinks, X25 indirection from unchanged configs to changed scripts, and D1 ignore impact). Instead perform a lightweight **metadata-only tree walk** (names + modes, zero blob reads) to index symlinks and catalog paths, and only read blobs for changed files, exec-configs with potential X25 references, and ignore files when modified.
 5. **Linear complexity guarantees (anti-$O(N \times M)$ / anti-exponential):**
    - Compile all `db/` globs once at startup into a single linear multi-pattern automaton.
