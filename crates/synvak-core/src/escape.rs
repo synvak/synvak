@@ -81,6 +81,7 @@ fn is_dangerous_char(ch: char) -> bool {
     matches!(
         code,
         0x0000..=0x001F // C0 controls (ESC, CR, BS, LF, etc.)
+            | 0x005C // Backslash, so a literal `\\x1b` cannot pass for an escaped ESC
             | 0x007F..=0x009F // DEL and C1 controls (8-bit CSI/OSC 52)
             | 0x00AD // Soft hyphen (Default_Ignorable)
             | 0x034F // Combining grapheme joiner
@@ -164,6 +165,12 @@ mod tests {
             escaped.as_str(),
             "\\x3a\\x3aerror\\x3a\\x3aspoofed\\x250A\\x250d\\x2525"
         );
+    }
+
+    #[test]
+    fn escapes_literal_backslash_to_keep_output_unambiguous() {
+        let escaped = EscapedText::from_untrusted(b"\\x1b");
+        assert_eq!(escaped.as_str(), "\\x5cx1b");
     }
 
     #[test]

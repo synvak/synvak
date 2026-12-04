@@ -49,7 +49,7 @@ impl SignalId {
     /// # Errors
     ///
     /// Returns [`EngineError::InvalidSignalId`] if `raw` does not start with
-    /// `"SVK"` followed by four ASCII digits in the `1000`–`9999` range.
+    /// `"SVK"` followed by four ASCII digits in the `1001`–`9999` range.
     ///
     /// # Examples
     ///
@@ -68,10 +68,7 @@ impl SignalId {
             return Err(EngineError::InvalidSignalId);
         }
         let digits = &bytes[3..7];
-        if !digits.iter().all(u8::is_ascii_digit) || digits == b"0000" {
-            return Err(EngineError::InvalidSignalId);
-        }
-        if digits[0] == b'0' {
+        if !digits.iter().all(u8::is_ascii_digit) || digits[0] == b'0' || digits == b"1000" {
             return Err(EngineError::InvalidSignalId);
         }
         let mut buf = [0u8; 7];
@@ -111,8 +108,9 @@ pub struct Finding {
     pub column: Option<u32>,
     /// Optional database entry identifier (for example, `ide.vscode.tasks-folder-open`).
     pub db_entry_id: Option<String>,
-    /// Trusted static engine message.
-    pub message: String,
+    /// Trusted static engine message; `&'static str` keeps untrusted repo text out
+    /// of this field so it can only reach output through `snippet` (X20).
+    pub message: &'static str,
     /// Optional sanitized snippet from untrusted repository content.
     pub snippet: Option<EscapedText>,
 }
@@ -132,7 +130,7 @@ mod tests {
         assert_eq!(ok.as_str(), "SVK1001");
 
         for bad in [
-            "", "SVK", "SVK0000", "SVK0999", "SVK100", "SVK10001", "ABC1001",
+            "", "SVK", "SVK0000", "SVK0999", "SVK1000", "SVK100", "SVK10001", "ABC1001",
         ] {
             assert_eq!(SignalId::new(bad), Err(EngineError::InvalidSignalId));
         }
@@ -158,7 +156,7 @@ mod tests {
             line: Some(4),
             column: Some(3),
             db_entry_id: Some("ide.vscode.tasks-folder-open".to_owned()),
-            message: "folderOpen autorun task".to_owned(),
+            message: "folderOpen autorun task",
             snippet: Some(EscapedText::from_untrusted(b"runOn: folderOpen")),
         };
         let f2 = Finding {
@@ -168,7 +166,7 @@ mod tests {
             line: Some(1),
             column: None,
             db_entry_id: None,
-            message: "preinstall script".to_owned(),
+            message: "preinstall script",
             snippet: None,
         };
 
