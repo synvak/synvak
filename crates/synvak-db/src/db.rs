@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use sha2::{Digest, Sha256};
 
 use crate::canonical::Json;
-use crate::error::DbError;
+use crate::error::{DbError, InvalidReason};
 use crate::schema::Entry;
 use crate::{SCHEMA_VERSION, to_json};
 
@@ -55,13 +55,10 @@ impl Db {
             })?;
             let category = entry.id.split('.').next().unwrap_or_default();
             if *path != format!("{category}/{}.toml", entry.id) {
-                return Err(invalid(
-                    &entry.id,
-                    "file must be db/entries/<category>/<id>.toml",
-                ));
+                return Err(invalid(&entry.id, InvalidReason::MisplacedFile));
             }
             if by_id.contains_key(&entry.id) {
-                return Err(invalid(&entry.id, "duplicate id"));
+                return Err(invalid(&entry.id, InvalidReason::DuplicateId));
             }
             by_id.insert(entry.id.clone(), entry);
         }
@@ -69,10 +66,7 @@ impl Db {
             if let Some(target) = &entry.superseded_by
                 && !by_id.contains_key(target)
             {
-                return Err(invalid(
-                    &entry.id,
-                    "superseded_by points to a missing entry",
-                ));
+                return Err(invalid(&entry.id, InvalidReason::DanglingSupersededBy));
             }
         }
 
@@ -116,7 +110,7 @@ impl Db {
     }
 }
 
-fn invalid(id: &str, reason: &'static str) -> DbError {
+fn invalid(id: &str, reason: InvalidReason) -> DbError {
     DbError::Invalid {
         id: id.to_owned(),
         reason,
@@ -126,7 +120,7 @@ fn invalid(id: &str, reason: &'static str) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::Db;
-    use crate::error::DbError;
+    use crate::error::{DbError, InvalidReason};
 
     const ENTRY: &str = r#"
 id = "ide.vscode.tasks-folder-open"
@@ -202,16 +196,19 @@ checked_at = "2026-12-04"
         };
         assert_eq!(
             reason(&[("x/wrong.toml", ENTRY)]),
-            "file must be db/entries/<category>/<id>.toml"
+            InvalidReason::MisplacedFile
         );
-        assert_eq!(reason(&[(PATH, ENTRY), (PATH, ENTRY)]), "duplicate id");
+        assert_eq!(
+            reason(&[(PATH, ENTRY), (PATH, ENTRY)]),
+            InvalidReason::DuplicateId
+        );
         let deprecated = other_entry().replace(
             "status = \"active\"",
             "status = \"deprecated\"\nsuperseded_by = \"ide.vscode.gone\"",
         );
         assert_eq!(
             reason(&[("ide/ide.vscode.settings-x.toml", &deprecated)]),
-            "superseded_by points to a missing entry"
+            InvalidReason::DanglingSupersededBy
         );
     }
 
