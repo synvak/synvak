@@ -2,15 +2,19 @@
 
 //! Open database loader, schema types, and lookup primitives for `synvak`.
 
+mod canonical;
+mod db;
 pub mod error;
 mod rules;
 pub mod schema;
+mod to_json;
 mod validate;
 
+pub use db::Db;
 pub use error::DbError;
 pub use schema::Entry;
 
-/// Placeholder schema version constant until `db/schema/v1` is implemented.
+/// Version of the `db/schema/v1` contract written into `synvak-db.json`.
 pub const SCHEMA_VERSION: &str = "1.0";
 
 #[cfg(test)]
