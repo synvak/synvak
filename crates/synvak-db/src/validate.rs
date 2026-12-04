@@ -1,10 +1,11 @@
 //! ADR-0005 rules that serde types alone cannot express.
 
+use crate::canonical::MAX_SAFE_INT;
 use crate::error::{DbError, InvalidReason as R};
 use crate::rules::{
     has_duplicates, is_date, is_https_url, is_valid_glob, is_valid_id, is_valid_selector,
 };
-use crate::schema::{Entry, Evidence, Matcher, Status};
+use crate::schema::{Entry, Evidence, Literal, Matcher, Status};
 
 impl Entry {
     /// Parses and validates one `db/entries/**/*.toml` file.
@@ -109,7 +110,10 @@ fn validate_matcher(matcher: &Matcher) -> Result<(), R> {
         Matcher::KeyExists { selector } => check(is_valid_selector(selector), R::EmptySelector),
         Matcher::KeyEquals { selector, values } => {
             check(is_valid_selector(selector), R::EmptySelector)?;
-            check(!values.is_empty(), R::EmptyValues)
+            check(!values.is_empty(), R::EmptyValues)?;
+            // Larger integers lose precision in JSON consumers (I-JSON, RFC 7493).
+            let safe = |l: &Literal| !matches!(l, Literal::Int(n) if n.unsigned_abs() > MAX_SAFE_INT.unsigned_abs());
+            check(values.iter().all(safe), R::UnsafeInteger)
         }
         Matcher::KeyNameMatches { selector, names } => {
             check(is_valid_selector(selector), R::EmptySelector)?;
@@ -212,6 +216,10 @@ checked_at = "2026-12-04"
 
     #[test]
     fn enforces_lifecycle_and_evidence_rules() {
+        // Integers above 2^53 - 1 lose precision in JSON consumers.
+        let big = VALID.replace("values = [\"folderOpen\"]", "values = [9007199254740992]");
+        assert_eq!(invalid_reason(&big), R::UnsafeInteger);
+
         let historical = VALID.replace("status = \"active\"", "status = \"historical\"");
         assert_eq!(invalid_reason(&historical), R::HistoricalWithoutUntil);
 

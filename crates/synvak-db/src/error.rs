@@ -84,6 +84,14 @@ pub enum InvalidReason {
     HistoricalWithSupersededBy,
     /// A `deprecated` entry has no valid `superseded_by` other than itself.
     DeprecatedWithoutTarget,
+    /// A `key_equals` integer is outside ±(2^53 − 1).
+    UnsafeInteger,
+    /// The file is not at `db/entries/<category>/<id>.toml`.
+    MisplacedFile,
+    /// Two files declare the same `id`.
+    DuplicateId,
+    /// `superseded_by` names an entry that does not exist.
+    DanglingSupersededBy,
 }
 
 impl InvalidReason {
@@ -114,6 +122,10 @@ impl InvalidReason {
             Self::HistoricalWithoutUntil => "historical entries require until",
             Self::HistoricalWithSupersededBy => "historical entries cannot set superseded_by",
             Self::DeprecatedWithoutTarget => "deprecated entries require a valid superseded_by id",
+            Self::UnsafeInteger => "key_equals integer exceeds 2^53 - 1",
+            Self::MisplacedFile => "file must be db/entries/<category>/<id>.toml",
+            Self::DuplicateId => "duplicate id",
+            Self::DanglingSupersededBy => "superseded_by points to a missing entry",
         }
     }
 }
