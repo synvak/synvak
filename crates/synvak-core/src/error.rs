@@ -41,19 +41,30 @@ impl Error for EngineError {}
 mod tests {
     use super::EngineError;
 
+    // Display strings are an output contract (ADR-0009): changing one must
+    // fail this test so the change is deliberate.
     #[test]
-    fn display_messages_are_stable_and_non_empty() {
-        let variants = [
-            EngineError::InvalidRepoPath,
-            EngineError::InvalidSignalId,
-            EngineError::Sha256RepoUnsupported,
-            EngineError::MaxNestingDepthExceeded,
-            EngineError::MaxSymlinkHopsExceeded,
-            EngineError::InvalidGitObject,
-            EngineError::IoFailure,
+    fn display_messages_are_stable() {
+        let cases = [
+            (EngineError::InvalidRepoPath, "invalid repository path"),
+            (EngineError::InvalidSignalId, "invalid signal identifier"),
+            (
+                EngineError::Sha256RepoUnsupported,
+                "SHA-256 git repositories are not supported",
+            ),
+            (
+                EngineError::MaxNestingDepthExceeded,
+                "maximum nesting depth exceeded",
+            ),
+            (
+                EngineError::MaxSymlinkHopsExceeded,
+                "maximum symlink hops exceeded",
+            ),
+            (EngineError::InvalidGitObject, "invalid git object"),
+            (EngineError::IoFailure, "fatal I/O failure"),
         ];
-        for err in variants {
-            assert!(!err.to_string().is_empty());
+        for (err, expected) in cases {
+            assert_eq!(err.to_string(), expected);
         }
     }
 }
