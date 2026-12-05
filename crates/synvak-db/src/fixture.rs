@@ -148,6 +148,12 @@ fn convert(
     for case in raw.case {
         check(is_case_name(&case.name), R::FixtureBadCaseName)?;
         check(names.insert(case.name.clone()), R::FixtureDuplicateCase)?;
+        // Every entry needs at least one path to exist, so an empty `match`
+        // tree is a fixture bug that would only surface later as a test failure.
+        check(
+            case.expect == Expect::NoMatch || !case.files.is_empty(),
+            R::FixtureEmptyMatch,
+        )?;
         let files = case
             .files
             .into_iter()
@@ -205,6 +211,11 @@ pub(crate) mod tests {
         let only_hit = format!("[[case]]\nname = \"hit\"\nexpect = \"match\"\n{ONE_FILE}");
         assert_eq!(reason(&only_hit), R::FixtureNoNegative);
         assert_eq!(reason("case = []\n"), R::FixtureNoPositive);
+    }
+
+    #[test]
+    fn rejects_empty_match_case() {
+        assert_eq!(reason(&doc("files = []")), R::FixtureEmptyMatch);
     }
 
     #[test]
