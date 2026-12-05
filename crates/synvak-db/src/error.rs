@@ -94,8 +94,27 @@ pub enum InvalidReason {
     DanglingSupersededBy,
     /// A control, bidi, or invisible character other than LF or TAB (E1).
     HiddenCharacter,
-    /// `path_base64` or `content_base64` is not strict RFC 4648 base64.
-    FixtureBadBase64,
+    /// A fixture has no `expect = "match"` case.
+    FixtureNoPositive,
+    /// A fixture has no `expect = "no_match"` case.
+    FixtureNoNegative,
+    /// A fixture case name is not `[a-z0-9-]+`.
+    FixtureBadCaseName,
+    /// Two fixture cases share a name.
+    FixtureDuplicateCase,
+    /// A fixture file needs a safe relative `path`.
+    FixtureBadPath,
+    /// Two files in one fixture case share a path.
+    FixtureDuplicatePath,
+    /// A fixture path is both a file and a parent directory of another file.
+    FixturePathConflict,
+    /// A fixture file needs exactly one content source; symlinks take no `mode`
+    /// and need a non-empty `symlink_target`.
+    FixtureBadSource,
+    /// A `match` case has no files (an empty tree can never match an entry).
+    FixtureEmptyMatch,
+    /// `content_file` is not `[a-z0-9-]+.txt|.bin` or the file is missing.
+    FixtureBadContentFile,
 }
 
 impl InvalidReason {
@@ -133,7 +152,18 @@ impl InvalidReason {
             Self::HiddenCharacter => {
                 "control, bidi, or invisible character (only LF and TAB allowed)"
             }
-            Self::FixtureBadBase64 => "invalid strict base64 in fixture",
+            Self::FixtureNoPositive => "fixture needs at least one match case",
+            Self::FixtureNoNegative => "fixture needs at least one no_match case",
+            Self::FixtureBadCaseName => "fixture case name must be [a-z0-9-]+",
+            Self::FixtureDuplicateCase => "duplicate fixture case name",
+            Self::FixtureBadPath => "fixture file needs a safe relative path",
+            Self::FixtureDuplicatePath => "duplicate path in fixture case",
+            Self::FixturePathConflict => "fixture path is both a file and a directory",
+            Self::FixtureBadSource => {
+                "fixture file needs exactly one content source; symlinks take no mode and a non-empty target"
+            }
+            Self::FixtureEmptyMatch => "fixture match case needs at least one file",
+            Self::FixtureBadContentFile => "content_file must be [a-z0-9-]+.txt|.bin and exist",
         }
     }
 }

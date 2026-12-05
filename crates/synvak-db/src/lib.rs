@@ -5,6 +5,7 @@
 mod canonical;
 mod db;
 pub mod error;
+pub mod fixture;
 mod rules;
 pub mod schema;
 mod to_json;
@@ -12,6 +13,7 @@ mod validate;
 
 pub use db::Db;
 pub use error::{DbError, InvalidReason};
+pub use fixture::Fixture;
 pub use schema::Entry;
 
 /// Version of the `db/schema/v1` contract written into `synvak-db.json`.
