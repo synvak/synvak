@@ -1,0 +1,192 @@
+//! [`TreeStore`] over a real repository, read through gix in isolated mode.
+//!
+//! Every object is sized from its header before it is read, and gix rejects a
+//! loose object whose body is longer than its header declares. Known gap: a
+//! packed delta is sized by its result, but its base is inflated in full.
+
+use std::fmt;
+use std::path::Path;
+
+use gix::hash::Kind as HashKind;
+use gix::objs::Kind;
+
+use super::store::{Blob, RawEntry, TreeStore};
+use super::tree_parse::parse_tree;
+use crate::error::EngineError;
+
+/// Largest tree or commit object read, in bytes (blobs use the caller's budget).
+pub const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Object id in a [`GixTreeStore`] (SHA-1 only).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GixId(gix::ObjectId);
+
+impl fmt::Debug for GixId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GixId({})", self.0)
+    }
+}
+
+/// A [`TreeStore`] reading one on-disk repository.
+pub struct GixTreeStore {
+    repo: gix::Repository,
+}
+
+impl GixTreeStore {
+    /// Opens the repository at `path` without reading global, system, or
+    /// environment configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::IoFailure`] if `path` is not a readable repository,
+    /// [`EngineError::Sha256RepoUnsupported`] for a SHA-256 repository, and
+    /// [`EngineError::GitAlternatesUnsupported`] if it borrows objects from
+    /// another repository through `objects/info/alternates`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use synvak_core::git::{GixTreeStore, walk};
+    ///
+    /// # fn main() -> Result<(), synvak_core::EngineError> {
+    /// let store = GixTreeStore::open(std::path::Path::new("repo.git"))?;
+    /// let commit = store.parse_id("4b825dc642cb6eb9a060e54bf8d69288fbee4904")?;
+    /// let tree = walk(&store, Some(&store.resolve_tree(&commit)?))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn open(path: &Path) -> Result<Self, EngineError> {
+        let repo = gix::open_opts(path, gix::open::Options::isolated())
+            .map_err(|_| EngineError::IoFailure)?;
+        if repo.object_hash() != HashKind::Sha1 {
+            return Err(EngineError::Sha256RepoUnsupported);
+        }
+        // Isolated mode still follows alternates, which may point anywhere on
+        // the host; fail closed instead of reading objects from outside.
+        let alternates = repo
+            .objects
+            .store_ref()
+            .path()
+            .join("info")
+            .join("alternates");
+        if alternates.symlink_metadata().is_ok() {
+            return Err(EngineError::GitAlternatesUnsupported);
+        }
+        Ok(Self { repo })
+    }
+
+    /// Parses a full hexadecimal object id of this repository's hash kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidGitObject`] if `hex` is not a full SHA-1 id.
+    pub fn parse_id(&self, hex: &str) -> Result<GixId, EngineError> {
+        let id =
+            gix::ObjectId::from_hex(hex.as_bytes()).map_err(|_| EngineError::InvalidGitObject)?;
+        if id.kind() != self.repo.object_hash() {
+            return Err(EngineError::InvalidGitObject);
+        }
+        Ok(GixId(id))
+    }
+
+    /// Returns the tree of a commit, or `id` itself if it is a tree.
+    ///
+    /// Annotated tags are not peeled yet (ref resolution lives in the CLI).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::MissingGitObject`] if `id` does not exist,
+    /// [`EngineError::InvalidGitObject`] for any other kind or a malformed commit,
+    /// and [`EngineError::MaxObjectBytesExceeded`] past [`MAX_OBJECT_BYTES`].
+    pub fn resolve_tree(&self, id: &GixId) -> Result<GixId, EngineError> {
+        match self.header(id)? {
+            (Kind::Tree, _) => Ok(*id),
+            (Kind::Commit, size) => {
+                let data = self.read_object(id, Kind::Commit, size, MAX_OBJECT_BYTES)?;
+                self.commit_tree(&data)
+            }
+            _ => Err(EngineError::InvalidGitObject),
+        }
+    }
+
+    // A commit always starts with "tree <hex>\n"; nothing else is read.
+    fn commit_tree(&self, data: &[u8]) -> Result<GixId, EngineError> {
+        let hex_len = self.repo.object_hash().len_in_hex();
+        let hex = data
+            .strip_prefix(b"tree ")
+            .and_then(|rest| rest.get(..=hex_len))
+            .and_then(|line| line.strip_suffix(b"\n"))
+            .ok_or(EngineError::InvalidGitObject)?;
+        let hex = std::str::from_utf8(hex).map_err(|_| EngineError::InvalidGitObject)?;
+        self.parse_id(hex)
+    }
+
+    fn header(&self, id: &GixId) -> Result<(Kind, u64), EngineError> {
+        let header = self
+            .repo
+            .try_find_header(id.0)
+            .map_err(|_| EngineError::IoFailure)?
+            .ok_or(EngineError::MissingGitObject)?;
+        Ok((header.kind(), header.size()))
+    }
+
+    // Callers check the header first, so this never inflates past `max`.
+    fn read_object(
+        &self,
+        id: &GixId,
+        kind: Kind,
+        size: u64,
+        max: u64,
+    ) -> Result<Vec<u8>, EngineError> {
+        if size > max {
+            return Err(EngineError::MaxObjectBytesExceeded);
+        }
+        let object = self
+            .repo
+            .try_find_object(id.0)
+            .map_err(|_| EngineError::IoFailure)?
+            .ok_or(EngineError::MissingGitObject)?;
+        let len = u64::try_from(object.data.len()).unwrap_or(u64::MAX);
+        if object.kind != kind || len != size {
+            return Err(EngineError::InvalidGitObject);
+        }
+        Ok(object.detach().data)
+    }
+}
+
+impl TreeStore for GixTreeStore {
+    type Id = GixId;
+
+    fn read_tree(&self, id: &GixId) -> Result<Vec<RawEntry<GixId>>, EngineError> {
+        let (kind, size) = self.header(id)?;
+        if kind != Kind::Tree {
+            return Err(EngineError::InvalidGitObject);
+        }
+        let data = self.read_object(id, Kind::Tree, size, MAX_OBJECT_BYTES)?;
+        let hash_len = self.repo.object_hash().len_in_bytes();
+        parse_tree(&data, hash_len)?
+            .into_iter()
+            .map(|e| {
+                let oid =
+                    gix::ObjectId::try_from(e.oid).map_err(|_| EngineError::InvalidGitObject)?;
+                Ok(RawEntry {
+                    name: e.name.to_vec(),
+                    mode: e.mode,
+                    id: GixId(oid),
+                })
+            })
+            .collect()
+    }
+
+    fn read_blob(&self, id: &GixId, max_bytes: u64) -> Result<Blob, EngineError> {
+        let (kind, size) = self.header(id)?;
+        if kind != Kind::Blob {
+            return Err(EngineError::InvalidGitObject);
+        }
+        if size > max_bytes {
+            return Ok(Blob::TooLarge { size });
+        }
+        self.read_object(id, Kind::Blob, size, max_bytes)
+            .map(Blob::Full)
+    }
+}

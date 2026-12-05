@@ -22,6 +22,10 @@ pub enum EngineError {
     MaxTreeEntriesExceeded,
     /// Fatal I/O failure mapped without embedding host-specific error text.
     IoFailure,
+    /// A git object is larger than the deterministic byte budget for its kind.
+    MaxObjectBytesExceeded,
+    /// The repository borrows objects from another one via `objects/info/alternates`.
+    GitAlternatesUnsupported,
 }
 
 impl fmt::Display for EngineError {
@@ -36,6 +40,8 @@ impl fmt::Display for EngineError {
             Self::MissingGitObject => "missing git object",
             Self::MaxTreeEntriesExceeded => "maximum tree entries exceeded",
             Self::IoFailure => "fatal I/O failure",
+            Self::MaxObjectBytesExceeded => "maximum git object size exceeded",
+            Self::GitAlternatesUnsupported => "git alternates are not supported",
         };
         f.write_str(msg)
     }
@@ -73,6 +79,14 @@ mod tests {
                 "maximum tree entries exceeded",
             ),
             (EngineError::IoFailure, "fatal I/O failure"),
+            (
+                EngineError::MaxObjectBytesExceeded,
+                "maximum git object size exceeded",
+            ),
+            (
+                EngineError::GitAlternatesUnsupported,
+                "git alternates are not supported",
+            ),
         ];
         for (err, expected) in cases {
             assert_eq!(err.to_string(), expected);

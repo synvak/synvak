@@ -2,12 +2,15 @@
 //! objects and [`walk`] turns them into a sorted list of validated paths.
 
 mod entry;
+mod gix_store;
 mod mem;
 mod store;
 mod symlink;
+mod tree_parse;
 mod walk;
 
 pub use entry::{EntryKind, MAX_NESTING_DEPTH, SkipReason};
+pub use gix_store::{GixId, GixTreeStore, MAX_OBJECT_BYTES};
 pub use mem::{MemId, MemTreeStore};
 pub use store::{Blob, RawEntry, TreeStore};
 pub use symlink::{MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, Node, Resolution, TreeIndex};
