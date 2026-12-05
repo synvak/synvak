@@ -1,8 +1,9 @@
-//! Symlink resolution at the walk's limits: directories skipped as too deep.
+//! Symlink resolution at its limits: too-deep directories and hop counts.
 
 use synvak_core::RepoPath;
 use synvak_core::git::{
-    MAX_NESTING_DEPTH, MemId, MemTreeStore, RawEntry, Resolution, SkipReason, TreeIndex, walk,
+    MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry,
+    Resolution, SkipReason, TreeIndex, walk,
 };
 
 fn entry(name: &[u8], mode: u16, id: MemId) -> RawEntry<MemId> {
@@ -61,4 +62,56 @@ fn links_into_too_deep_directories_are_unanalyzed() {
     // Only skipped entries live below this directory, but a checkout has it.
     assert_eq!(index.resolve(&p("to_parent")), Resolution::Path(p(&parent)));
     assert_eq!(index.resolve(&p("to_missing")), Resolution::Dangling);
+}
+
+/// Link names of the chain `l0 -> ... -> l{links-1} -> big`: `links` links
+/// followed before `big` (oversized) is reached.
+fn chain(links: usize) -> Vec<(String, String)> {
+    (0..links)
+        .map(|i| {
+            let next = if i + 1 == links {
+                "big".to_owned()
+            } else {
+                format!("l{}", i + 1)
+            };
+            (format!("l{i}"), next)
+        })
+        .collect()
+}
+
+#[test]
+fn oversized_target_counts_as_a_hop_via_new() {
+    let resolve = |links: usize| {
+        let mut nodes: Vec<(RepoPath, Node)> = chain(links)
+            .into_iter()
+            .map(|(name, target)| (p(&name), Node::Symlink(target.into_bytes())))
+            .collect();
+        nodes.push((p("big"), Node::OversizedSymlink));
+        TreeIndex::new(nodes).resolve(&p("l0"))
+    };
+    assert_eq!(resolve(MAX_SYMLINK_HOPS - 1), Resolution::InvalidTarget);
+    assert_eq!(resolve(MAX_SYMLINK_HOPS), Resolution::TooManyHops);
+}
+
+#[test]
+fn oversized_target_counts_as_a_hop_via_from_walk() {
+    let resolve = |links: usize| {
+        let mut s = MemTreeStore::new();
+        let mut root: Vec<RawEntry<MemId>> = chain(links)
+            .into_iter()
+            .map(|(name, target)| {
+                let id = s.add_blob(target.into_bytes());
+                entry(name.as_bytes(), 0o120_000, id)
+            })
+            .collect();
+        let big = s.add_blob(vec![b'a'; MAX_TARGET_BYTES + 1]);
+        root.push(entry(b"big", 0o120_000, big));
+        let root = s.add_tree(root);
+        let tree = walk(&s, Some(&root)).expect("walk");
+        TreeIndex::from_walk(&s, &tree)
+            .expect("index")
+            .resolve(&p("l0"))
+    };
+    assert_eq!(resolve(MAX_SYMLINK_HOPS - 1), Resolution::InvalidTarget);
+    assert_eq!(resolve(MAX_SYMLINK_HOPS), Resolution::TooManyHops);
 }
