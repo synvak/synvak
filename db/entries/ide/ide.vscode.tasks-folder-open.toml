@@ -1,0 +1,28 @@
+id = "ide.vscode.tasks-folder-open"
+status = "active"
+title = "VS Code task runs on folder open"
+description = "A task in .vscode/tasks.json with runOptions.runOn set to folderOpen runs when the containing folder is opened. Automatic tasks never run in an untrusted workspace; with the default task.allowAutomaticTasks = off, VS Code prompts once per workspace to allow or disallow them."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".vscode/tasks.json"]
+
+[[tools]]
+name = "vscode"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_equals"
+selector = ["tasks", "[]", "runOptions", "runOn"]
+values = ["folderOpen"]
+
+[[evidence]]
+url = "https://code.visualstudio.com/docs/debugtest/tasks"
+kind = "official_doc"
+checked_at = "2026-12-05"
+
+[[evidence]]
+url = "https://code.visualstudio.com/docs/editing/workspaces/workspace-trust"
+kind = "official_doc"
+checked_at = "2026-12-05"

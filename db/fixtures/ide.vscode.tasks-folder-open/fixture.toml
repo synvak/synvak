@@ -1,0 +1,41 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "folder-open-task"
+expect = "match"
+
+[[case.files]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  // jsonc comment, as allowed in tasks.json
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
+
+[[case]]
+name = "manual-task"
+expect = "no_match"
+
+[[case.files]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture"
+    }
+  ]
+}
+'''

@@ -1,0 +1,23 @@
+id = "pkg.npm.install-scripts"
+status = "active"
+title = "npm lifecycle scripts run on npm install"
+description = "npm install runs the preinstall, install, postinstall, prepublish, preprepare, prepare, and postprepare scripts declared in the scripts field of package.json, passing each line to /bin/sh on POSIX systems or cmd.exe on Windows."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["package.json"]
+
+[[tools]]
+name = "npm"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "key_name_matches"
+selector = ["scripts"]
+names = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"]
+
+[[evidence]]
+url = "https://docs.npmjs.com/cli/v11/using-npm/scripts"
+kind = "official_doc"
+checked_at = "2026-12-05"

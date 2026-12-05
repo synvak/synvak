@@ -1,0 +1,26 @@
+id = "shell.direnv.envrc"
+status = "active"
+title = "direnv loads .envrc before each shell prompt"
+description = "Before each prompt, direnv checks for an .envrc file in the current and parent directories and, once the file has been authorized with direnv allow, loads it into a bash sub-shell."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos"]
+paths = ["**/.envrc"]
+
+[[tools]]
+name = "direnv"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://direnv.net/"
+kind = "official_doc"
+checked_at = "2026-12-05"
+
+[[evidence]]
+url = "https://direnv.net/man/direnv.1.html"
+kind = "official_doc"
+checked_at = "2026-12-05"
