@@ -38,7 +38,8 @@ impl GixTreeStore {
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::IoFailure`] if `path` is not a readable repository,
+    /// Returns [`EngineError::IoFailure`] if `path` is not a readable repository
+    /// or its alternates file cannot be checked,
     /// [`EngineError::Sha256RepoUnsupported`] for a SHA-256 repository, and
     /// [`EngineError::GitAlternatesUnsupported`] if it borrows objects from
     /// another repository through `objects/info/alternates`.
@@ -69,9 +70,7 @@ impl GixTreeStore {
             .path()
             .join("info")
             .join("alternates");
-        if alternates.symlink_metadata().is_ok() {
-            return Err(EngineError::GitAlternatesUnsupported);
-        }
+        check_no_alternates(&alternates)?;
         Ok(Self { repo })
     }
 
@@ -155,6 +154,17 @@ impl GixTreeStore {
     }
 }
 
+// Only a clear "not found" means no alternates; any other failure to check
+// (permissions, a symlink loop, a file in the path) fails closed. Today gix
+// itself fails to open such a repository first, so this is defense in depth.
+fn check_no_alternates(path: &Path) -> Result<(), EngineError> {
+    match path.symlink_metadata() {
+        Ok(_) => Err(EngineError::GitAlternatesUnsupported),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(EngineError::IoFailure),
+    }
+}
+
 // gix classifies its errors: bad zlib data, empty or size-mismatched loose
 // objects and most corrupt pack entries are corruption; a malformed loose
 // header (unknown kind, unparseable size) is a validation failure. Both come
@@ -207,5 +217,31 @@ impl TreeStore for GixTreeStore {
         }
         self.read_object(id, Kind::Blob, size, max_bytes)
             .map(Blob::Full)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::check_no_alternates;
+    use crate::error::EngineError;
+
+    #[test]
+    fn alternates_check_fails_closed() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(check_no_alternates(&crate_dir.join("no-such-file")), Ok(()));
+        assert_eq!(
+            check_no_alternates(&crate_dir.join("Cargo.toml")),
+            Err(EngineError::GitAlternatesUnsupported)
+        );
+        // A regular file used as a directory: unix reports "not a directory",
+        // which must not read as "no alternates". Windows reports NotFound.
+        if cfg!(unix) {
+            assert_eq!(
+                check_no_alternates(&crate_dir.join("Cargo.toml").join("alternates")),
+                Err(EngineError::IoFailure)
+            );
+        }
     }
 }
