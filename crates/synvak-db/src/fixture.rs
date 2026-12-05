@@ -44,8 +44,7 @@ pub enum Expect {
 /// One file of a virtual tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FixtureFile {
-    /// Raw relative path bytes, `/`-separated (bytes, not `String`, so
-    /// non-UTF-8 names can be added without an API change).
+    /// Raw relative path bytes, `/`-separated (may be non-UTF-8).
     pub path: Vec<u8>,
     /// Git file mode.
     pub mode: FileMode,

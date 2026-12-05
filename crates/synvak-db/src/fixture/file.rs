@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 
 use super::{FileMode, FixtureFile};
+use crate::base64;
 use crate::error::InvalidReason as R;
 use crate::rules::is_valid_fixture_path;
 use crate::validate::check;
@@ -13,9 +14,11 @@ use crate::validate::check;
 #[serde(deny_unknown_fields)]
 pub(super) struct RawFile {
     path: Option<String>,
+    path_base64: Option<String>,
     mode: Option<RawMode>,
     content: Option<String>,
     content_file: Option<String>,
+    content_base64: Option<String>,
     symlink_target: Option<String>,
 }
 
@@ -31,22 +34,34 @@ pub(super) fn convert(
     raw: RawFile,
     read_file: &mut impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<FixtureFile, R> {
-    let path = raw.path.ok_or(R::FixtureBadPath)?.into_bytes();
+    let path = match (raw.path, raw.path_base64) {
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(encoded)) => base64::decode(&encoded).ok_or(R::FixtureBadBase64)?,
+        _ => return Err(R::FixtureBadPath),
+    };
     check(is_valid_fixture_path(&path), R::FixtureBadPath)?;
     let mode = match raw.mode {
         None | Some(RawMode::Regular) => FileMode::Regular,
         Some(RawMode::Executable) => FileMode::Executable,
     };
-    let sources = (raw.content, raw.content_file, raw.symlink_target);
+    let sources = (
+        raw.content,
+        raw.content_file,
+        raw.content_base64,
+        raw.symlink_target,
+    );
     let (mode, content) = match sources {
-        (Some(text), None, None) => (mode, text.into_bytes()),
-        (None, Some(name), None) => {
+        (Some(text), None, None, None) => (mode, text.into_bytes()),
+        (None, Some(name), None, None) => {
             check(is_content_file_name(&name), R::FixtureBadContentFile)?;
             (mode, read_file(&name).ok_or(R::FixtureBadContentFile)?)
         }
+        (None, None, Some(encoded), None) => {
+            (mode, base64::decode(&encoded).ok_or(R::FixtureBadBase64)?)
+        }
         // A symlink's mode is implied; accepting `mode` too would allow
         // contradictory files such as an "executable symlink".
-        (None, None, Some(target)) if raw.mode.is_none() && !target.is_empty() => {
+        (None, None, None, Some(target)) if raw.mode.is_none() && !target.is_empty() => {
             (FileMode::Symlink, target.into_bytes())
         }
         _ => return Err(R::FixtureBadSource),
@@ -103,6 +118,7 @@ mod tests {
         let text = doc(concat!(
             "[[case.files]]\npath = \"run.sh\"\nmode = \"100755\"\ncontent = \"echo synvak-fixture\"\n",
             "[[case.files]]\npath = \"a.txt\"\ncontent_file = \"payload.txt\"\n",
+            "[[case.files]]\npath_base64 = \"Zv8=\"\ncontent_base64 = \"Zm9v\"\n",
             "[[case.files]]\npath = \"link\"\nsymlink_target = \"a.txt\"\n",
         ));
         let fixture = Fixture::from_toml(ID, &text, read).expect("valid fixture");
@@ -118,6 +134,7 @@ mod tests {
             vec![
                 file(b"run.sh", FileMode::Executable, b"echo synvak-fixture"),
                 file(b"a.txt", FileMode::Regular, b"echo synvak-fixture\n"),
+                file(b"f\xff", FileMode::Regular, b"foo"),
                 file(b"link", FileMode::Symlink, b"a.txt"),
             ]
         );
@@ -125,11 +142,15 @@ mod tests {
 
     #[test]
     fn validates_paths() {
+        let both = files("path = \"a\"\npath_base64 = \"YQ==\"\ncontent = \"x\"");
+        assert_eq!(reason(&both), R::FixtureBadPath);
         assert_eq!(reason(&files("content = \"x\"")), R::FixtureBadPath);
         assert_eq!(
             reason(&files("path = \"../x\"\ncontent = \"x\"")),
             R::FixtureBadPath
         );
+        let bad_b64 = files("path_base64 = \"Zh==\"\ncontent = \"x\"");
+        assert_eq!(reason(&bad_b64), R::FixtureBadBase64);
     }
 
     #[test]
@@ -150,12 +171,14 @@ mod tests {
     fn requires_exactly_one_content_source() {
         for body in [
             "path = \"a\"",
-            "path = \"a\"\ncontent = \"x\"\ncontent_file = \"payload.txt\"",
+            "path = \"a\"\ncontent = \"x\"\ncontent_base64 = \"Zm9v\"",
             "path = \"a\"\nmode = \"100644\"\nsymlink_target = \"b\"",
             "path = \"a\"\nsymlink_target = \"\"",
         ] {
             assert_eq!(reason(&files(body)), R::FixtureBadSource, "{body}");
         }
+        let bad_b64 = files("path = \"a\"\ncontent_base64 = \"Zm9\"");
+        assert_eq!(reason(&bad_b64), R::FixtureBadBase64);
     }
 
     #[test]
