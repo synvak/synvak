@@ -1,0 +1,282 @@
+//! Unified `diff` / `audit` analysis engine (ADR-0004, ADR-0009).
+
+use std::collections::BTreeSet;
+
+use synvak_db::Db;
+
+use crate::analyzers::tree::analyze_tree;
+use crate::error::EngineError;
+use crate::finding::Finding;
+use crate::git::TreeStore;
+
+/// Analysis mode recorded in [`ScopeHeader`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisMode {
+    /// Full-tree audit (`audit(head) = diff(empty_tree, head)`).
+    Audit,
+    /// Differential analysis between `base` and `head` trees.
+    Diff,
+}
+
+impl AnalysisMode {
+    /// Returns the canonical lowercase mode string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Audit => "audit",
+            Self::Diff => "diff",
+        }
+    }
+}
+
+/// Deterministic warning derived strictly from analysis inputs (ADR-0006, ADR-0009 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReportWarning {
+    /// `base` and `head` resolved to the same object id, so the diff is empty.
+    BaseEqualsHead,
+}
+
+impl ReportWarning {
+    /// Returns the canonical warning message.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BaseEqualsHead => "base_oid equals head_oid; diff is empty",
+        }
+    }
+}
+
+/// Tree reference passed to [`diff`] and [`audit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRef<'a, Id> {
+    /// Tree object id in the [`TreeStore`].
+    pub id: &'a Id,
+    /// Canonical object identifier string reported in [`ScopeHeader`].
+    pub oid: String,
+}
+
+/// Mandatory scope metadata attached to every [`Report`] (ADR-0009 §2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeHeader {
+    /// `audit` or `diff`.
+    pub mode: AnalysisMode,
+    /// Base object id (`None` in `audit` mode).
+    pub base_oid: Option<String>,
+    /// Head object id.
+    pub head_oid: String,
+    /// Number of walked entries scanned in the target tree.
+    pub files_scanned: u64,
+    /// Number of tree entries skipped during the target tree walk.
+    pub files_skipped: u64,
+    /// Lowercase hex SHA-256 of the canonical `synvak-db.json` snapshot.
+    pub db_sha256: String,
+    /// Configuration source (`"default"` in v0.1).
+    pub config_source: &'static str,
+    /// Deterministic warnings from the analysis inputs.
+    pub warnings: Vec<ReportWarning>,
+}
+
+/// Complete deterministic analysis output ready for rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Scope metadata header.
+    pub scope: ScopeHeader,
+    /// Sorted, deduplicated findings.
+    pub findings: BTreeSet<Finding>,
+}
+
+/// Runs a differential analysis between `base` (`None` for an empty tree) and `head`.
+///
+/// Findings already present in `base` are subtracted so only newly introduced
+/// or escalated findings in `head` are reported.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading or walking either tree fails.
+pub fn diff<S: TreeStore>(
+    store: &S,
+    base: Option<TreeRef<'_, S::Id>>,
+    head: TreeRef<'_, S::Id>,
+    db: &Db,
+) -> Result<Report, EngineError> {
+    let mode = if base.is_some() {
+        AnalysisMode::Diff
+    } else {
+        AnalysisMode::Audit
+    };
+    let base_oid = base.as_ref().map(|b| b.oid.clone());
+    let db_sha256 = db.sha256_hex();
+
+    if let Some(ref b) = base
+        && (b.id == head.id || b.oid == head.oid)
+    {
+        return Ok(Report {
+            scope: ScopeHeader {
+                mode,
+                base_oid,
+                head_oid: head.oid,
+                files_scanned: 0,
+                files_skipped: 0,
+                db_sha256,
+                config_source: "default",
+                warnings: vec![ReportWarning::BaseEqualsHead],
+            },
+            findings: BTreeSet::new(),
+        });
+    }
+
+    let head_analysis = analyze_tree(store, Some(head.id), db)?;
+    let findings = match base {
+        None => head_analysis.findings,
+        Some(b) => {
+            let base_analysis = analyze_tree(store, Some(b.id), db)?;
+            head_analysis
+                .findings
+                .difference(&base_analysis.findings)
+                .cloned()
+                .collect()
+        }
+    };
+
+    Ok(Report {
+        scope: ScopeHeader {
+            mode,
+            base_oid,
+            head_oid: head.oid,
+            files_scanned: head_analysis.files_scanned,
+            files_skipped: head_analysis.files_skipped,
+            db_sha256,
+            config_source: "default",
+            warnings: Vec::new(),
+        },
+        findings,
+    })
+}
+
+/// Runs a full-tree audit on `head`, implemented as `diff(store, None, head, db)`.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading or walking `head` fails.
+pub fn audit<S: TreeStore>(
+    store: &S,
+    head: TreeRef<'_, S::Id>,
+    db: &Db,
+) -> Result<Report, EngineError> {
+    diff(store, None, head, db)
+}
+
+#[cfg(test)]
+mod tests {
+    use synvak_db::Db;
+
+    use super::{AnalysisMode, ReportWarning, TreeRef, audit, diff};
+    use crate::git::{MemTreeStore, RawEntry};
+
+    #[test]
+    fn audit_equals_diff_from_empty_tree() {
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
+        let head = store.add_tree(vec![RawEntry {
+            name: b".env".to_vec(),
+            mode: 0o100_644,
+            id: env_blob,
+        }]);
+
+        let rep = audit(
+            &store,
+            TreeRef {
+                id: &head,
+                oid: "head1".into(),
+            },
+            db,
+        )
+        .expect("audit");
+
+        assert_eq!(rep.scope.mode, AnalysisMode::Audit);
+        assert_eq!(rep.scope.base_oid, None);
+        assert_eq!(rep.scope.head_oid, "head1");
+        assert_eq!(rep.scope.files_scanned, 1);
+        assert_eq!(rep.scope.db_sha256, db.sha256_hex());
+        assert!(rep.scope.warnings.is_empty());
+        assert_eq!(rep.findings.len(), 1);
+    }
+
+    #[test]
+    fn diff_subtracts_preexisting_base_findings() {
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
+        let envrc_blob = store.add_blob(b"echo synvak-fixture\n".to_vec());
+
+        let base = store.add_tree(vec![RawEntry {
+            name: b".env".to_vec(),
+            mode: 0o100_644,
+            id: env_blob,
+        }]);
+        let head = store.add_tree(vec![
+            RawEntry {
+                name: b".env".to_vec(),
+                mode: 0o100_644,
+                id: env_blob,
+            },
+            RawEntry {
+                name: b".envrc".to_vec(),
+                mode: 0o100_644,
+                id: envrc_blob,
+            },
+        ]);
+
+        let rep = diff(
+            &store,
+            Some(TreeRef {
+                id: &base,
+                oid: "base1".into(),
+            }),
+            TreeRef {
+                id: &head,
+                oid: "head1".into(),
+            },
+            db,
+        )
+        .expect("diff");
+
+        assert_eq!(rep.scope.mode, AnalysisMode::Diff);
+        assert_eq!(rep.scope.base_oid.as_deref(), Some("base1"));
+        assert_eq!(rep.findings.len(), 1);
+        let finding = rep.findings.iter().next().expect("one finding");
+        assert_eq!(finding.path.as_bytes(), b".envrc");
+        assert_eq!(finding.db_entry_id.as_deref(), Some("shell.direnv.envrc"));
+    }
+
+    #[test]
+    fn diff_with_equal_base_and_head_warns_and_is_empty() {
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
+        let tree = store.add_tree(vec![RawEntry {
+            name: b".env".to_vec(),
+            mode: 0o100_644,
+            id: env_blob,
+        }]);
+
+        let rep = diff(
+            &store,
+            Some(TreeRef {
+                id: &tree,
+                oid: "same".into(),
+            }),
+            TreeRef {
+                id: &tree,
+                oid: "same".into(),
+            },
+            db,
+        )
+        .expect("diff");
+
+        assert_eq!(rep.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
+        assert!(rep.findings.is_empty());
+        assert_eq!(rep.scope.files_scanned, 0);
+    }
+}

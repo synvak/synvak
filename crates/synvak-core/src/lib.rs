@@ -3,6 +3,7 @@
 //! Pure deterministic analysis engine for `synvak`.
 
 pub mod analyzers;
+pub mod engine;
 pub mod error;
 pub mod escape;
 pub mod finding;
@@ -10,6 +11,7 @@ pub mod git;
 pub mod parsers;
 pub mod path;
 
+pub use engine::{AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef, audit, diff};
 pub use error::EngineError;
 pub use escape::EscapedText;
 pub use finding::{Finding, Severity, SignalId};
