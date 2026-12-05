@@ -2,6 +2,7 @@
 
 //! Pure deterministic analysis engine for `synvak`.
 
+pub mod analyzers;
 pub mod error;
 pub mod escape;
 pub mod finding;
