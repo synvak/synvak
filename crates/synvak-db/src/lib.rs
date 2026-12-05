@@ -2,6 +2,7 @@
 
 //! Open database loader, schema types, and lookup primitives for `synvak`.
 
+mod base64;
 mod canonical;
 mod db;
 pub mod error;
