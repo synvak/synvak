@@ -1,0 +1,111 @@
+//! Classification of one raw tree entry: its kind, or why it is skipped.
+
+use super::store::{MODE_EXECUTABLE, MODE_GITLINK, MODE_REGULAR, MODE_SYMLINK, MODE_TREE};
+
+/// Most path segments a walked file may have (ADR-0006).
+pub const MAX_NESTING_DEPTH: usize = 64;
+
+/// Kind of a walked (non-directory) entry, from its git mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EntryKind {
+    /// `100644`.
+    Regular,
+    /// `100755`.
+    Executable,
+    /// `120000`: the blob holds the link target.
+    Symlink,
+    /// `160000`: a submodule commit, never descended into.
+    Gitlink,
+    /// Any other mode, kept raw so analyzers can report it (A7).
+    Unknown(u16),
+}
+
+/// Why an entry was not walked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SkipReason {
+    /// Empty, `.`, `..`, or containing `/`, `\`, or NUL: it could shadow
+    /// another path or is not a valid [`RepoPath`] segment.
+    BadName,
+    /// Named `.git` (any ASCII case), which git refuses to check out.
+    GitDir,
+    /// A directory whose files would exceed [`MAX_NESTING_DEPTH`].
+    TooDeep,
+}
+
+/// Returns why the entry `name` (mode `mode`) inside a directory of
+/// `depth` segments must be skipped, if it must.
+pub(super) fn skip_reason(name: &[u8], mode: u16, depth: usize) -> Option<SkipReason> {
+    if !is_valid_name(name) {
+        Some(SkipReason::BadName)
+    } else if name.eq_ignore_ascii_case(b".git") {
+        Some(SkipReason::GitDir)
+    } else if mode == MODE_TREE && depth + 1 >= MAX_NESTING_DEPTH {
+        Some(SkipReason::TooDeep)
+    } else {
+        None
+    }
+}
+
+/// Maps a non-tree git mode to its kind.
+pub(super) fn kind(mode: u16) -> EntryKind {
+    match mode {
+        MODE_REGULAR => EntryKind::Regular,
+        MODE_EXECUTABLE => EntryKind::Executable,
+        MODE_SYMLINK => EntryKind::Symlink,
+        MODE_GITLINK => EntryKind::Gitlink,
+        other => EntryKind::Unknown(other),
+    }
+}
+
+fn is_valid_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name != b"."
+        && name != b".."
+        && !name.iter().any(|&b| b == b'/' || b == b'\\' || b == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EntryKind, MAX_NESTING_DEPTH, SkipReason, kind, skip_reason};
+
+    const FILE: u16 = 0o100_644;
+    const TREE: u16 = 0o040_000;
+
+    #[test]
+    fn classifies_names() {
+        for name in [&b""[..], b".", b"..", b"a/b", b"a\\b", b"a\0b"] {
+            assert_eq!(
+                skip_reason(name, FILE, 0),
+                Some(SkipReason::BadName),
+                "{name:?}"
+            );
+        }
+        for name in [&b".git"[..], b".GIT", b".GiT"] {
+            assert_eq!(
+                skip_reason(name, TREE, 0),
+                Some(SkipReason::GitDir),
+                "{name:?}"
+            );
+        }
+        for name in [&b"ok"[..], b"...", b".gitignore", b"f\xff", b".vscode"] {
+            assert_eq!(skip_reason(name, FILE, 0), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn skips_only_directories_at_the_depth_limit() {
+        let last = MAX_NESTING_DEPTH - 1;
+        assert_eq!(skip_reason(b"d", TREE, last - 1), None);
+        assert_eq!(skip_reason(b"d", TREE, last), Some(SkipReason::TooDeep));
+        assert_eq!(skip_reason(b"f", FILE, last), None);
+    }
+
+    #[test]
+    fn maps_modes_without_normalizing() {
+        assert_eq!(kind(0o100_644), EntryKind::Regular);
+        assert_eq!(kind(0o100_755), EntryKind::Executable);
+        assert_eq!(kind(0o120_000), EntryKind::Symlink);
+        assert_eq!(kind(0o160_000), EntryKind::Gitlink);
+        assert_eq!(kind(0o100_664), EntryKind::Unknown(0o100_664));
+    }
+}

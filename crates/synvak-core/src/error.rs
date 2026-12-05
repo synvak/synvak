@@ -18,6 +18,8 @@ pub enum EngineError {
     InvalidGitObject,
     /// A referenced git object does not exist in the repository.
     MissingGitObject,
+    /// A tree walk read more entries than the deterministic limit allows.
+    MaxTreeEntriesExceeded,
     /// Fatal I/O failure mapped without embedding host-specific error text.
     IoFailure,
 }
@@ -32,6 +34,7 @@ impl fmt::Display for EngineError {
             Self::MaxSymlinkHopsExceeded => "maximum symlink hops exceeded",
             Self::InvalidGitObject => "invalid git object",
             Self::MissingGitObject => "missing git object",
+            Self::MaxTreeEntriesExceeded => "maximum tree entries exceeded",
             Self::IoFailure => "fatal I/O failure",
         };
         f.write_str(msg)
@@ -65,6 +68,10 @@ mod tests {
             ),
             (EngineError::InvalidGitObject, "invalid git object"),
             (EngineError::MissingGitObject, "missing git object"),
+            (
+                EngineError::MaxTreeEntriesExceeded,
+                "maximum tree entries exceeded",
+            ),
             (EngineError::IoFailure, "fatal I/O failure"),
         ];
         for (err, expected) in cases {

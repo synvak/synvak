@@ -64,7 +64,7 @@ impl MemTreeStore {
     /// Builds the tree of a fixture case and returns the store and root id.
     ///
     /// Paths are not checked here: `Fixture::from_toml` validated them, and
-    /// the tree walk validates every name again.
+    /// [`walk`](super::walk) validates every name again.
     #[must_use]
     pub fn from_case(case: &Case) -> (Self, MemId) {
         let mut store = Self::new();
@@ -154,7 +154,7 @@ mod tests {
 
     use super::{MemId, MemTreeStore};
     use crate::error::EngineError;
-    use crate::git::{Blob, TreeStore};
+    use crate::git::{Blob, EntryKind, TreeStore, walk};
 
     const DOC: &str = r#"
 [[case]]
@@ -221,6 +221,28 @@ files = []
 
         let (empty, root) = MemTreeStore::from_case(&fixture.cases[1]);
         assert!(empty.read_tree(&root).expect("tree").is_empty());
+    }
+
+    #[test]
+    fn walks_a_fixture_case_end_to_end() {
+        let fixture = Fixture::from_toml("ide.vscode.example", DOC, |_| None).expect("fixture");
+        let (store, root) = MemTreeStore::from_case(&fixture.cases[0]);
+        let tree = walk(&store, Some(&root)).expect("walk");
+        let got: Vec<(&[u8], EntryKind)> = tree
+            .entries
+            .iter()
+            .map(|e| (e.path.as_bytes(), e.kind))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (&b".vscode/tasks.json"[..], EntryKind::Regular),
+                (b"a/b/c.txt", EntryKind::Regular),
+                (b"link", EntryKind::Symlink),
+                (b"run.sh", EntryKind::Executable),
+            ]
+        );
+        assert!(tree.skipped.is_empty());
     }
 
     #[test]
