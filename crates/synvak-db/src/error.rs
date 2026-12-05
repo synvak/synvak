@@ -108,8 +108,11 @@ pub enum InvalidReason {
     FixtureDuplicatePath,
     /// A fixture path is both a file and a parent directory of another file.
     FixturePathConflict,
-    /// A fixture file needs exactly one content source; symlinks take no `mode`.
+    /// A fixture file needs exactly one content source; symlinks take no `mode`
+    /// and need a non-empty `symlink_target`.
     FixtureBadSource,
+    /// A `match` case has no files (an empty tree can never match an entry).
+    FixtureEmptyMatch,
     /// `content_file` is not `[a-z0-9-]+.txt|.bin` or the file is missing.
     FixtureBadContentFile,
 }
@@ -156,7 +159,10 @@ impl InvalidReason {
             Self::FixtureBadPath => "fixture file needs a safe relative path",
             Self::FixtureDuplicatePath => "duplicate path in fixture case",
             Self::FixturePathConflict => "fixture path is both a file and a directory",
-            Self::FixtureBadSource => "fixture file needs exactly one content source",
+            Self::FixtureBadSource => {
+                "fixture file needs exactly one content source; symlinks take no mode and a non-empty target"
+            }
+            Self::FixtureEmptyMatch => "fixture match case needs at least one file",
             Self::FixtureBadContentFile => "content_file must be [a-z0-9-]+.txt|.bin and exist",
         }
     }
