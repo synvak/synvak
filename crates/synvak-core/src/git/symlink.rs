@@ -180,7 +180,14 @@ impl TreeIndex {
                         pending.push_front(part);
                     }
                 }
-                Some(Node::OversizedSymlink) => return Resolution::InvalidTarget,
+                // Counted like any link, so both constructors agree at the limit.
+                Some(Node::OversizedSymlink) => {
+                    hops += 1;
+                    if hops > MAX_SYMLINK_HOPS {
+                        return Resolution::TooManyHops;
+                    }
+                    return Resolution::InvalidTarget;
+                }
                 Some(Node::Leaf) if !pending.is_empty() => return Resolution::Dangling,
                 Some(Node::Leaf) => {}
                 None if self.dirs.contains(&key) => {}
