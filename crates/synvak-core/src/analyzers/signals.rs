@@ -1,0 +1,162 @@
+//! Permanent `SVKdddd` signal identifiers and severity derivation (ADR-0009).
+
+use synvak_db::schema::{Entry, Gate, Status, Trigger};
+
+use crate::escape::EscapedText;
+use crate::finding::{Finding, Severity, SignalId};
+use crate::path::RepoPath;
+
+/// Autorun or execution trigger matched a `synvak-db` entry.
+pub const SVK_AUTORUN_MATCH: &str = "SVK1001";
+/// Duplicate object key in JSON/JSONC (X22).
+pub const SVK_DUPLICATE_KEY: &str = "SVK5001";
+/// Same-path ASCII case collision across directory entries.
+pub const SVK_CASE_COLLISION: &str = "SVK5002";
+/// Symlink resolution anomaly (escape, cycle, invalid/oversized target, dangling).
+pub const SVK_SYMLINK_ANOMALY: &str = "SVK5003";
+/// Unexpected or executable git file mode (A7).
+pub const SVK_SUSPICIOUS_MODE: &str = "SVK5004";
+/// Sensitive filename or credential file (D2).
+pub const SVK_SENSITIVE_FILENAME: &str = "SVK5005";
+/// Tier 1 file could not be analyzed (parse error or size budget exceeded).
+pub const SVK_UNANALYZED_FILE: &str = "SVK9002";
+/// Git tree entry skipped during walk (`BadName`, `GitDir`, or `TooDeep`).
+pub const SVK_UNANALYZED_TREE_ENTRY: &str = "SVK9003";
+
+/// Constructs a validated [`SignalId`] from a built-in `SVK` constant.
+#[must_use]
+pub fn signal_id(raw: &'static str) -> SignalId {
+    SignalId::new(raw).unwrap_or_else(|_| unreachable!("built-in SVK constant must be valid"))
+}
+
+/// Derives deterministic finding [`Severity`] from an [`Entry`]'s objective facts.
+#[must_use]
+pub fn entry_severity(entry: &Entry) -> Severity {
+    if entry.status != Status::Active {
+        return Severity::Info;
+    }
+
+    let mut worst = Severity::Low;
+    for tool in &entry.tools {
+        let s = match (tool.trigger, tool.gate) {
+            (Trigger::Auto, Gate::None) => Severity::Critical,
+            (Trigger::Auto | Trigger::AutoAfterConsent, _) => Severity::High,
+            (Trigger::ConventionalCommand, Gate::OptIn) => Severity::Low,
+            (Trigger::ConventionalCommand, _) => Severity::Medium,
+        };
+        if s > worst {
+            worst = s;
+        }
+    }
+    worst
+}
+
+/// Builds a finding tied to a matched [`Entry`].
+#[must_use]
+pub fn entry_finding(entry: &Entry, path: RepoPath) -> Finding {
+    Finding {
+        severity: entry_severity(entry),
+        signal_id: signal_id(SVK_AUTORUN_MATCH),
+        path,
+        line: None,
+        column: None,
+        db_entry_id: Some(entry.id.clone()),
+        message: "repository configuration matches known execution trigger",
+        snippet: None,
+    }
+}
+
+/// Builds a finding without line/column/snippet metadata.
+#[must_use]
+pub fn simple_finding(
+    severity: Severity,
+    svk: &'static str,
+    path: RepoPath,
+    message: &'static str,
+) -> Finding {
+    Finding {
+        severity,
+        signal_id: signal_id(svk),
+        path,
+        line: None,
+        column: None,
+        db_entry_id: None,
+        message,
+        snippet: None,
+    }
+}
+
+/// Builds a finding with optional source location and untrusted snippet.
+#[must_use]
+pub fn located_finding(
+    severity: Severity,
+    svk: &'static str,
+    path: RepoPath,
+    line: Option<u32>,
+    column: Option<u32>,
+    message: &'static str,
+    snippet: Option<EscapedText>,
+) -> Finding {
+    Finding {
+        severity,
+        signal_id: signal_id(svk),
+        path,
+        line,
+        column,
+        db_entry_id: None,
+        message,
+        snippet,
+    }
+}
+
+/// Returns `true` if `name` matches a known sensitive or credential filename (D2).
+#[must_use]
+pub fn is_sensitive_filename(name: &[u8]) -> bool {
+    let lower: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
+    let s = lower.as_slice();
+    if s == b".env" || s.starts_with(b".env.") {
+        return !matches!(
+            s,
+            b".env.example" | b".env.sample" | b".env.template" | b".env.dist"
+        );
+    }
+    matches!(
+        s,
+        b".npmrc"
+            | b".pypirc"
+            | b".netrc"
+            | b".htpasswd"
+            | b"id_rsa"
+            | b"id_ed25519"
+            | b"id_ecdsa"
+            | b"id_dsa"
+    ) || s.ends_with(b".pem")
+        || s.ends_with(b".key")
+        || s.ends_with(b".p12")
+        || s.ends_with(b".pfx")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME,
+        SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
+        signal_id,
+    };
+
+    #[test]
+    fn all_builtin_signal_ids_are_valid() {
+        for raw in [
+            SVK_AUTORUN_MATCH,
+            SVK_DUPLICATE_KEY,
+            SVK_CASE_COLLISION,
+            SVK_SYMLINK_ANOMALY,
+            SVK_SUSPICIOUS_MODE,
+            SVK_SENSITIVE_FILENAME,
+            SVK_UNANALYZED_FILE,
+            SVK_UNANALYZED_TREE_ENTRY,
+        ] {
+            assert_eq!(signal_id(raw).as_str(), raw);
+        }
+    }
+}
