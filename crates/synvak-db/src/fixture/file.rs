@@ -171,6 +171,7 @@ mod tests {
     fn requires_exactly_one_content_source() {
         for body in [
             "path = \"a\"",
+            "path = \"a\"\ncontent = \"x\"\ncontent_file = \"payload.txt\"",
             "path = \"a\"\ncontent = \"x\"\ncontent_base64 = \"Zm9v\"",
             "path = \"a\"\nmode = \"100644\"\nsymlink_target = \"b\"",
             "path = \"a\"\nsymlink_target = \"\"",
