@@ -6,6 +6,7 @@ pub mod error;
 pub mod escape;
 pub mod finding;
 pub mod git;
+pub mod parsers;
 pub mod path;
 
 pub use error::EngineError;
