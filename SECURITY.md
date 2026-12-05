@@ -9,7 +9,7 @@
 2. **Offline by default:** No ambient network calls during `audit`, `diff`, `explain`, or `build.rs`.
 3. **Read git objects directly:** Never follow filesystem symlinks outside the git tree.
 4. **Untrusted config isolation:** Policy/suppression config (`synvak.toml`, when introduced) is read exclusively from `BaseConfig`, never from PR `head` or from the audited repository during `audit`.
-5. **Hardened git access:** Repositories are opened in `gix` isolated mode (`Options::isolated()`), ignoring user, system, and local `.git/config` hooks/fsmonitor/filters. Local `.git/config` hazards emit diagnostics to `stderr` only.
+5. **Hardened git access:** Repositories are opened in `gix` isolated mode (`Options::isolated()`): system, user, and environment configuration (including `GIT_*` variables) is ignored and `include`/`includeIf` are not followed. The repository's own `config` is still read, because gix needs it to learn the repository format and object hash; synvak only reads objects and never runs hooks, fsmonitor, filters, or other commands it configures. Local `.git/config` hazards emit diagnostics to `stderr` only.
 
 ## Hostile Input & Output Defenses
 

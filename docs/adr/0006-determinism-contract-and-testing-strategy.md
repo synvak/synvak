@@ -27,7 +27,7 @@ producing **100% identical bytes** across Linux, macOS, and Windows. Host-enviro
    - `Finding` implements a strict total `Ord` across all discriminating fields with exact deduplication (ties are impossible).
    - Iterative (heap-backed) traversal for trees/symlinks/graphs with explicit low limits (`MAX_NESTING_DEPTH = 64`, `MAX_SYMLINK_HOPS = 16`) so Windows' 1 MB default stack never overflows before limits trigger.
 6. **Isolated git & structured errors:**
-   - Ignore user/system/local git config (`gix` isolated mode). Any future `git` CLI fallback uses the single hardened invocation defined in ADR-0007.
+   - Ignore system, user, and environment git config and never follow config includes (`gix` isolated mode); the repository's own config is read only for its format and object hash. Any future `git` CLI fallback uses the single hardened invocation defined in ADR-0007.
    - Never embed raw OS/crate `err.to_string()` in findings; map to deterministic `synvak` error enums.
    - Rename detection disabled (exact OID equality only); `TZ` ignored (UTC ISO-8601); no host absolute paths in output.
 
