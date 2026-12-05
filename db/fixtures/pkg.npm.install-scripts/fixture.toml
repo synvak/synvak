@@ -1,0 +1,29 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "postinstall-script"
+expect = "match"
+
+[[case.files]]
+path = "package.json"
+content = '''
+{
+  "name": "synvak-fixture",
+  "version": "0.0.0",
+  "scripts": { "postinstall": "echo synvak-fixture" }
+}
+'''
+
+[[case]]
+name = "test-script-only"
+expect = "no_match"
+
+[[case.files]]
+path = "package.json"
+content = '''
+{
+  "name": "synvak-fixture",
+  "version": "0.0.0",
+  "scripts": { "test": "echo synvak-fixture" }
+}
+'''

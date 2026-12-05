@@ -1,0 +1,25 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "root-envrc"
+expect = "match"
+
+[[case.files]]
+path = ".envrc"
+content = "echo synvak-fixture\n"
+
+[[case]]
+name = "nested-envrc"
+expect = "match"
+
+[[case.files]]
+path = "sub/.envrc"
+content = "echo synvak-fixture\n"
+
+[[case]]
+name = "example-file-only"
+expect = "no_match"
+
+[[case.files]]
+path = ".envrc.example"
+content = "echo synvak-fixture\n"
