@@ -173,6 +173,65 @@ fn unreadable_loose_objects_are_io_failures() {
 }
 
 #[test]
+fn config_includes_are_not_followed() {
+    let (dir, _) = sha1_repo("includes");
+    let mut config = fs::read(dir.join("config")).expect("config");
+    config.extend_from_slice(b"[synvak]\n\tlocal = yes\n[include]\n\tpath = extra.cfg\n");
+    fs::write(dir.join("config"), config).expect("config");
+    fs::write(dir.join("extra.cfg"), b"[synvak]\n\tprobe = yes\n").expect("include");
+    // `GixTreeStore::open` uses exactly `Options::isolated()`.
+    let isolated = gix::open_opts(&dir, gix::open::Options::isolated()).expect("open");
+    let snapshot = isolated.config_snapshot();
+    // The repository's own config is read; included files are not.
+    assert!(snapshot.string("synvak.local").is_some());
+    assert!(snapshot.string("synvak.probe").is_none());
+    // Control: with includes allowed, the same repository sees the probe.
+    let permissions = gix::open::Permissions {
+        config: gix::open::permissions::Config {
+            includes: true,
+            ..gix::open::permissions::Config::isolated()
+        },
+        ..gix::open::Permissions::isolated()
+    };
+    let options = gix::open::Options::isolated().permissions(permissions);
+    let followed = gix::open_opts(&dir, options).expect("open");
+    assert!(followed.config_snapshot().string("synvak.probe").is_some());
+    assert!(GixTreeStore::open(&dir).is_ok());
+}
+
+/// gix 0.91 does not read `GIT_ALTERNATE_OBJECT_DIRECTORIES` at all, even with
+/// environment permissions allowed, so this pins that it stays ignored if a
+/// later gix starts honoring it. Runs in a child process (re-executed below),
+/// so the variable is set without `std::env::set_var` (unsafe in edition 2024).
+#[test]
+fn alternate_object_env_is_ignored() {
+    if let Some(repo) = std::env::var_os("SYNVAK_ALT_CHILD") {
+        let hex = std::env::var("SYNVAK_ALT_ID").expect("id");
+        let store = GixTreeStore::open(Path::new(&repo)).expect("open");
+        let blob = store.parse_id(&hex).expect("id");
+        assert_eq!(
+            store.read_blob(&blob, 64),
+            Err(EngineError::MissingGitObject)
+        );
+        return;
+    }
+    let (empty, _) = sha1_repo("alt_env_empty");
+    let (other, other_repo) = sha1_repo("alt_env_other");
+    let blob = write(&other_repo, Kind::Blob, b"borrowed");
+    let out = std::process::Command::new(std::env::current_exe().expect("exe"))
+        .args(["alternate_object_env_is_ignored", "--exact", "--nocapture"])
+        .env("SYNVAK_ALT_CHILD", &empty)
+        .env("SYNVAK_ALT_ID", blob.to_string())
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", other.join("objects"))
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    // A filter that matched nothing would also exit 0.
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+#[test]
 fn blobs_over_budget_are_sized_not_read() {
     let (dir, repo) = sha1_repo("blob_budget");
     let big = write(&repo, Kind::Blob, &vec![b'a'; 1 << 20]);
