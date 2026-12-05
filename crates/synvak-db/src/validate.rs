@@ -1,9 +1,12 @@
 //! ADR-0005 rules that serde types alone cannot express.
 
+use serde::de::DeserializeOwned;
+
 use crate::canonical::MAX_SAFE_INT;
 use crate::error::{DbError, InvalidReason as R};
 use crate::rules::{
     has_duplicates, is_date, is_https_url, is_valid_glob, is_valid_id, is_valid_selector,
+    toml_has_hidden_chars,
 };
 use crate::schema::{Entry, Evidence, Literal, Matcher, Status};
 
@@ -25,20 +28,13 @@ impl Entry {
     /// assert!(matches!(Entry::from_toml("id = 1.5"), Err(DbError::Parse { .. })));
     /// ```
     pub fn from_toml(text: &str) -> Result<Self, DbError> {
-        let entry: Self = toml::from_str(text).map_err(|e| {
-            // `message()` drops the location, so prefix the 1-based line.
-            let line = e.span().map(|s| 1 + text[..s.start].matches('\n').count());
-            DbError::Parse {
-                message: match line {
-                    Some(n) => format!("line {n}: {}", e.message()),
-                    None => e.message().to_owned(),
-                },
-            }
-        })?;
-        entry.validate().map_err(|reason| DbError::Invalid {
-            id: entry.id.clone(),
-            reason,
-        })?;
+        let entry: Self = parse_toml(text)?;
+        check(!toml_has_hidden_chars(text), R::HiddenCharacter)
+            .and_then(|()| entry.validate())
+            .map_err(|reason| DbError::Invalid {
+                id: entry.id.clone(),
+                reason,
+            })?;
         Ok(entry)
     }
 
@@ -99,7 +95,21 @@ impl Entry {
     }
 }
 
-fn check(ok: bool, reason: R) -> Result<(), R> {
+/// Deserializes TOML, prefixing parser messages with the 1-based line.
+pub(crate) fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T, DbError> {
+    toml::from_str(text).map_err(|e| {
+        // `message()` drops the location, so prefix the 1-based line.
+        let line = e.span().map(|s| 1 + text[..s.start].matches('\n').count());
+        DbError::Parse {
+            message: match line {
+                Some(n) => format!("line {n}: {}", e.message()),
+                None => e.message().to_owned(),
+            },
+        }
+    })
+}
+
+pub(crate) fn check(ok: bool, reason: R) -> Result<(), R> {
     if ok { Ok(()) } else { Err(reason) }
 }
 
@@ -237,6 +247,10 @@ checked_at = "2026-12-04"
             "paths = [\".vscode/tasks.json\", \".vscode/tasks.json\"]",
         );
         assert_eq!(invalid_reason(&dup_paths), R::DuplicatePaths);
+
+        // E1: a right-to-left override could reorder what a reviewer reads.
+        let bidi = VALID.replace("title = \"VS Code", "title = \"\u{202e}VS Code");
+        assert_eq!(invalid_reason(&bidi), R::HiddenCharacter);
     }
 
     #[test]
