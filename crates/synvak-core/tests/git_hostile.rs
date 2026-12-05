@@ -3,7 +3,8 @@
 //! must fail closed. Each test owns a directory under `CARGO_TARGET_TMPDIR`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use gix::objs::{Kind, Write as _};
 use synvak_core::EngineError;
@@ -111,6 +112,64 @@ fn trees_over_the_entry_budget_fail_closed() {
         Err(EngineError::MaxTreeEntriesExceeded)
     );
     assert_eq!(store.read_tree(&tree, 2).map(|v| v.len()), Ok(2));
+}
+
+/// Writes `raw` as the loose object `hex`, zlib-compressed unless `compress`
+/// is false. The loose read path never hashes, so any id works.
+fn forge_loose(dir: &Path, hex: &str, raw: &[u8], compress: bool) {
+    let bytes = if compress {
+        let mut z =
+            gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::BEST_SPEED);
+        z.write_all(raw).expect("deflate");
+        z.flush().expect("flush");
+        z.into_inner()
+    } else {
+        raw.to_vec()
+    };
+    let path = dir.join("objects").join(&hex[..2]);
+    fs::create_dir_all(&path).expect("fan-out dir");
+    fs::write(path.join(&hex[2..]), bytes).expect("loose object");
+}
+
+#[test]
+fn forged_loose_objects_are_invalid() {
+    let (dir, _) = sha1_repo("forged");
+    let cases: [(&[u8], bool); 4] = [
+        (b"blob 1\0ab", true),
+        (b"blob 5\0ab", true),
+        (b"blub 1\0x", true),
+        (b"not zlib at all", false),
+    ];
+    let store = GixTreeStore::open(&dir).expect("open");
+    for (i, (raw, compress)) in cases.into_iter().enumerate() {
+        let hex = format!("{:040x}", i + 1);
+        forge_loose(&dir, &hex, raw, compress);
+        let forged = store.parse_id(&hex).expect("id");
+        assert_eq!(
+            store.read_blob(&forged, 64),
+            Err(EngineError::InvalidGitObject),
+            "{raw:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_loose_objects_are_io_failures() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, repo) = sha1_repo("unreadable");
+    let blob = write(&repo, Kind::Blob, b"x");
+    let hex = blob.to_string();
+    let path = dir.join("objects").join(&hex[..2]).join(&hex[2..]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // Root reads anything; the check below would prove nothing then.
+    if fs::read(&path).is_ok() {
+        return;
+    }
+    let store = GixTreeStore::open(&dir).expect("open");
+    let got = store.read_blob(&id(&store, blob), 64);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod back");
+    assert_eq!(got, Err(EngineError::IoFailure));
 }
 
 #[test]
