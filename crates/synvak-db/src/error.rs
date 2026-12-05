@@ -92,6 +92,10 @@ pub enum InvalidReason {
     DuplicateId,
     /// `superseded_by` names an entry that does not exist.
     DanglingSupersededBy,
+    /// A control, bidi, or invisible character other than LF or TAB (E1).
+    HiddenCharacter,
+    /// `path_base64` or `content_base64` is not strict RFC 4648 base64.
+    FixtureBadBase64,
 }
 
 impl InvalidReason {
@@ -126,6 +130,10 @@ impl InvalidReason {
             Self::MisplacedFile => "file must be db/entries/<category>/<id>.toml",
             Self::DuplicateId => "duplicate id",
             Self::DanglingSupersededBy => "superseded_by points to a missing entry",
+            Self::HiddenCharacter => {
+                "control, bidi, or invisible character (only LF and TAB allowed)"
+            }
+            Self::FixtureBadBase64 => "invalid strict base64 in fixture",
         }
     }
 }

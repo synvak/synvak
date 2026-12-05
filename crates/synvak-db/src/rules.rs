@@ -62,9 +62,47 @@ pub(crate) fn is_date(date: &str) -> bool {
         && (1..=31).contains(&num(8..10))
 }
 
+/// E1 check on `db/` text: among control and invisible characters only LF and
+/// TAB are allowed, so no entry or fixture can hide or reorder text from a
+/// reviewer (ADR-0005 §4, ADR-0007).
+// Deliberately duplicates part of `synvak-core/src/escape.rs`: the
+// `core -> db` dependency direction (ADR-0004) forbids reusing it here.
+// Fixture payloads that really need these characters go in `content_base64`.
+pub(crate) fn has_hidden_chars(text: &str) -> bool {
+    text.chars().any(|c| match c {
+        '\n' | '\t' => false,
+        '\0'..='\x1f' | '\x7f'..='\u{9f}' => true,
+        '\u{61c}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}'
+        | '\u{feff}' => true,
+        _ => false,
+    })
+}
+
+/// E1 over a whole TOML document: the raw text (comments included) and every
+/// decoded key and string, because TOML escapes hide characters from a
+/// raw-text check.
+pub(crate) fn toml_has_hidden_chars(text: &str) -> bool {
+    fn walk(value: &toml::Value) -> bool {
+        match value {
+            toml::Value::String(s) => has_hidden_chars(s),
+            toml::Value::Array(items) => items.iter().any(walk),
+            toml::Value::Table(table) => table.iter().any(|(k, v)| has_hidden_chars(k) || walk(v)),
+            _ => false,
+        }
+    }
+    has_hidden_chars(text)
+        || text
+            .parse::<toml::Table>()
+            .is_ok_and(|t| t.iter().any(|(k, v)| has_hidden_chars(k) || walk(v)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_date, is_valid_glob, is_valid_id};
+    use super::{has_hidden_chars, is_date, is_valid_glob, is_valid_id, toml_has_hidden_chars};
 
     #[test]
     fn validates_ids() {
@@ -113,5 +151,25 @@ mod tests {
         ] {
             assert!(!is_date(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn detects_hidden_characters() {
+        assert!(!has_hidden_chars("plain text\twith tab\nand newline, café"));
+        for bad in [
+            "a\rb",
+            "a\x1bb",
+            "a\x7fb",
+            "a\u{85}b",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{feff}b",
+        ] {
+            assert!(has_hidden_chars(bad), "{bad:?}");
+        }
+        // A TOML escape decodes to the hidden character only after parsing.
+        assert!(toml_has_hidden_chars("title = \"a\\u202Eb\""));
+        assert!(toml_has_hidden_chars("# a\u{202e}b\ntitle = \"x\""));
+        assert!(!toml_has_hidden_chars("title = \"x\""));
     }
 }
