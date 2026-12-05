@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::entry::EntryKind;
+use super::entry::SkipReason;
 use super::store::{Blob, TreeStore};
 use super::walk::Walk;
 use crate::error::EngineError;
@@ -43,6 +44,9 @@ pub enum Resolution {
     InvalidTarget,
     /// More than [`MAX_SYMLINK_HOPS`] links were followed (cycles included).
     TooManyHops,
+    /// The path enters a directory skipped as [`SkipReason::TooDeep`], whose
+    /// contents were never walked.
+    Unanalyzed,
 }
 
 /// Paths of one walked tree, indexed for symlink resolution.
@@ -50,6 +54,7 @@ pub enum Resolution {
 pub struct TreeIndex {
     nodes: BTreeMap<Vec<u8>, Node>,
     dirs: BTreeSet<Vec<u8>>,
+    too_deep: BTreeSet<Vec<u8>>,
 }
 
 impl TreeIndex {
@@ -76,15 +81,18 @@ impl TreeIndex {
     pub fn new(nodes: impl IntoIterator<Item = (RepoPath, Node)>) -> Self {
         let mut index = Self::default();
         for (path, node) in nodes {
-            let bytes = path.as_bytes();
-            for (i, &b) in bytes.iter().enumerate() {
-                if b == b'/' {
-                    index.dirs.insert(bytes[..i].to_vec());
-                }
-            }
-            index.nodes.insert(bytes.to_vec(), node);
+            index.add_parents(path.as_bytes());
+            index.nodes.insert(path.as_bytes().to_vec(), node);
         }
         index
+    }
+
+    fn add_parents(&mut self, path: &[u8]) {
+        for (i, &b) in path.iter().enumerate() {
+            if b == b'/' {
+                self.dirs.insert(path[..i].to_vec());
+            }
+        }
     }
 
     /// Indexes a walk, reading only symlink targets from `store`.
@@ -106,7 +114,20 @@ impl TreeIndex {
             };
             nodes.push((entry.path.clone(), node));
         }
-        Ok(Self::new(nodes))
+        let mut index = Self::new(nodes);
+        // A checkout still creates the parents of skipped entries. `BadName`
+        // is left out: its own name may contain `/` and would invent parents.
+        for skipped in &walk.skipped {
+            match skipped.reason {
+                SkipReason::BadName => {}
+                SkipReason::GitDir => index.add_parents(&skipped.path),
+                SkipReason::TooDeep => {
+                    index.add_parents(&skipped.path);
+                    index.too_deep.insert(skipped.path.clone());
+                }
+            }
+        }
+        Ok(index)
     }
 
     /// Resolves `path` like `stat` would inside this tree: every symlink is
@@ -132,6 +153,12 @@ impl TreeIndex {
                 _ => resolved.push(segment),
             }
             let key = resolved.join(&b'/');
+            // `resolved` grows one segment at a time, even after a link jump, so
+            // any path at or below a too-deep directory passes through its key
+            // first. Stopping here, even before a `..`, keeps it fail-closed.
+            if self.too_deep.contains(&key) {
+                return Resolution::Unanalyzed;
+            }
             match self.nodes.get(&key) {
                 Some(Node::Symlink(target)) => {
                     hops += 1;
