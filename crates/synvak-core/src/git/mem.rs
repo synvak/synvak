@@ -31,7 +31,7 @@ pub enum MemId {
 /// let mut store = MemTreeStore::new();
 /// let blob = store.add_blob(b"echo synvak-fixture".to_vec());
 /// let root = store.add_tree(vec![RawEntry { name: b"a.sh".to_vec(), mode: 0o100_644, id: blob }]);
-/// assert_eq!(store.read_tree(&root)?[0].name, b"a.sh");
+/// assert_eq!(store.read_tree(&root, 1)?[0].name, b"a.sh");
 /// assert_eq!(store.read_blob(&blob, 4)?, Blob::TooLarge { size: 19 });
 /// # Ok(())
 /// # }
@@ -105,15 +105,19 @@ impl MemTreeStore {
 impl TreeStore for MemTreeStore {
     type Id = MemId;
 
-    fn read_tree(&self, id: &MemId) -> Result<Vec<RawEntry<MemId>>, EngineError> {
-        match *id {
-            MemId::Tree(i) => self
-                .trees
-                .get(i)
-                .cloned()
-                .ok_or(EngineError::MissingGitObject),
-            MemId::Blob(_) => Err(EngineError::InvalidGitObject),
+    fn read_tree(
+        &self,
+        id: &MemId,
+        max_entries: usize,
+    ) -> Result<Vec<RawEntry<MemId>>, EngineError> {
+        let MemId::Tree(i) = *id else {
+            return Err(EngineError::InvalidGitObject);
+        };
+        let entries = self.trees.get(i).ok_or(EngineError::MissingGitObject)?;
+        if entries.len() > max_entries {
+            return Err(EngineError::MaxTreeEntriesExceeded);
         }
+        Ok(entries.clone())
     }
 
     fn read_blob(&self, id: &MemId, max_bytes: u64) -> Result<Blob, EngineError> {
@@ -154,7 +158,9 @@ mod tests {
 
     use super::{MemId, MemTreeStore};
     use crate::error::EngineError;
-    use crate::git::{Blob, EntryKind, TreeStore, walk};
+    use crate::git::{Blob, EntryKind, RawEntry, TreeStore, walk};
+
+    const ANY: usize = usize::MAX;
 
     const DOC: &str = r#"
 [[case]]
@@ -183,7 +189,7 @@ files = []
     /// Entries of one tree as `(name, mode)`, sorted by name.
     fn names(store: &MemTreeStore, id: MemId) -> Vec<(Vec<u8>, u16)> {
         let mut out: Vec<_> = store
-            .read_tree(&id)
+            .read_tree(&id, ANY)
             .expect("tree")
             .into_iter()
             .map(|e| (e.name, e.mode))
@@ -193,7 +199,7 @@ files = []
     }
 
     fn child(store: &MemTreeStore, id: MemId, name: &[u8]) -> MemId {
-        let entries = store.read_tree(&id).expect("tree");
+        let entries = store.read_tree(&id, ANY).expect("tree");
         entries
             .into_iter()
             .find(|e| e.name == name)
@@ -220,7 +226,7 @@ files = []
         assert_eq!(link, Ok(Blob::Full(b"a/b/c.txt".to_vec())));
 
         let (empty, root) = MemTreeStore::from_case(&fixture.cases[1]);
-        assert!(empty.read_tree(&root).expect("tree").is_empty());
+        assert!(empty.read_tree(&root, ANY).expect("tree").is_empty());
     }
 
     #[test]
@@ -256,10 +262,30 @@ files = []
             store.read_blob(&tree, 5),
             Err(EngineError::InvalidGitObject)
         );
-        assert_eq!(store.read_tree(&blob), Err(EngineError::InvalidGitObject));
         assert_eq!(
-            store.read_tree(&MemId::Tree(9)),
+            store.read_tree(&blob, ANY),
+            Err(EngineError::InvalidGitObject)
+        );
+        assert_eq!(
+            store.read_tree(&MemId::Tree(9), ANY),
             Err(EngineError::MissingGitObject)
+        );
+    }
+
+    #[test]
+    fn read_tree_enforces_the_entry_budget() {
+        let mut store = MemTreeStore::new();
+        let blob = store.add_blob(Vec::new());
+        let entry = |name: &[u8]| RawEntry {
+            name: name.to_vec(),
+            mode: 0o100_644,
+            id: blob,
+        };
+        let tree = store.add_tree(vec![entry(b"a"), entry(b"b")]);
+        assert_eq!(store.read_tree(&tree, 2).map(|v| v.len()), Ok(2));
+        assert_eq!(
+            store.read_tree(&tree, 1),
+            Err(EngineError::MaxTreeEntriesExceeded)
         );
     }
 }

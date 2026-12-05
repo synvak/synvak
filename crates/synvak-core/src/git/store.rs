@@ -45,9 +45,15 @@ pub trait TreeStore {
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::MissingGitObject`] if `id` does not exist and
-    /// [`EngineError::InvalidGitObject`] if it is not a tree.
-    fn read_tree(&self, id: &Self::Id) -> Result<Vec<RawEntry<Self::Id>>, EngineError>;
+    /// Returns [`EngineError::MissingGitObject`] if `id` does not exist,
+    /// [`EngineError::InvalidGitObject`] if it is not a tree, and
+    /// [`EngineError::MaxTreeEntriesExceeded`] if it has more than
+    /// `max_entries` entries; nothing past that cap is decoded.
+    fn read_tree(
+        &self,
+        id: &Self::Id,
+        max_entries: usize,
+    ) -> Result<Vec<RawEntry<Self::Id>>, EngineError>;
 
     /// Returns a blob, or its size if it is larger than `max_bytes`.
     ///

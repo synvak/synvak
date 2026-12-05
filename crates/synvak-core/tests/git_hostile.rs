@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use gix::objs::{Kind, Write as _};
 use synvak_core::EngineError;
-use synvak_core::git::{Blob, GixId, GixTreeStore, TreeStore};
+use synvak_core::git::{Blob, GixId, GixTreeStore, MAX_TREE_ENTRIES, TreeStore};
 
 /// Creates an empty bare repository, ignoring the developer's git config.
 fn repo(name: &str, hash: gix::hash::Kind) -> (PathBuf, gix::Repository) {
@@ -65,7 +65,10 @@ fn wrong_kinds_and_missing_objects_are_typed_errors() {
     let store = GixTreeStore::open(&dir).expect("open");
     let (blob, tree) = (id(&store, blob), id(&store, tree));
     let missing = store.parse_id(&"1".repeat(40)).expect("id");
-    assert_eq!(store.read_tree(&blob), Err(EngineError::InvalidGitObject));
+    assert_eq!(
+        store.read_tree(&blob, MAX_TREE_ENTRIES),
+        Err(EngineError::InvalidGitObject)
+    );
     assert_eq!(
         store.read_blob(&tree, 64),
         Err(EngineError::InvalidGitObject)
@@ -75,7 +78,7 @@ fn wrong_kinds_and_missing_objects_are_typed_errors() {
         Err(EngineError::InvalidGitObject)
     );
     assert_eq!(
-        store.read_tree(&missing),
+        store.read_tree(&missing, MAX_TREE_ENTRIES),
         Err(EngineError::MissingGitObject)
     );
     assert_eq!(
@@ -90,6 +93,24 @@ fn wrong_kinds_and_missing_objects_are_typed_errors() {
         store.parse_id("not-hex"),
         Err(EngineError::InvalidGitObject)
     );
+}
+
+#[test]
+fn trees_over_the_entry_budget_fail_closed() {
+    let (dir, repo) = sha1_repo("tree_budget");
+    let blob = write(&repo, Kind::Blob, b"x");
+    let tree = write(
+        &repo,
+        Kind::Tree,
+        &raw_tree(&[(b"100644", b"a", blob), (b"100644", b"b", blob)]),
+    );
+    let store = GixTreeStore::open(&dir).expect("open");
+    let tree = id(&store, tree);
+    assert_eq!(
+        store.read_tree(&tree, 1),
+        Err(EngineError::MaxTreeEntriesExceeded)
+    );
+    assert_eq!(store.read_tree(&tree, 2).map(|v| v.len()), Ok(2));
 }
 
 #[test]
@@ -130,7 +151,7 @@ fn commits_resolve_to_their_tree() {
         .parse_id("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
         .expect("id");
     assert_eq!(store.resolve_tree(&empty), Ok(empty));
-    assert_eq!(store.read_tree(&empty), Ok(Vec::new()));
+    assert_eq!(store.read_tree(&empty, MAX_TREE_ENTRIES), Ok(Vec::new()));
 }
 
 #[test]

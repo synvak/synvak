@@ -25,13 +25,22 @@ pub(crate) struct ParsedEntry<'a> {
 ///
 /// Returns [`EngineError::InvalidGitObject`] for a mode that is empty, not
 /// octal, longer than six digits, or above `0o177777`, a name without its NUL
-/// terminator, or an object id shorter than `hash_len`.
+/// terminator, or an object id shorter than `hash_len`, and
+/// [`EngineError::MaxTreeEntriesExceeded`] once more than `max_entries`
+/// entries are present. Decoding stops at that cap, so a tree that is both
+/// over the cap and corrupt past it reports the cap.
 pub(crate) fn parse_tree(
     mut data: &[u8],
     hash_len: usize,
+    max_entries: usize,
 ) -> Result<Vec<ParsedEntry<'_>>, EngineError> {
     let mut out = Vec::new();
     while !data.is_empty() {
+        // Checked before decoding: a 64 MiB tree holds millions of tiny
+        // entries, which must not all be allocated just to be rejected.
+        if out.len() >= max_entries {
+            return Err(EngineError::MaxTreeEntriesExceeded);
+        }
         let space = data
             .iter()
             .take(MAX_MODE_DIGITS + 1)
@@ -76,6 +85,7 @@ mod tests {
     use crate::error::EngineError;
 
     const ID: [u8; 4] = [1, 2, 3, 4];
+    const ANY: usize = usize::MAX;
 
     fn tree(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -90,7 +100,10 @@ mod tests {
     }
 
     fn modes(data: &[u8]) -> Result<Vec<u16>, EngineError> {
-        Ok(parse_tree(data, ID.len())?.iter().map(|e| e.mode).collect())
+        Ok(parse_tree(data, ID.len(), ANY)?
+            .iter()
+            .map(|e| e.mode)
+            .collect())
     }
 
     #[test]
@@ -101,7 +114,7 @@ mod tests {
             (b"100644", b"z"),
             (b"100755", b"a/\xff"),
         ]);
-        let got = parse_tree(&data, ID.len()).expect("tree");
+        let got = parse_tree(&data, ID.len(), ANY).expect("tree");
         let names: Vec<&[u8]> = got.iter().map(|e| e.name).collect();
         assert_eq!(names, [&b"z"[..], b"", b"z", b"a/\xff"]);
         assert_eq!(
@@ -112,7 +125,7 @@ mod tests {
                 oid: &ID
             }
         );
-        assert_eq!(parse_tree(b"", ID.len()), Ok(Vec::new()));
+        assert_eq!(parse_tree(b"", ID.len(), ANY), Ok(Vec::new()));
     }
 
     #[test]
@@ -150,5 +163,28 @@ mod tests {
         );
         assert_eq!(modes(b"100644 no-nul"), Err(EngineError::InvalidGitObject));
         assert_eq!(modes(b"100644"), Err(EngineError::InvalidGitObject));
+    }
+
+    #[test]
+    fn stops_decoding_at_the_entry_budget() {
+        let data = tree(&[(b"100644", b"a"), (b"100644", b"b"), (b"100644", b"c")]);
+        assert_eq!(parse_tree(&data, ID.len(), 3).map(|v| v.len()), Ok(3));
+        assert_eq!(
+            parse_tree(&data, ID.len(), 2),
+            Err(EngineError::MaxTreeEntriesExceeded)
+        );
+        // Garbage after the cap is never decoded, so the cap is what fails;
+        // with room for one more entry, the garbage itself is rejected.
+        let mut corrupt = data.clone();
+        corrupt.extend_from_slice(b"garbage");
+        assert_eq!(
+            parse_tree(&corrupt, ID.len(), 2),
+            Err(EngineError::MaxTreeEntriesExceeded)
+        );
+        assert_eq!(
+            parse_tree(&corrupt, ID.len(), 4),
+            Err(EngineError::InvalidGitObject)
+        );
+        assert_eq!(parse_tree(b"", ID.len(), 0), Ok(Vec::new()));
     }
 }
