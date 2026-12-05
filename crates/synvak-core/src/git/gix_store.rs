@@ -157,14 +157,18 @@ impl GixTreeStore {
 impl TreeStore for GixTreeStore {
     type Id = GixId;
 
-    fn read_tree(&self, id: &GixId) -> Result<Vec<RawEntry<GixId>>, EngineError> {
+    fn read_tree(
+        &self,
+        id: &GixId,
+        max_entries: usize,
+    ) -> Result<Vec<RawEntry<GixId>>, EngineError> {
         let (kind, size) = self.header(id)?;
         if kind != Kind::Tree {
             return Err(EngineError::InvalidGitObject);
         }
         let data = self.read_object(id, Kind::Tree, size, MAX_OBJECT_BYTES)?;
         let hash_len = self.repo.object_hash().len_in_bytes();
-        parse_tree(&data, hash_len)?
+        parse_tree(&data, hash_len, max_entries)?
             .into_iter()
             .map(|e| {
                 let oid =
