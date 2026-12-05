@@ -102,7 +102,7 @@ pub enum InvalidReason {
     FixtureBadCaseName,
     /// Two fixture cases share a name.
     FixtureDuplicateCase,
-    /// A fixture file needs exactly one of `path`/`path_base64` and a safe relative path.
+    /// A fixture file needs a safe relative `path`.
     FixtureBadPath,
     /// Two files in one fixture case share a path.
     FixtureDuplicatePath,
@@ -110,8 +110,6 @@ pub enum InvalidReason {
     FixturePathConflict,
     /// A fixture file needs exactly one content source; symlinks take no `mode`.
     FixtureBadSource,
-    /// `path_base64` or `content_base64` is not strict RFC 4648 base64.
-    FixtureBadBase64,
     /// `content_file` is not `[a-z0-9-]+.txt|.bin` or the file is missing.
     FixtureBadContentFile,
 }
@@ -155,11 +153,10 @@ impl InvalidReason {
             Self::FixtureNoNegative => "fixture needs at least one no_match case",
             Self::FixtureBadCaseName => "fixture case name must be [a-z0-9-]+",
             Self::FixtureDuplicateCase => "duplicate fixture case name",
-            Self::FixtureBadPath => "fixture file needs one safe relative path or path_base64",
+            Self::FixtureBadPath => "fixture file needs a safe relative path",
             Self::FixtureDuplicatePath => "duplicate path in fixture case",
             Self::FixturePathConflict => "fixture path is both a file and a directory",
             Self::FixtureBadSource => "fixture file needs exactly one content source",
-            Self::FixtureBadBase64 => "invalid strict base64 in fixture",
             Self::FixtureBadContentFile => "content_file must be [a-z0-9-]+.txt|.bin and exist",
         }
     }
