@@ -8,11 +8,12 @@ pub(crate) const MODE_TREE: u16 = 0o040_000;
 pub(crate) const MODE_REGULAR: u16 = 0o100_644;
 pub(crate) const MODE_EXECUTABLE: u16 = 0o100_755;
 pub(crate) const MODE_SYMLINK: u16 = 0o120_000;
+pub(crate) const MODE_GITLINK: u16 = 0o160_000;
 
 /// One entry of a git tree object, exactly as stored.
 ///
 /// Stores never validate or normalize entries: hostile names and modes must
-/// reach the tree walk, which decides what to report.
+/// reach [`walk`](super::walk), which decides what to report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawEntry<Id> {
     /// Raw name bytes (may be empty, contain `/`, or be non-UTF-8).
