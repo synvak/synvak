@@ -4,9 +4,11 @@
 mod entry;
 mod mem;
 mod store;
+mod symlink;
 mod walk;
 
 pub use entry::{EntryKind, MAX_NESTING_DEPTH, SkipReason};
 pub use mem::{MemId, MemTreeStore};
 pub use store::{Blob, RawEntry, TreeStore};
+pub use symlink::{MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, Node, Resolution, TreeIndex};
 pub use walk::{MAX_TREE_ENTRIES, Skipped, Walk, WalkEntry, walk};
