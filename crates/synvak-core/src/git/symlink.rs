@@ -33,11 +33,13 @@ pub enum Resolution {
     Path(RepoPath),
     /// The path ends at the tree root.
     Root,
-    /// An absolute target, or `..` above the root.
+    /// An absolute target (POSIX, `\`-rooted, or a drive prefix such as `C:`),
+    /// `..` above the root, or a path into the checkout's `.git` directory.
     Outside,
     /// A component does not exist, or a non-directory is used as one.
     Dangling,
-    /// A link target is empty, contains NUL, or exceeds [`MAX_TARGET_BYTES`].
+    /// A link target is empty, contains NUL or `\` (which may be read as a
+    /// separator or absolute path on Windows), or exceeds [`MAX_TARGET_BYTES`].
     InvalidTarget,
     /// More than [`MAX_SYMLINK_HOPS`] links were followed (cycles included).
     TooManyHops,
@@ -125,6 +127,8 @@ impl TreeIndex {
                     }
                     continue;
                 }
+                // `.git` is the checkout's metadata, never part of the walked tree.
+                s if s.eq_ignore_ascii_case(b".git") => return Resolution::Outside,
                 _ => resolved.push(segment),
             }
             let key = resolved.join(&b'/');
@@ -137,8 +141,11 @@ impl TreeIndex {
                     if target.is_empty() || target.len() > MAX_TARGET_BYTES || target.contains(&0) {
                         return Resolution::InvalidTarget;
                     }
-                    if target.starts_with(b"/") {
+                    if is_absolute(target) {
                         return Resolution::Outside;
+                    }
+                    if target.contains(&b'\\') {
+                        return Resolution::InvalidTarget;
                     }
                     // The target is relative to the directory holding the link.
                     resolved.pop();
@@ -158,6 +165,12 @@ impl TreeIndex {
         }
         RepoPath::new(resolved.join(&b'/')).map_or(Resolution::Dangling, Resolution::Path)
     }
+}
+
+// Absolute on POSIX or on Windows; walked names never contain `\`, so these
+// targets could never resolve inside the tree anyway.
+fn is_absolute(target: &[u8]) -> bool {
+    matches!(target, [b'/' | b'\\', ..] | [b'A'..=b'Z' | b'a'..=b'z', b':', ..])
 }
 
 fn split(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
@@ -220,6 +233,10 @@ mod tests {
             resolve(&[("s/l", Some("../../x"))], "s/l"),
             Resolution::Outside
         );
+        for target in ["C:/x", "\\\\srv\\x", ".git/config", "sub/../.GIT/x"] {
+            let nodes = [("l", Some(target)), ("sub/f", None)];
+            assert_eq!(resolve(&nodes, "l"), Resolution::Outside, "{target}");
+        }
     }
 
     #[test]
@@ -238,7 +255,7 @@ mod tests {
     #[test]
     fn rejects_invalid_targets() {
         let long = "a".repeat(MAX_TARGET_BYTES + 1);
-        for target in ["", "a\0b", long.as_str()] {
+        for target in ["", "a\0b", "..\\..\\x", long.as_str()] {
             assert_eq!(
                 resolve(&[("l", Some(target))], "l"),
                 Resolution::InvalidTarget
