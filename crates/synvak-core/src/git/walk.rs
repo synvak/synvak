@@ -83,7 +83,9 @@ fn walk_with_limit<S: TreeStore>(
         .collect();
     let mut seen: usize = 0;
     while let Some((prefix, depth, tree)) = stack.pop() {
-        let raw = store.read_tree(&tree)?;
+        // The store stops at the remaining budget; the check below still
+        // guards a store that ignores it.
+        let raw = store.read_tree(&tree, max_entries.saturating_sub(seen))?;
         seen = seen.saturating_add(raw.len());
         if seen > max_entries {
             return Err(EngineError::MaxTreeEntriesExceeded);
