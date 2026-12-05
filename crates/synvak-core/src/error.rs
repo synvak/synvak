@@ -16,6 +16,8 @@ pub enum EngineError {
     MaxSymlinkHopsExceeded,
     /// Git object could not be decoded or violated structural invariants.
     InvalidGitObject,
+    /// A referenced git object does not exist in the repository.
+    MissingGitObject,
     /// Fatal I/O failure mapped without embedding host-specific error text.
     IoFailure,
 }
@@ -29,6 +31,7 @@ impl fmt::Display for EngineError {
             Self::MaxNestingDepthExceeded => "maximum nesting depth exceeded",
             Self::MaxSymlinkHopsExceeded => "maximum symlink hops exceeded",
             Self::InvalidGitObject => "invalid git object",
+            Self::MissingGitObject => "missing git object",
             Self::IoFailure => "fatal I/O failure",
         };
         f.write_str(msg)
@@ -61,6 +64,7 @@ mod tests {
                 "maximum symlink hops exceeded",
             ),
             (EngineError::InvalidGitObject, "invalid git object"),
+            (EngineError::MissingGitObject, "missing git object"),
             (EngineError::IoFailure, "fatal I/O failure"),
         ];
         for (err, expected) in cases {

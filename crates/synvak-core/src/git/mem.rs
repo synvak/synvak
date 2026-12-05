@@ -1,0 +1,243 @@
+//! In-memory [`TreeStore`]: trees are kept raw, so hostile shapes (duplicate
+//! or bad names, odd modes, git bombs) are testable without a git repository.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use synvak_db::fixture::{Case, FileMode};
+
+use super::store::{
+    Blob, MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, MODE_TREE, RawEntry, TreeStore,
+};
+use crate::error::EngineError;
+
+/// Object id in a [`MemTreeStore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MemId {
+    /// Index of a tree.
+    Tree(usize),
+    /// Index of a blob.
+    Blob(usize),
+}
+
+/// A [`TreeStore`] built in memory, from raw parts or from a fixture case.
+///
+/// # Examples
+///
+/// ```
+/// use synvak_core::git::{Blob, MemTreeStore, RawEntry, TreeStore};
+///
+/// # fn main() -> Result<(), synvak_core::EngineError> {
+/// let mut store = MemTreeStore::new();
+/// let blob = store.add_blob(b"echo synvak-fixture".to_vec());
+/// let root = store.add_tree(vec![RawEntry { name: b"a.sh".to_vec(), mode: 0o100_644, id: blob }]);
+/// assert_eq!(store.read_tree(&root)?[0].name, b"a.sh");
+/// assert_eq!(store.read_blob(&blob, 4)?, Blob::TooLarge { size: 19 });
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct MemTreeStore {
+    trees: Vec<Vec<RawEntry<MemId>>>,
+    blobs: Vec<Vec<u8>>,
+}
+
+impl MemTreeStore {
+    /// Creates an empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a blob and returns its id.
+    pub fn add_blob(&mut self, content: Vec<u8>) -> MemId {
+        self.blobs.push(content);
+        MemId::Blob(self.blobs.len() - 1)
+    }
+
+    /// Adds a tree exactly as given (no sorting or validation).
+    pub fn add_tree(&mut self, entries: Vec<RawEntry<MemId>>) -> MemId {
+        self.trees.push(entries);
+        MemId::Tree(self.trees.len() - 1)
+    }
+
+    /// Builds the tree of a fixture case and returns the store and root id.
+    ///
+    /// Paths are not checked here: `Fixture::from_toml` validated them, and
+    /// the tree walk validates every name again.
+    #[must_use]
+    pub fn from_case(case: &Case) -> (Self, MemId) {
+        let mut store = Self::new();
+        let mut dirs: BTreeMap<Vec<u8>, Vec<RawEntry<MemId>>> = BTreeMap::new();
+        for file in &case.files {
+            let (parent, name) = split_parent(&file.path);
+            register_ancestors(&mut dirs, parent);
+            let mode = match file.mode {
+                FileMode::Regular => MODE_REGULAR,
+                FileMode::Executable => MODE_EXECUTABLE,
+                FileMode::Symlink => MODE_SYMLINK,
+            };
+            let id = store.add_blob(file.content.clone());
+            dirs.entry(parent.to_vec()).or_default().push(RawEntry {
+                name: name.to_vec(),
+                mode,
+                id,
+            });
+        }
+        // Deepest directories first, so every subtree exists before its parent.
+        let mut order: Vec<Vec<u8>> = dirs.keys().filter(|d| !d.is_empty()).cloned().collect();
+        order.sort_by_key(|d| Reverse(d.iter().filter(|&&b| b == b'/').count()));
+        for dir in order {
+            let entries = dirs.remove(&dir).unwrap_or_default();
+            let id = store.add_tree(entries);
+            let (parent, name) = split_parent(&dir);
+            dirs.entry(parent.to_vec()).or_default().push(RawEntry {
+                name: name.to_vec(),
+                mode: MODE_TREE,
+                id,
+            });
+        }
+        let root = store.add_tree(dirs.remove(&Vec::new()).unwrap_or_default());
+        (store, root)
+    }
+}
+
+impl TreeStore for MemTreeStore {
+    type Id = MemId;
+
+    fn read_tree(&self, id: &MemId) -> Result<Vec<RawEntry<MemId>>, EngineError> {
+        match *id {
+            MemId::Tree(i) => self
+                .trees
+                .get(i)
+                .cloned()
+                .ok_or(EngineError::MissingGitObject),
+            MemId::Blob(_) => Err(EngineError::InvalidGitObject),
+        }
+    }
+
+    fn read_blob(&self, id: &MemId, max_bytes: u64) -> Result<Blob, EngineError> {
+        let MemId::Blob(i) = *id else {
+            return Err(EngineError::InvalidGitObject);
+        };
+        let content = self.blobs.get(i).ok_or(EngineError::MissingGitObject)?;
+        let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
+        Ok(if size > max_bytes {
+            Blob::TooLarge { size }
+        } else {
+            Blob::Full(content.clone())
+        })
+    }
+}
+
+fn split_parent(path: &[u8]) -> (&[u8], &[u8]) {
+    match path.iter().rposition(|&b| b == b'/') {
+        Some(i) => (&path[..i], &path[i + 1..]),
+        None => (&[], path),
+    }
+}
+
+fn register_ancestors(dirs: &mut BTreeMap<Vec<u8>, Vec<RawEntry<MemId>>>, dir: &[u8]) {
+    let mut end = Some(dir.len());
+    while let Some(e) = end {
+        dirs.entry(dir[..e].to_vec()).or_default();
+        end = dir[..e]
+            .iter()
+            .rposition(|&b| b == b'/')
+            .or((e > 0).then_some(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use synvak_db::Fixture;
+
+    use super::{MemId, MemTreeStore};
+    use crate::error::EngineError;
+    use crate::git::{Blob, TreeStore};
+
+    const DOC: &str = r#"
+[[case]]
+name = "hit"
+expect = "match"
+[[case.files]]
+path = "run.sh"
+mode = "100755"
+content = "echo synvak-fixture"
+[[case.files]]
+path = ".vscode/tasks.json"
+content = "{}"
+[[case.files]]
+path = "a/b/c.txt"
+content = "x"
+[[case.files]]
+path = "link"
+symlink_target = "a/b/c.txt"
+
+[[case]]
+name = "miss"
+expect = "no_match"
+files = []
+"#;
+
+    /// Entries of one tree as `(name, mode)`, sorted by name.
+    fn names(store: &MemTreeStore, id: MemId) -> Vec<(Vec<u8>, u16)> {
+        let mut out: Vec<_> = store
+            .read_tree(&id)
+            .expect("tree")
+            .into_iter()
+            .map(|e| (e.name, e.mode))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn child(store: &MemTreeStore, id: MemId, name: &[u8]) -> MemId {
+        let entries = store.read_tree(&id).expect("tree");
+        entries
+            .into_iter()
+            .find(|e| e.name == name)
+            .expect("child")
+            .id
+    }
+
+    #[test]
+    fn builds_nested_trees_from_a_fixture_case() {
+        let fixture = Fixture::from_toml("ide.vscode.example", DOC, |_| None).expect("fixture");
+        let (store, root) = MemTreeStore::from_case(&fixture.cases[0]);
+        let expected: [(&[u8], u16); 4] = [
+            (b".vscode", 0o040_000),
+            (b"a", 0o040_000),
+            (b"link", 0o120_000),
+            (b"run.sh", 0o100_755),
+        ];
+        let expected: Vec<(Vec<u8>, u16)> =
+            expected.iter().map(|(n, m)| (n.to_vec(), *m)).collect();
+        assert_eq!(names(&store, root), expected);
+        let b = child(&store, child(&store, root, b"a"), b"b");
+        assert_eq!(names(&store, b), vec![(b"c.txt".to_vec(), 0o100_644)]);
+        let link = store.read_blob(&child(&store, root, b"link"), 64);
+        assert_eq!(link, Ok(Blob::Full(b"a/b/c.txt".to_vec())));
+
+        let (empty, root) = MemTreeStore::from_case(&fixture.cases[1]);
+        assert!(empty.read_tree(&root).expect("tree").is_empty());
+    }
+
+    #[test]
+    fn reads_blobs_under_a_budget_and_rejects_wrong_kinds() {
+        let mut store = MemTreeStore::new();
+        let blob = store.add_blob(b"12345".to_vec());
+        let tree = store.add_tree(Vec::new());
+        assert_eq!(store.read_blob(&blob, 5), Ok(Blob::Full(b"12345".to_vec())));
+        assert_eq!(store.read_blob(&blob, 4), Ok(Blob::TooLarge { size: 5 }));
+        assert_eq!(
+            store.read_blob(&tree, 5),
+            Err(EngineError::InvalidGitObject)
+        );
+        assert_eq!(store.read_tree(&blob), Err(EngineError::InvalidGitObject));
+        assert_eq!(
+            store.read_tree(&MemId::Tree(9)),
+            Err(EngineError::MissingGitObject)
+        );
+    }
+}
