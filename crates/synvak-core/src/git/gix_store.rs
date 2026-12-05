@@ -96,8 +96,9 @@ impl GixTreeStore {
     /// # Errors
     ///
     /// Returns [`EngineError::MissingGitObject`] if `id` does not exist,
-    /// [`EngineError::InvalidGitObject`] for any other kind or a malformed commit,
-    /// and [`EngineError::MaxObjectBytesExceeded`] past [`MAX_OBJECT_BYTES`].
+    /// [`EngineError::InvalidGitObject`] for any other kind, a malformed commit,
+    /// or a corrupt object, [`EngineError::MaxObjectBytesExceeded`] past
+    /// [`MAX_OBJECT_BYTES`], and [`EngineError::IoFailure`] if reading fails.
     pub fn resolve_tree(&self, id: &GixId) -> Result<GixId, EngineError> {
         match self.header(id)? {
             (Kind::Tree, _) => Ok(*id),
@@ -125,7 +126,7 @@ impl GixTreeStore {
         let header = self
             .repo
             .try_find_header(id.0)
-            .map_err(|_| EngineError::IoFailure)?
+            .map_err(|e| find_error(&e))?
             .ok_or(EngineError::MissingGitObject)?;
         Ok((header.kind(), header.size()))
     }
@@ -144,13 +145,27 @@ impl GixTreeStore {
         let object = self
             .repo
             .try_find_object(id.0)
-            .map_err(|_| EngineError::IoFailure)?
+            .map_err(|e| find_error(&e))?
             .ok_or(EngineError::MissingGitObject)?;
         let len = u64::try_from(object.data.len()).unwrap_or(u64::MAX);
         if object.kind != kind || len != size {
             return Err(EngineError::InvalidGitObject);
         }
         Ok(object.detach().data)
+    }
+}
+
+// gix classifies its errors: bad zlib data, empty or size-mismatched loose
+// objects and most corrupt pack entries are corruption; a malformed loose
+// header (unknown kind, unparseable size) is a validation failure. Both come
+// from the repository's bytes, which the attacker controls. Unclassified
+// errors (plain I/O, a few pack errors such as an unresolved delta base) stay
+// I/O failures.
+fn find_error(err: &gix::Error) -> EngineError {
+    if err.is_corrupted() || err.is_validation() {
+        EngineError::InvalidGitObject
+    } else {
+        EngineError::IoFailure
     }
 }
 
