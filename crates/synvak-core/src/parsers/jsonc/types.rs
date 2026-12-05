@@ -1,7 +1,10 @@
-//! Dialect, span, and structured error types for JSON/JSONC lexing and parsing.
+//! Dialect, AST, span, duplicate-key, and error types for JSON/JSONC.
 
 use std::error::Error;
 use std::fmt;
+
+/// Maximum nesting depth of JSON objects and arrays (ADR-0007 §2).
+pub const MAX_JSON_DEPTH: usize = 64;
 
 /// Dialect accepted by the JSON/JSONC lexer and parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +22,65 @@ pub struct Span {
     pub line: u32,
     /// 1-based column number (in Unicode scalar values).
     pub column: u32,
+}
+
+/// One key/value pair inside a [`JsonValue::Object`], preserving source order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonEntry {
+    /// Decoded key name.
+    pub key: String,
+    /// Location of the key token.
+    pub key_span: Span,
+    /// Parsed value node.
+    pub value: JsonNode,
+}
+
+/// A parsed JSON value annotated with its starting [`Span`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonNode {
+    /// Parsed value.
+    pub value: JsonValue,
+    /// Location of the value's first token.
+    pub span: Span,
+}
+
+/// Deterministic JSON value without floating-point types (ADR-0006).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonValue {
+    /// `null`.
+    Null,
+    /// `true` or `false`.
+    Bool(bool),
+    /// Exact 64-bit signed integer.
+    Int(i64),
+    /// Valid JSON number that is fractional, uses exponent notation, or overflows `i64`.
+    Number,
+    /// Decoded UTF-8 string.
+    Str(String),
+    /// Ordered array elements.
+    Array(Vec<JsonNode>),
+    /// Ordered key/value entries, preserving duplicate keys for X22 analysis.
+    Object(Vec<JsonEntry>),
+}
+
+/// A duplicate object key recorded during parsing (X22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateKey {
+    /// Decoded duplicated key name.
+    pub key: String,
+    /// Location of the first occurrence in the same object.
+    pub first_span: Span,
+    /// Location of this duplicate occurrence.
+    pub duplicate_span: Span,
+}
+
+/// Parsed JSON/JSONC document together with all duplicate keys found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonDocument {
+    /// Root JSON value.
+    pub root: JsonNode,
+    /// Duplicate object keys in source order.
+    pub duplicates: Vec<DuplicateKey>,
 }
 
 /// Structured, OS-independent JSON/JSONC error category.
@@ -40,7 +102,7 @@ pub enum JsonErrorKind {
     TrailingComma,
     /// Extra tokens after the root value.
     TrailingTokens,
-    /// Nesting depth exceeded the deterministic limit.
+    /// Nesting depth exceeded [`MAX_JSON_DEPTH`].
     MaxDepthExceeded,
 }
 
