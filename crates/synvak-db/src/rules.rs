@@ -100,7 +100,7 @@ pub(crate) fn toml_has_hidden_chars(text: &str) -> bool {
             .is_ok_and(|t| t.iter().any(|(k, v)| has_hidden_chars(k) || walk(v)))
 }
 
-/// Fixture paths are raw bytes (`path_base64` allows non-UTF-8 names), so this
+/// Fixture paths are raw bytes (non-UTF-8 names are planned), so this
 /// checks bytes; `RepoPath` in `synvak-core` validates them again when trees
 /// are built (PR 6).
 pub(crate) fn is_valid_fixture_path(path: &[u8]) -> bool {
