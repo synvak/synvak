@@ -17,7 +17,7 @@ pub use error::EngineError;
 pub use escape::EscapedText;
 pub use finding::{Finding, Severity, SignalId};
 pub use path::RepoPath;
-pub use synvak_db::SCHEMA_VERSION;
+pub use synvak_db::{Db, SCHEMA_VERSION};
 
 /// Placeholder engine version matching the workspace package version.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

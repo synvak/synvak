@@ -16,5 +16,10 @@ path = "src/main.rs"
 [dependencies]
 synvak-core = { version = "0.1.0", path = "../synvak-core" }
 
+[dev-dependencies]
+# Same pin and features as synvak-core, so no new crate enters the lockfile;
+# integration tests use it only to build throwaway bare repositories.
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }
+
 [lints]
 workspace = true

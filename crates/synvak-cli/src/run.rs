@@ -1,0 +1,198 @@
+//! Runs a parsed [`Invocation`]: open the repository, resolve revisions, run
+//! the engine, render, and pick the exit code (ADR-0009 §4).
+//!
+//! Nothing here writes to `stdout` or `stderr`; `main.rs` does, so the whole
+//! decision path is testable and `stdout` only ever receives the document.
+
+use std::fmt;
+use std::path::Path;
+
+use synvak_core::git::GixTreeStore;
+use synvak_core::output::{TextOptions, render_json, render_text};
+use synvak_core::{Db, EngineError, Report, Severity, TreeRef};
+
+use crate::args::{ColorChoice, Command, Format, Invocation};
+
+/// The outcome of a successful run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The complete document for `stdout`.
+    pub document: String,
+    /// `0`, or `1` if a finding met `--fail-on`.
+    pub exit_code: u8,
+}
+
+/// Why a run could not produce a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The repository or a revision could not be used.
+    Engine(EngineError),
+    /// The embedded database failed to load; CI makes this unreachable in releases.
+    Database,
+}
+
+impl Failure {
+    /// Exit code: `2` for problems with the user's repository or revisions,
+    /// `3` for fatal I/O, corruption, and limit failures (ADR-0009 §4).
+    #[must_use]
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Engine(
+                EngineError::UnknownRevision
+                | EngineError::MissingGitObject
+                | EngineError::Sha256RepoUnsupported
+                | EngineError::GitAlternatesUnsupported,
+            ) => 2,
+            Self::Engine(_) | Self::Database => 3,
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Engine(err) => err.fmt(f),
+            Self::Database => f.write_str("embedded database is invalid"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// Host facts the color decision depends on, gathered by `main.rs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Host {
+    /// `stdout` is a terminal.
+    pub stdout_is_terminal: bool,
+    /// `NO_COLOR` is set to a non-empty value (<https://no-color.org>).
+    pub no_color: bool,
+}
+
+/// Runs any invocation; `help` and `version` succeed without a repository.
+///
+/// # Errors
+///
+/// Returns a [`Failure`] if the repository cannot be opened, a revision does
+/// not resolve, analysis fails, or the embedded database is invalid.
+///
+/// # Examples
+///
+/// ```no_run
+/// use synvak_cli::args::parse;
+/// use synvak_cli::run::{Host, execute};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let invocation = parse(["audit", "--format=json"].map(Into::into))?;
+/// let outcome = execute(&invocation, Host::default())?;
+/// print!("{}", outcome.document);
+/// # Ok(())
+/// # }
+/// ```
+pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> {
+    let (base, head) = match &invocation.command {
+        Command::Help => return Ok(success(crate::USAGE.to_owned())),
+        Command::Version => {
+            return Ok(success(format!("synvak {}\n", synvak_core::ENGINE_VERSION)));
+        }
+        Command::Audit { rev } => (None, rev.as_str()),
+        Command::Diff { base, head } => (Some(base.as_str()), head.as_str()),
+    };
+    let report = analyze(&invocation.repo, base, head)?;
+    let document = match invocation.format {
+        Format::Json => render_json(&report),
+        Format::Text => render_text(
+            &report,
+            TextOptions {
+                color: use_color(invocation.color, host),
+            },
+        ),
+    };
+    Ok(Outcome {
+        document,
+        exit_code: u8::from(fails(&report, invocation.fail_on)),
+    })
+}
+
+const fn success(document: String) -> Outcome {
+    Outcome {
+        document,
+        exit_code: 0,
+    }
+}
+
+fn analyze(repo: &Path, base: Option<&str>, head: &str) -> Result<Report, Failure> {
+    let db = Db::embedded().map_err(|_| Failure::Database)?;
+    let store = GixTreeStore::open(repo).map_err(Failure::Engine)?;
+    // A revision is reported by the object id it names and analyzed by its tree.
+    let resolve = |rev: &str| -> Result<_, EngineError> {
+        let id = store.resolve_rev(rev)?;
+        Ok((id.to_string(), store.resolve_tree(&id)?))
+    };
+    let base = base.map(resolve).transpose().map_err(Failure::Engine)?;
+    let (head_oid, head_tree) = resolve(head).map_err(Failure::Engine)?;
+    let head = TreeRef {
+        id: &head_tree,
+        oid: head_oid,
+    };
+    let base = base.as_ref().map(|(oid, tree)| TreeRef {
+        id: tree,
+        oid: oid.clone(),
+    });
+    synvak_core::diff(&store, base, head, db).map_err(Failure::Engine)
+}
+
+/// `--color=auto` colors only a terminal, and `NO_COLOR` vetoes only `auto`:
+/// an explicit `--color=always` is the user's later, more specific choice.
+#[must_use]
+pub const fn use_color(choice: ColorChoice, host: Host) -> bool {
+    match choice {
+        ColorChoice::Never => false,
+        ColorChoice::Always => true,
+        ColorChoice::Auto => host.stdout_is_terminal && !host.no_color,
+    }
+}
+
+/// Whether any finding meets the `--fail-on` threshold.
+#[must_use]
+pub fn fails(report: &Report, fail_on: Option<Severity>) -> bool {
+    fail_on.is_some_and(|threshold| report.findings.iter().any(|f| f.severity >= threshold))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, Host, use_color};
+    use crate::args::ColorChoice;
+    use synvak_core::EngineError;
+
+    #[test]
+    fn color_policy() {
+        let tty = Host {
+            stdout_is_terminal: true,
+            no_color: false,
+        };
+        let tty_no_color = Host {
+            no_color: true,
+            ..tty
+        };
+        assert!(use_color(ColorChoice::Auto, tty));
+        assert!(!use_color(ColorChoice::Auto, tty_no_color));
+        assert!(!use_color(ColorChoice::Auto, Host::default()));
+        assert!(use_color(ColorChoice::Always, tty_no_color));
+        assert!(!use_color(ColorChoice::Never, tty));
+    }
+
+    #[test]
+    fn failure_exit_codes() {
+        assert_eq!(Failure::Engine(EngineError::UnknownRevision).exit_code(), 2);
+        assert_eq!(
+            Failure::Engine(EngineError::Sha256RepoUnsupported).exit_code(),
+            2
+        );
+        assert_eq!(Failure::Engine(EngineError::IoFailure).exit_code(), 3);
+        assert_eq!(
+            Failure::Engine(EngineError::InvalidGitObject).exit_code(),
+            3
+        );
+        assert_eq!(Failure::Database.exit_code(), 3);
+    }
+}

@@ -1,33 +1,43 @@
 #![forbid(unsafe_code)]
 
-//! CLI entrypoint for `synvak`.
+//! CLI entrypoint for `synvak`: the only place that touches the process
+//! environment and the standard streams.
 
+use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use synvak_cli::USAGE;
-use synvak_cli::args::{Command, parse};
+use synvak_cli::args::parse;
+use synvak_cli::run::{Host, execute};
 
 fn main() -> ExitCode {
-    match parse(std::env::args_os().skip(1)) {
-        Ok(invocation) => match invocation.command {
-            Command::Help => {
-                print!("{USAGE}");
-                ExitCode::SUCCESS
-            }
-            Command::Version => {
-                println!("synvak {}", synvak_core::ENGINE_VERSION);
-                ExitCode::SUCCESS
-            }
-            // Analysis is wired in the follow-up PR; until then the commands
-            // parse but report that they are unavailable, as a usage error.
-            Command::Audit { .. } | Command::Diff { .. } => {
-                eprintln!("synvak: analysis commands are not available in this build");
-                ExitCode::from(2)
-            }
-        },
+    let invocation = match parse(std::env::args_os().skip(1)) {
+        Ok(invocation) => invocation,
         Err(err) => {
             eprintln!("synvak: {err}\n\n{USAGE}");
-            ExitCode::from(2)
+            return ExitCode::from(2);
+        }
+    };
+    let host = Host {
+        stdout_is_terminal: std::io::stdout().is_terminal(),
+        no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+    };
+    match execute(&invocation, host) {
+        Ok(outcome) => {
+            let mut stdout = std::io::stdout().lock();
+            if stdout
+                .write_all(outcome.document.as_bytes())
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                eprintln!("synvak: failed to write output");
+                return ExitCode::from(3);
+            }
+            ExitCode::from(outcome.exit_code)
+        }
+        Err(failure) => {
+            eprintln!("synvak: {failure}");
+            ExitCode::from(failure.exit_code())
         }
     }
 }
