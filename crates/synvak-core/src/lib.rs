@@ -8,6 +8,7 @@ pub mod error;
 pub mod escape;
 pub mod finding;
 pub mod git;
+pub mod output;
 pub mod parsers;
 pub mod path;
 
