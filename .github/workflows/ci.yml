@@ -68,8 +68,10 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked -p synvak-cli
-          TZ=UTC LC_ALL=C ./target/release/synvak --version > out-utc.bin
-          TZ=America/Los_Angeles LC_ALL=tr_TR.UTF-8 ./target/release/synvak --version > "out-${{ matrix.os }}.bin"
+          # Audit this checkout's own commit: same object on every OS, so the
+          # JSON report must be byte-identical across OS, TZ, and locale.
+          TZ=UTC LC_ALL=C ./target/release/synvak audit HEAD --format json > out-utc.bin
+          TZ=America/Los_Angeles LC_ALL=tr_TR.UTF-8 ./target/release/synvak audit HEAD --format json > "out-${{ matrix.os }}.bin"
           cmp -s out-utc.bin "out-${{ matrix.os }}.bin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

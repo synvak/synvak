@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! Library half of the `synvak` CLI: argument parsing and usage text, kept
-//! out of `main.rs` so integration tests can exercise them directly.
+//! Library half of the `synvak` CLI: argument parsing, usage text, and the
+//! run logic, kept out of `main.rs` so integration tests can exercise them.
 
 pub mod args;
+pub mod run;
 
 /// Usage text printed for `--help`, and after a usage error on `stderr`.
 pub const USAGE: &str = "\
