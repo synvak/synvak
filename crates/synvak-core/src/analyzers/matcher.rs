@@ -73,6 +73,39 @@ where
     }
 }
 
+/// Appends every string value selected by `selector` to `out`, using the same
+/// traversal as [`matches_json`] (duplicate keys included, X22).
+pub(crate) fn selected_strings<'a>(
+    node: &'a JsonNode,
+    selector: &[String],
+    out: &mut Vec<&'a str>,
+) {
+    let Some((seg, rest)) = selector.split_first() else {
+        if let JsonValue::Str(s) = &node.value {
+            out.push(s);
+        }
+        return;
+    };
+    match (seg.as_str(), &node.value) {
+        ("[]", JsonValue::Array(items)) => {
+            for item in items {
+                selected_strings(item, rest, out);
+            }
+        }
+        ("*", JsonValue::Object(entries)) => {
+            for entry in entries {
+                selected_strings(&entry.value, rest, out);
+            }
+        }
+        (key, JsonValue::Object(entries)) => {
+            for entry in entries.iter().filter(|entry| entry.key == key) {
+                selected_strings(&entry.value, rest, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn is_non_null_non_empty(node: &JsonNode) -> bool {
     match &node.value {
         JsonValue::Null => false,
@@ -105,7 +138,7 @@ fn has_key_name(node: &JsonNode, names: &[String]) -> bool {
 mod tests {
     use synvak_db::schema::{Literal, Matcher};
 
-    use super::matches_json;
+    use super::{matches_json, selected_strings};
     use crate::parsers::{JsonMode, JsonNode, parse_json};
 
     fn parse(src: &[u8]) -> JsonNode {
@@ -235,5 +268,18 @@ mod tests {
             &Matcher::KeyExists { selector: vec![] },
             &root
         ));
+    }
+
+    #[test]
+    fn selected_strings_collects_strings_across_arrays_and_duplicates() {
+        let root = parse(
+            br#"{
+            "tasks": [{"args": ["a.sh", 1, "b.sh"]}, {"args": "c.sh"}],
+            "tasks": [{"args": ["d.sh"]}]
+        }"#,
+        );
+        let mut out = Vec::new();
+        selected_strings(&root, &s(&["tasks", "[]", "args", "[]"]), &mut out);
+        assert_eq!(out, vec!["a.sh", "b.sh", "d.sh"]);
     }
 }

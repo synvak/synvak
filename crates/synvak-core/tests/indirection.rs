@@ -1,0 +1,221 @@
+//! X25 direct local script indirection through the unified engine.
+
+use std::collections::BTreeMap;
+
+use synvak_core::analyzers::indirection::MAX_REF_TOKENS;
+use synvak_core::analyzers::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE};
+use synvak_core::git::{MemId, MemTreeStore, RawEntry};
+use synvak_core::{Finding, Report, Severity, SignalId, TreeRef, audit, diff};
+use synvak_db::Db;
+
+const REG: u16 = 0o100_644;
+const LINK: u16 = 0o120_000;
+const NPM: &str = "pkg.npm.install-scripts";
+const VSCODE: &str = "ide.vscode.tasks-folder-open";
+/// `(path, mode, content)` of one file in a test tree.
+type File<'a> = (&'a str, u16, &'a [u8]);
+
+const X25_MSG: &str = "local script referenced by an execution trigger is new or changed";
+
+/// Builds nested trees from `(path, mode, content)` triples. Like git, equal
+/// contents share one blob id (`MemTreeStore` alone does not deduplicate).
+fn tree(store: &mut MemTreeStore, files: &[File<'_>]) -> MemId {
+    tree_in(store, &mut BTreeMap::new(), files)
+}
+
+fn tree_in(
+    store: &mut MemTreeStore,
+    blobs: &mut BTreeMap<Vec<u8>, MemId>,
+    files: &[File<'_>],
+) -> MemId {
+    let mut dirs: BTreeMap<&str, Vec<File<'_>>> = BTreeMap::new();
+    let mut entries = Vec::new();
+    for &(path, mode, content) in files {
+        match path.split_once('/') {
+            Some((dir, rest)) => dirs.entry(dir).or_default().push((rest, mode, content)),
+            None => {
+                let id = *blobs
+                    .entry(content.to_vec())
+                    .or_insert_with(|| store.add_blob(content.to_vec()));
+                entries.push(RawEntry {
+                    name: path.as_bytes().to_vec(),
+                    mode,
+                    id,
+                });
+            }
+        }
+    }
+    for (dir, sub) in dirs {
+        let id = tree_in(store, blobs, &sub);
+        entries.push(RawEntry {
+            name: dir.as_bytes().to_vec(),
+            mode: 0o040_000,
+            id,
+        });
+    }
+    store.add_tree(entries)
+}
+
+fn run_diff(base: &[File<'_>], head: &[File<'_>]) -> Report {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let mut blobs = BTreeMap::new();
+    let b = tree_in(&mut store, &mut blobs, base);
+    let h = tree_in(&mut store, &mut blobs, head);
+    let base_ref = TreeRef {
+        id: &b,
+        oid: "base".into(),
+    };
+    let head_ref = TreeRef {
+        id: &h,
+        oid: "head".into(),
+    };
+    diff(&store, Some(base_ref), head_ref, db).expect("diff")
+}
+
+fn x25(report: &Report) -> Vec<&Finding> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.message == X25_MSG)
+        .collect()
+}
+
+fn paths(found: &[&Finding]) -> Vec<String> {
+    found
+        .iter()
+        .map(|f| String::from_utf8_lossy(f.path.as_bytes()).into_owned())
+        .collect()
+}
+
+const PKG: &[u8] = br#"{"scripts": {"postinstall": "node scripts/x.js", "test": "sh t.sh"}}"#;
+
+#[test]
+fn two_step_edit_of_referenced_script_is_reported() {
+    let rep = run_diff(
+        &[("package.json", REG, PKG), ("scripts/x.js", REG, b"// v1")],
+        &[("package.json", REG, PKG), ("scripts/x.js", REG, b"// v2")],
+    );
+    let found = x25(&rep);
+    assert_eq!(paths(&found), vec!["scripts/x.js"]);
+    let f = found[0];
+    assert_eq!(f.signal_id, SignalId::new(SVK_AUTORUN_MATCH).expect("svk"));
+    assert_eq!(f.db_entry_id.as_deref(), Some(NPM));
+    assert_eq!(f.severity, Severity::Medium);
+    assert_eq!(f.snippet.as_ref().map(|s| s.as_str()), Some("package.json"));
+    // The unchanged config itself is still subtracted as pre-existing.
+    assert_eq!(rep.findings.len(), 1);
+}
+
+#[test]
+fn unchanged_scripts_and_non_lifecycle_scripts_are_silent() {
+    let rep = run_diff(
+        &[
+            ("package.json", REG, PKG),
+            ("scripts/x.js", REG, b"1"),
+            ("t.sh", REG, b"1"),
+        ],
+        &[
+            ("package.json", REG, PKG),
+            ("scripts/x.js", REG, b"1"),
+            ("t.sh", REG, b"2"),
+        ],
+    );
+    assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+}
+
+#[test]
+fn retargeting_a_trigger_to_an_existing_script_is_reported() {
+    let other = br#"{"scripts": {"postinstall": "node tools/old.js"}}"#;
+    let files = |pkg: &'static [u8]| -> Vec<File<'static>> {
+        vec![
+            ("package.json", REG, pkg),
+            ("scripts/x.js", REG, b"1"),
+            ("tools/old.js", REG, b"1"),
+        ]
+    };
+    let rep = run_diff(&files(PKG), &files(other));
+    assert_eq!(paths(&x25(&rep)), vec!["tools/old.js"]);
+}
+
+#[test]
+fn vscode_tasks_need_folder_open_and_resolve_from_parent_dir() {
+    let manual = br#"{"tasks": [{"command": "./scripts/a.sh"}]}"#;
+    let auto = br#"// jsonc
+    {"tasks": [{"command": "${workspaceFolder}/scripts/a.sh",
+                "runOptions": {"runOn": "folderOpen"}}]}"#;
+    let quiet = run_diff(
+        &[
+            (".vscode/tasks.json", REG, manual),
+            ("scripts/a.sh", REG, b"1"),
+        ],
+        &[
+            (".vscode/tasks.json", REG, manual),
+            ("scripts/a.sh", REG, b"2"),
+        ],
+    );
+    assert!(x25(&quiet).is_empty());
+
+    let loud = run_diff(
+        &[
+            (".vscode/tasks.json", REG, auto),
+            ("scripts/a.sh", REG, b"1"),
+        ],
+        &[
+            (".vscode/tasks.json", REG, auto),
+            ("scripts/a.sh", REG, b"2"),
+        ],
+    );
+    let found = x25(&loud);
+    assert_eq!(paths(&found), vec!["scripts/a.sh"]);
+    assert_eq!(found[0].db_entry_id.as_deref(), Some(VSCODE));
+}
+
+#[test]
+fn symlinked_script_is_tracked_at_its_real_path() {
+    let pkg = br#"{"scripts": {"preinstall": "sh run.sh"}}"#;
+    let rep = run_diff(
+        &[
+            ("package.json", REG, pkg),
+            ("run.sh", LINK, b"real/a.sh"),
+            ("real/a.sh", REG, b"1"),
+        ],
+        &[
+            ("package.json", REG, pkg),
+            ("run.sh", LINK, b"real/a.sh"),
+            ("real/a.sh", REG, b"2"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["real/a.sh"]);
+}
+
+#[test]
+fn audit_lists_every_referenced_script() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let h = tree(
+        &mut store,
+        &[("package.json", REG, PKG), ("scripts/x.js", REG, b"1")],
+    );
+    let rep = audit(
+        &store,
+        TreeRef {
+            id: &h,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    assert_eq!(paths(&x25(&rep)), vec!["scripts/x.js"]);
+}
+
+#[test]
+fn token_budget_overflow_fails_closed() {
+    let cmd = "a ".repeat(MAX_REF_TOKENS + 1);
+    let pkg = format!(r#"{{"scripts": {{"postinstall": "{cmd}"}}}}"#);
+    let rep = run_diff(&[], &[("package.json", REG, pkg.as_bytes())]);
+    let unanalyzed = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    assert!(rep.findings.iter().any(|f| f.signal_id == unanalyzed
+        && f.path.as_bytes() == b"package.json"
+        && f.severity == Severity::High));
+}

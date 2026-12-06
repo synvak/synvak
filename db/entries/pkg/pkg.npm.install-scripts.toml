@@ -6,6 +6,15 @@ format = "json"
 execution_context = "host"
 platforms = ["linux", "macos", "windows"]
 paths = ["package.json"]
+script_ref_fields = [
+  ["scripts", "preinstall"],
+  ["scripts", "install"],
+  ["scripts", "postinstall"],
+  ["scripts", "prepublish"],
+  ["scripts", "preprepare"],
+  ["scripts", "prepare"],
+  ["scripts", "postprepare"],
+]
 
 [[tools]]
 name = "npm"
