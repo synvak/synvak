@@ -88,9 +88,11 @@ pub const SIGNALS: &[SignalInfo] = &[
         id: SVK_SUSPICIOUS_MODE,
         status: SignalStatus::Active,
         title: "unexpected git file mode (A7)",
-        description: "A tree entry has a git mode outside the known set, or a catalog \
-            configuration file is committed with the executable bit.",
-        severity: "high for an unknown mode, medium for an executable configuration file",
+        description: "A tree entry has a git mode outside the known set, a catalog \
+            configuration file is committed with the executable bit, or in diff mode an \
+            existing path changes entry type between a regular file, a symlink, and a gitlink.",
+        severity: "high for an unknown mode or a transition to symlink/gitlink, medium for an \
+            executable configuration file or a transition back to a regular file",
     },
     SignalInfo {
         id: SVK_SENSITIVE_FILENAME,
@@ -98,8 +100,10 @@ pub const SIGNALS: &[SignalInfo] = &[
         title: "sensitive or credential filename (D2)",
         description: "A file name that usually holds secrets is committed, such as `.env`, \
             `.npmrc`, `.netrc`, an SSH private key, or a `.pem`/`.key`/`.p12`/`.pfx` file. \
-            Template names like `.env.example` are excluded.",
-        severity: "medium",
+            Template names like `.env.example` and public-only `.pem` certificates are excluded. \
+            Filename checks catch accidental commits only; renaming a secret file evades them.",
+        severity: "high for private key material in a `.pem` file, medium for other sensitive \
+            filenames or unreadable `.pem` files, low under test/fixture directories",
     },
     SignalInfo {
         id: SVK_UNANALYZED_FILE,
