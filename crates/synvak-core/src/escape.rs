@@ -41,14 +41,29 @@ impl EscapedText {
     /// Escapes untrusted bytes and bounds the resulting text to `max_chars` characters.
     #[must_use]
     pub fn from_untrusted_bounded(bytes: &[u8], max_chars: usize) -> Self {
-        let full = Self::from_untrusted(bytes);
-        if full.0.chars().count() <= max_chars {
-            return full;
+        Self::from_untrusted(bytes).bounded(max_chars)
+    }
+
+    /// Bounds already-escaped text to `max_chars` characters, ending in `...`
+    /// when cut, without ever splitting an escape sequence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use synvak_core::EscapedText;
+    ///
+    /// let long = EscapedText::from_untrusted(b"abcdefghij");
+    /// assert_eq!(long.bounded(6).as_str(), "abc...");
+    /// ```
+    #[must_use]
+    pub fn bounded(&self, max_chars: usize) -> Self {
+        if self.0.chars().count() <= max_chars {
+            return self.clone();
         }
         if max_chars <= 3 {
-            return Self(take_whole_escapes(&full.0, max_chars).to_owned());
+            return Self(take_whole_escapes(&self.0, max_chars).to_owned());
         }
-        let mut truncated = take_whole_escapes(&full.0, max_chars - 3).to_owned();
+        let mut truncated = take_whole_escapes(&self.0, max_chars - 3).to_owned();
         truncated.push_str("...");
         Self(truncated)
     }

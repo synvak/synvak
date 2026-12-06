@@ -46,6 +46,14 @@ impl ReportWarning {
             Self::BaseEqualsHead => "base_oid equals head_oid; diff is empty",
         }
     }
+
+    /// Returns the stable machine-readable warning code used in `json` output.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::BaseEqualsHead => "base_equals_head",
+        }
+    }
 }
 
 /// Tree reference passed to [`diff`] and [`audit`].

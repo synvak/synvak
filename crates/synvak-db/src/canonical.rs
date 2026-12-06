@@ -1,29 +1,50 @@
-//! Minimal RFC 8785 (JCS) writer for `synvak-db.json` (ADR-0005).
+//! Minimal RFC 8785 (JCS) writer shared by `synvak-db.json` (ADR-0005) and the
+//! `json` report renderer (ADR-0009).
 //!
-//! Only the value kinds the schema can produce exist here: no floats, so the
-//! ECMAScript number formatting part of JCS reduces to integer printing.
+//! Only integer, string, boolean, array, and object values exist here: no
+//! floats, so the ECMAScript number formatting part of JCS reduces to integer
+//! printing, and absent optional fields are omitted instead of written as `null`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Largest integer JSON consumers can represent exactly (I-JSON, RFC 7493).
-pub(crate) const MAX_SAFE_INT: i64 = (1 << 53) - 1;
+pub const MAX_SAFE_INT: i64 = (1 << 53) - 1;
 
-/// JSON value restricted to what canonical DB output needs.
+/// JSON value restricted to what canonical DB and report output need.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Json {
+pub enum Json {
+    /// `true` or `false`.
     Bool(bool),
+    /// Integer within `±MAX_SAFE_INT`; callers saturate or reject larger values.
     Int(i64),
+    /// UTF-8 string, escaped per JCS on output.
     Str(String),
+    /// Ordered array.
     Arr(Vec<Json>),
+    /// Object with static ASCII keys.
     // JCS sorts keys by UTF-16 code units; `BTreeMap` sorts by UTF-8 bytes.
-    // Both orders agree for ASCII, and every key comes from the schema.
+    // Both orders agree for ASCII, and every key is a static ASCII literal.
     Obj(BTreeMap<&'static str, Json>),
 }
 
 impl Json {
     /// Serializes as canonical compact JSON followed by a single LF.
-    pub(crate) fn to_canonical(&self) -> String {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use synvak_db::canonical::Json;
+    ///
+    /// let mut map = BTreeMap::new();
+    /// map.insert("b", Json::Int(1));
+    /// map.insert("a", Json::Str("x".into()));
+    /// assert_eq!(Json::Obj(map).to_canonical(), "{\"a\":\"x\",\"b\":1}\n");
+    /// ```
+    #[must_use]
+    pub fn to_canonical(&self) -> String {
         let mut out = String::new();
         self.write(&mut out);
         out.push('\n');
@@ -54,7 +75,7 @@ impl Json {
             Self::Obj(map) => {
                 out.push('{');
                 for (i, (key, value)) in map.iter().enumerate() {
-                    debug_assert!(key.is_ascii(), "schema keys are ASCII");
+                    debug_assert!(key.is_ascii(), "object keys are ASCII");
                     if i > 0 {
                         out.push(',');
                     }
