@@ -1,0 +1,22 @@
+id = "build.make.makefile"
+status = "active"
+title = "GNU Make executes recipes from GNUmakefile, makefile, or Makefile"
+description = "GNU Make searches for GNUmakefile, makefile, and Makefile in precedence order and executes shell recipes (including $(shell ...) expansions evaluated during parse time) on the host when make is invoked."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["GNUmakefile", "makefile", "Makefile"]
+case_sensitive = true
+
+[[tools]]
+name = "make"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://www.gnu.org/software/make/manual/html_node/Makefile-Names.html"
+kind = "official_doc"
+checked_at = "2026-12-06"

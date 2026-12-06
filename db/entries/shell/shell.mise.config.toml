@@ -1,0 +1,21 @@
+id = "shell.mise.config"
+status = "active"
+title = "mise repository config modifies environment and runs hooks on directory entry"
+description = "A mise.toml, .mise.toml, or .mise/config.toml file configures tool versions, environment variables, and enter/leave hooks that mise evaluates automatically when entering a trusted directory."
+format = "toml"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["mise.toml", ".mise.toml", ".mise/config.toml", "mise.local.toml", ".mise.local.toml"]
+
+[[tools]]
+name = "mise"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://mise.jdx.dev/configuration.html"
+kind = "official_doc"
+checked_at = "2026-12-06"

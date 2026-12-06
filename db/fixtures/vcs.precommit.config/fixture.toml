@@ -1,0 +1,27 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "pre-commit-config-present"
+expect = "match"
+
+[[case.files]]
+path = ".pre-commit-config.yaml"
+content = '''
+repos:
+  - repo: local
+    hooks:
+      - id: fixture
+        name: fixture
+        entry: echo synvak-fixture
+        language: system
+'''
+
+[[case]]
+name = "unrelated-yaml-file"
+expect = "no_match"
+
+[[case.files]]
+path = "config.yaml"
+content = '''
+name: synvak-fixture
+'''

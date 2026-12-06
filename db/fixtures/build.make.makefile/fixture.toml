@@ -1,0 +1,22 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "gnu-makefile-present"
+expect = "match"
+
+[[case.files]]
+path = "GNUmakefile"
+content = '''
+all:
+	echo synvak-fixture
+'''
+
+[[case]]
+name = "unrelated-readme"
+expect = "no_match"
+
+[[case.files]]
+path = "README.md"
+content = '''
+# synvak-fixture
+'''
