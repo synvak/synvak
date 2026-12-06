@@ -41,6 +41,78 @@ content = '''
 '''
 
 [[case]]
+name = "modified-folder-open-task"
+expect = "match"
+
+[[case.base]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture-updated",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
+
+[[case]]
+name = "unchanged-folder-open-task"
+expect = "no_match"
+
+[[case.base]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
+
+[[case]]
 name = "root-dir-symlink-tasks"
 expect = "match"
 

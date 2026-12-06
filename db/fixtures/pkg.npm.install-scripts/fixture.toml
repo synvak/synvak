@@ -27,3 +27,27 @@ content = '''
   "scripts": { "test": "echo synvak-fixture" }
 }
 '''
+
+[[case]]
+name = "modified-postinstall-script"
+expect = "match"
+
+[[case.base]]
+path = "package.json"
+content = '''
+{
+  "name": "synvak-fixture",
+  "version": "0.0.0",
+  "scripts": { "postinstall": "echo synvak-fixture" }
+}
+'''
+
+[[case.head]]
+path = "package.json"
+content = '''
+{
+  "name": "synvak-fixture",
+  "version": "0.0.0",
+  "scripts": { "postinstall": "echo synvak-fixture-updated" }
+}
+'''

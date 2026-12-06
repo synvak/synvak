@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use synvak_db::fixture::{Case, FileMode};
+use synvak_db::fixture::{Case, FileMode, FixtureFile};
 
 use super::store::{
     Blob, MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, MODE_TREE, RawEntry, TreeStore,
@@ -68,8 +68,32 @@ impl MemTreeStore {
     #[must_use]
     pub fn from_case(case: &Case) -> (Self, MemId) {
         let mut store = Self::new();
+        let mut dedup = BTreeMap::new();
+        let root = store.insert_fixture_tree(&case.files, &mut dedup);
+        (store, root)
+    }
+
+    /// Builds the optional `base` tree and `head` tree of a fixture case in one
+    /// store, deduplicating identical blobs so unchanged files share one [`MemId`].
+    #[must_use]
+    pub fn from_diff_case(case: &Case) -> (Self, Option<MemId>, MemId) {
+        let mut store = Self::new();
+        let mut dedup = BTreeMap::new();
+        let base = case
+            .base
+            .as_deref()
+            .map(|files| store.insert_fixture_tree(files, &mut dedup));
+        let head = store.insert_fixture_tree(&case.files, &mut dedup);
+        (store, base, head)
+    }
+
+    fn insert_fixture_tree<'a>(
+        &mut self,
+        files: &'a [FixtureFile],
+        dedup: &mut BTreeMap<&'a [u8], MemId>,
+    ) -> MemId {
         let mut dirs: BTreeMap<Vec<u8>, Vec<RawEntry<MemId>>> = BTreeMap::new();
-        for file in &case.files {
+        for file in files {
             let (parent, name) = split_parent(&file.path);
             register_ancestors(&mut dirs, parent);
             let mode = match file.mode {
@@ -77,7 +101,9 @@ impl MemTreeStore {
                 FileMode::Executable => MODE_EXECUTABLE,
                 FileMode::Symlink => MODE_SYMLINK,
             };
-            let id = store.add_blob(file.content.clone());
+            let id = *dedup
+                .entry(file.content.as_slice())
+                .or_insert_with(|| self.add_blob(file.content.clone()));
             dirs.entry(parent.to_vec()).or_default().push(RawEntry {
                 name: name.to_vec(),
                 mode,
@@ -89,7 +115,7 @@ impl MemTreeStore {
         order.sort_by_key(|d| Reverse(d.iter().filter(|&&b| b == b'/').count()));
         for dir in order {
             let entries = dirs.remove(&dir).unwrap_or_default();
-            let id = store.add_tree(entries);
+            let id = self.add_tree(entries);
             let (parent, name) = split_parent(&dir);
             dirs.entry(parent.to_vec()).or_default().push(RawEntry {
                 name: name.to_vec(),
@@ -97,8 +123,7 @@ impl MemTreeStore {
                 id,
             });
         }
-        let root = store.add_tree(dirs.remove(&Vec::new()).unwrap_or_default());
-        (store, root)
+        self.add_tree(dirs.remove(&Vec::new()).unwrap_or_default())
     }
 }
 
