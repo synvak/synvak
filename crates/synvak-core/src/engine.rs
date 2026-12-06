@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use synvak_db::Db;
 
-use crate::analyzers::tree::analyze_tree;
+use crate::analyzers::snapshot::TreeSnapshot;
+use crate::analyzers::tree::analyze_snapshot;
 use crate::error::EngineError;
 use crate::finding::Finding;
 use crate::git::TreeStore;
@@ -125,11 +126,15 @@ pub fn diff<S: TreeStore>(
         });
     }
 
-    let head_analysis = analyze_tree(store, Some(head.id), db)?;
-    let findings = match base {
+    let head_snap = TreeSnapshot::read(store, Some(head.id))?;
+    let head_analysis = analyze_snapshot(store, &head_snap, db)?;
+    let base_snap = base
+        .map(|b| TreeSnapshot::read(store, Some(b.id)))
+        .transpose()?;
+    let findings = match &base_snap {
         None => head_analysis.findings,
-        Some(b) => {
-            let base_analysis = analyze_tree(store, Some(b.id), db)?;
+        Some(bs) => {
+            let base_analysis = analyze_snapshot(store, bs, db)?;
             head_analysis
                 .findings
                 .difference(&base_analysis.findings)
