@@ -119,6 +119,8 @@ pub enum InvalidReason {
     FixtureBadBase64,
     /// `content_file` is not `[a-z0-9-]+.txt|.bin` or the file is missing.
     FixtureBadContentFile,
+    /// A fixture case must define either `files` or both `base` and `head`.
+    FixtureBadTrees,
 }
 
 impl InvalidReason {
@@ -169,6 +171,7 @@ impl InvalidReason {
             Self::FixtureEmptyMatch => "fixture match case needs at least one file",
             Self::FixtureBadBase64 => "invalid strict base64 in fixture",
             Self::FixtureBadContentFile => "content_file must be [a-z0-9-]+.txt|.bin and exist",
+            Self::FixtureBadTrees => "fixture case must specify either files or both base and head",
         }
     }
 }
