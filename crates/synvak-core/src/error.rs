@@ -1,3 +1,5 @@
+//! Deterministic engine error enum with stable display messages (ADR-0009).
+
 use std::error::Error;
 use std::fmt;
 

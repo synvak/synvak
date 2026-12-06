@@ -1,3 +1,5 @@
+//! Typed errors for loading and validating `synvak-db` entries.
+
 use std::error::Error;
 use std::fmt;
 

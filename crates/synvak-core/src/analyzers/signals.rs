@@ -157,6 +157,11 @@ mod tests {
             SVK_UNANALYZED_TREE_ENTRY,
         ] {
             assert_eq!(signal_id(raw).as_str(), raw);
+            // `synvak explain` must describe every id the engine can emit.
+            assert!(
+                crate::explain::SIGNALS.iter().any(|s| s.id == raw),
+                "{raw} missing from explain::SIGNALS"
+            );
         }
     }
 }

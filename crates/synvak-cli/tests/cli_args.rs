@@ -40,6 +40,18 @@ fn audit_and_diff_defaults() {
 }
 
 #[test]
+fn explain_takes_one_id() {
+    assert_eq!(
+        ok(&["explain", "SVK1001", "--format=json"]).command,
+        Command::Explain {
+            id: "SVK1001".into()
+        }
+    );
+    assert_eq!(err(&["explain"]), "missing required argument <ID>");
+    assert_eq!(err(&["explain", "a", "b"]), "unexpected argument 'b'");
+}
+
+#[test]
 fn options_in_both_forms_and_any_position() {
     let inv = ok(&[
         "diff",

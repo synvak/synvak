@@ -1,3 +1,5 @@
+//! [`RepoPath`]: validated raw repository-relative path bytes (ADR-0006).
+
 use crate::error::EngineError;
 use crate::escape::EscapedText;
 

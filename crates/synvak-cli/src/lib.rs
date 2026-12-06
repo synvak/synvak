@@ -13,6 +13,7 @@ Usage: synvak <command> [options]
 Commands:
   audit [REV]           Analyze every file in REV (default: HEAD)
   diff <BASE> [HEAD]    Analyze what HEAD (default: HEAD) adds to BASE
+  explain <ID>          Describe a signal (SVK1001) or a db entry id
   help                  Print this help
   version               Print the version
 

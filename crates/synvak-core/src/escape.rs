@@ -1,3 +1,5 @@
+//! [`EscapedText`]: the only way untrusted repository text reaches output (X20).
+
 use std::fmt;
 use std::fmt::Write as _;
 
