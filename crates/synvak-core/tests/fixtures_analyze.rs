@@ -100,6 +100,97 @@ fn detects_x6_directory_and_escaping_symlinks() {
 }
 
 #[test]
+fn detects_x6_root_dir_symlink_and_nested_file_symlink_vectors() {
+    let db = Db::embedded().expect("embedded db");
+
+    // Vector A: `.vscode -> .` with `tasks.json` at repo root.
+    let mut store_a = MemTreeStore::new();
+    let dot_link = store_a.add_blob(b".".to_vec());
+    let tasks_blob = store_a.add_blob(
+        br#"{"tasks":[{"command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#
+            .to_vec(),
+    );
+    let root_a = store_a.add_tree(vec![
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o120_000,
+            id: dot_link,
+        },
+        RawEntry {
+            name: b"tasks.json".to_vec(),
+            mode: 0o100_644,
+            id: tasks_blob,
+        },
+    ]);
+    let res_a = analyze_tree(&store_a, Some(&root_a), db).expect("analyze Vector A");
+    assert!(
+        res_a.findings.iter().any(|f| {
+            f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+                && f.path.as_bytes() == b".vscode/tasks.json"
+                && f.severity >= Severity::High
+        }),
+        "Vector A (.vscode -> .) must detect .vscode/tasks.json"
+    );
+
+    // Vector B: `.vscode -> payload` with `payload/tasks.json -> ../real.json`
+    // and a dangling `payload/settings.json -> missing.json`.
+    let mut store_b = MemTreeStore::new();
+    let payload_link = store_b.add_blob(b"payload".to_vec());
+    let file_link = store_b.add_blob(b"../real.json".to_vec());
+    let dangling_link = store_b.add_blob(b"missing.json".to_vec());
+    let real_blob = store_b.add_blob(
+        br#"{"tasks":[{"command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#
+            .to_vec(),
+    );
+    let payload_dir = store_b.add_tree(vec![
+        RawEntry {
+            name: b"settings.json".to_vec(),
+            mode: 0o120_000,
+            id: dangling_link,
+        },
+        RawEntry {
+            name: b"tasks.json".to_vec(),
+            mode: 0o120_000,
+            id: file_link,
+        },
+    ]);
+    let root_b = store_b.add_tree(vec![
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o120_000,
+            id: payload_link,
+        },
+        RawEntry {
+            name: b"payload".to_vec(),
+            mode: 0o040_000,
+            id: payload_dir,
+        },
+        RawEntry {
+            name: b"real.json".to_vec(),
+            mode: 0o100_644,
+            id: real_blob,
+        },
+    ]);
+    let res_b = analyze_tree(&store_b, Some(&root_b), db).expect("analyze Vector B");
+    assert!(
+        res_b.findings.iter().any(|f| {
+            f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+                && f.path.as_bytes() == b".vscode/tasks.json"
+                && f.severity >= Severity::High
+        }),
+        "Vector B (.vscode -> payload, payload/tasks.json -> ../real.json) must detect .vscode/tasks.json"
+    );
+    assert!(
+        res_b.findings.iter().any(|f| {
+            f.signal_id == SignalId::new(SVK_SYMLINK_ANOMALY).expect("valid")
+                && f.path.as_bytes() == b".vscode/settings.json"
+                && f.severity == Severity::High
+        }),
+        "dangling file symlink inside linked dir at catalog path must emit SVK5003 High"
+    );
+}
+
+#[test]
 fn detects_x22_duplicates_a7_modes_d2_filenames_and_case_collisions() {
     let db = Db::embedded().expect("embedded db");
     let mut store = MemTreeStore::new();
