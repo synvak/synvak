@@ -15,5 +15,8 @@ synvak-db = { version = "0.1.0", path = "../synvak-db" }
 # SHA-256 repositories open and can be rejected with a typed error.
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }
 
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true
