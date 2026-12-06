@@ -26,6 +26,8 @@ pub enum EngineError {
     MaxObjectBytesExceeded,
     /// The repository borrows objects from another one via `objects/info/alternates`.
     GitAlternatesUnsupported,
+    /// A revision is not a full object id or an existing reference name.
+    UnknownRevision,
 }
 
 impl fmt::Display for EngineError {
@@ -42,6 +44,7 @@ impl fmt::Display for EngineError {
             Self::IoFailure => "fatal I/O failure",
             Self::MaxObjectBytesExceeded => "maximum git object size exceeded",
             Self::GitAlternatesUnsupported => "git alternates are not supported",
+            Self::UnknownRevision => "unknown revision",
         };
         f.write_str(msg)
     }
@@ -87,6 +90,7 @@ mod tests {
                 EngineError::GitAlternatesUnsupported,
                 "git alternates are not supported",
             ),
+            (EngineError::UnknownRevision, "unknown revision"),
         ];
         for (err, expected) in cases {
             assert_eq!(err.to_string(), expected);

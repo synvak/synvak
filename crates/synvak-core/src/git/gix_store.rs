@@ -10,12 +10,18 @@ use std::path::Path;
 use gix::hash::Kind as HashKind;
 use gix::objs::Kind;
 
+mod refs;
+
 use super::store::{Blob, RawEntry, TreeStore};
 use super::tree_parse::parse_tree;
 use crate::error::EngineError;
 
-/// Largest tree or commit object read, in bytes (blobs use the caller's budget).
+/// Largest tree, commit, or tag object read, in bytes (blobs use the caller's budget).
 pub const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Most annotated tags peeled in a chain before giving up; git creates one
+/// level, so a longer chain is hostile input rather than real history.
+pub const MAX_TAG_PEELS: u32 = 8;
 
 /// Object id in a [`GixTreeStore`] (SHA-1 only).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,6 +30,13 @@ pub struct GixId(gix::ObjectId);
 impl fmt::Debug for GixId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "GixId({})", self.0)
+    }
+}
+
+/// Lowercase full hexadecimal object id, as reported in `ScopeHeader`.
+impl fmt::Display for GixId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -88,32 +101,41 @@ impl GixTreeStore {
         Ok(GixId(id))
     }
 
-    /// Returns the tree of a commit, or `id` itself if it is a tree.
-    ///
-    /// Annotated tags are not peeled yet (ref resolution lives in the CLI).
+    /// Returns the tree of a commit, or `id` itself if it is a tree, after
+    /// peeling up to [`MAX_TAG_PEELS`] annotated tags.
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::MissingGitObject`] if `id` does not exist,
-    /// [`EngineError::InvalidGitObject`] for any other kind, a malformed commit,
-    /// or a corrupt object, [`EngineError::MaxObjectBytesExceeded`] past
-    /// [`MAX_OBJECT_BYTES`], and [`EngineError::IoFailure`] if reading fails.
+    /// Returns [`EngineError::MissingGitObject`] if `id` or a tag target does
+    /// not exist, [`EngineError::InvalidGitObject`] for a blob, a malformed
+    /// commit or tag, a tag chain past [`MAX_TAG_PEELS`], or a corrupt object,
+    /// [`EngineError::MaxObjectBytesExceeded`] past [`MAX_OBJECT_BYTES`], and
+    /// [`EngineError::IoFailure`] if reading fails.
     pub fn resolve_tree(&self, id: &GixId) -> Result<GixId, EngineError> {
-        match self.header(id)? {
-            (Kind::Tree, _) => Ok(*id),
-            (Kind::Commit, size) => {
-                let data = self.read_object(id, Kind::Commit, size, MAX_OBJECT_BYTES)?;
-                self.commit_tree(&data)
+        let mut current = *id;
+        for _ in 0..=MAX_TAG_PEELS {
+            match self.header(&current)? {
+                (Kind::Tree, _) => return Ok(current),
+                (Kind::Commit, size) => {
+                    let data = self.read_object(&current, Kind::Commit, size, MAX_OBJECT_BYTES)?;
+                    return self.first_line_id(&data, b"tree ");
+                }
+                (Kind::Tag, size) => {
+                    let data = self.read_object(&current, Kind::Tag, size, MAX_OBJECT_BYTES)?;
+                    current = self.first_line_id(&data, b"object ")?;
+                }
+                (Kind::Blob, _) => return Err(EngineError::InvalidGitObject),
             }
-            _ => Err(EngineError::InvalidGitObject),
         }
+        Err(EngineError::InvalidGitObject)
     }
 
-    // A commit always starts with "tree <hex>\n"; nothing else is read.
-    fn commit_tree(&self, data: &[u8]) -> Result<GixId, EngineError> {
+    // A commit starts with "tree <hex>\n" and a tag with "object <hex>\n";
+    // nothing past that first line is read.
+    fn first_line_id(&self, data: &[u8], prefix: &[u8]) -> Result<GixId, EngineError> {
         let hex_len = self.repo.object_hash().len_in_hex();
         let hex = data
-            .strip_prefix(b"tree ")
+            .strip_prefix(prefix)
             .and_then(|rest| rest.get(..=hex_len))
             .and_then(|line| line.strip_suffix(b"\n"))
             .ok_or(EngineError::InvalidGitObject)?;
