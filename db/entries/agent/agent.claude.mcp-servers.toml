@@ -1,0 +1,26 @@
+id = "agent.claude.mcp-servers"
+status = "active"
+title = "Project .mcp.json launches a local MCP server command"
+description = "A project-scoped .mcp.json file defines stdio Model Context Protocol servers under mcpServers with a command and arguments that Claude Code spawns on the host once project MCP servers are approved."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".mcp.json"]
+script_ref_fields = [
+  ["mcpServers", "*", "command"],
+  ["mcpServers", "*", "args", "[]"],
+]
+
+[[tools]]
+name = "claude-code"
+trigger = "auto_after_consent"
+gate = "prompt"
+
+[[match]]
+kind = "key_exists"
+selector = ["mcpServers", "*", "command"]
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/mcp"
+kind = "official_doc"
+checked_at = "2026-12-06"

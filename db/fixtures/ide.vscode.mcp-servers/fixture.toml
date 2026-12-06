@@ -1,0 +1,36 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "stdio-server-command"
+expect = "match"
+
+[[case.files]]
+path = ".vscode/mcp.json"
+content = '''
+{
+  "servers": {
+    "fixture": {
+      "type": "stdio",
+      "command": "echo",
+      "args": ["synvak-fixture"]
+    }
+  }
+}
+'''
+
+[[case]]
+name = "remote-http-server-only"
+expect = "no_match"
+
+[[case.files]]
+path = ".vscode/mcp.json"
+content = '''
+{
+  "servers": {
+    "remote": {
+      "type": "http",
+      "url": "https://example.invalid/mcp"
+    }
+  }
+}
+'''
