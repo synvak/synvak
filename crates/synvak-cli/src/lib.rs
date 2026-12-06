@@ -1,0 +1,34 @@
+#![forbid(unsafe_code)]
+
+//! Library half of the `synvak` CLI: argument parsing and usage text, kept
+//! out of `main.rs` so integration tests can exercise them directly.
+
+pub mod args;
+
+/// Usage text printed for `--help`, and after a usage error on `stderr`.
+pub const USAGE: &str = "\
+Usage: synvak <command> [options]
+
+Commands:
+  audit [REV]           Analyze every file in REV (default: HEAD)
+  diff <BASE> [HEAD]    Analyze what HEAD (default: HEAD) adds to BASE
+  help                  Print this help
+  version               Print the version
+
+Revisions are full object ids or exact reference names (HEAD, main,
+v1.0, refs/heads/main).
+
+Options:
+  --format <text|json>  Output format on stdout (default: text)
+  --fail-on <SEVERITY>  Exit 1 if a finding is at least SEVERITY:
+                        none, info, low, medium, high, critical
+                        (default: none)
+  --color <WHEN>        Color text output: never, auto, always
+                        (default: auto; NO_COLOR disables auto)
+  --repo <PATH>         Repository to analyze (default: .)
+  -h, --help            Print this help
+  -V, --version         Print the version
+
+Exit codes: 0 ok, 1 findings at or above --fail-on, 2 usage or
+repository error, 3 fatal I/O error.
+";
