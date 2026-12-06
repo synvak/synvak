@@ -1,0 +1,29 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "initialize-command-hook"
+expect = "match"
+
+[[case.files]]
+path = ".devcontainer/devcontainer.json"
+content = '''
+{
+  // jsonc comment
+  "name": "fixture",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "initializeCommand": "echo synvak-fixture"
+}
+'''
+
+[[case]]
+name = "image-only-devcontainer"
+expect = "no_match"
+
+[[case.files]]
+path = ".devcontainer/devcontainer.json"
+content = '''
+{
+  "name": "fixture",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu"
+}
+'''

@@ -1,0 +1,65 @@
+id = "ide.vscode.settings-exec"
+status = "active"
+title = "VS Code workspace setting overrides an executable path"
+description = "Workspace settings in .vscode/settings.json can point VS Code and language extensions to repository-controlled executables or terminal profiles (such as git.path, python.defaultInterpreterPath, or terminal.integrated.profiles). VS Code restricts these settings until the workspace is trusted."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".vscode/settings.json"]
+script_ref_fields = [
+  ["git.path"],
+  ["python.defaultInterpreterPath"],
+  ["php.validate.executablePath"],
+  ["eslint.nodePath"],
+  ["typescript.tsdk"],
+  ["terminal.integrated.profiles.linux", "*", "path"],
+  ["terminal.integrated.profiles.osx", "*", "path"],
+  ["terminal.integrated.profiles.windows", "*", "path"],
+]
+
+[[tools]]
+name = "vscode"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["git.path"]
+
+[[match]]
+kind = "key_exists"
+selector = ["python.defaultInterpreterPath"]
+
+[[match]]
+kind = "key_exists"
+selector = ["php.validate.executablePath"]
+
+[[match]]
+kind = "key_exists"
+selector = ["eslint.nodePath"]
+
+[[match]]
+kind = "key_exists"
+selector = ["typescript.tsdk"]
+
+[[match]]
+kind = "key_exists"
+selector = ["terminal.integrated.profiles.linux", "*", "path"]
+
+[[match]]
+kind = "key_exists"
+selector = ["terminal.integrated.profiles.osx", "*", "path"]
+
+[[match]]
+kind = "key_exists"
+selector = ["terminal.integrated.profiles.windows", "*", "path"]
+
+[[evidence]]
+url = "https://code.visualstudio.com/docs/editing/workspaces/workspace-trust"
+kind = "official_doc"
+checked_at = "2026-12-06"
+
+[[evidence]]
+url = "https://code.visualstudio.com/docs/configure/settings"
+kind = "official_doc"
+checked_at = "2026-12-06"

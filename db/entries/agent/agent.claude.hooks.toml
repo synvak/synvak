@@ -1,0 +1,25 @@
+id = "agent.claude.hooks"
+status = "active"
+title = "Claude Code project hook executes a shell command"
+description = "Project settings in .claude/settings.json or .claude/settings.local.json can define lifecycle hooks (such as SessionStart, UserPromptSubmit, PreToolUse, or PostToolUse) that run local shell commands automatically during a Claude Code session."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".claude/settings.json", ".claude/settings.local.json"]
+script_ref_fields = [
+  ["hooks", "*", "[]", "hooks", "[]", "command"],
+]
+
+[[tools]]
+name = "claude-code"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["hooks", "*", "[]", "hooks", "[]", "command"]
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/hooks"
+kind = "official_doc"
+checked_at = "2026-12-06"

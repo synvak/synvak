@@ -1,0 +1,26 @@
+id = "ide.vscode.mcp-servers"
+status = "active"
+title = "VS Code workspace MCP server launches a local command"
+description = "A stdio server entry in .vscode/mcp.json defines a local command and arguments that VS Code spawns to provide Model Context Protocol tools for the workspace."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".vscode/mcp.json"]
+script_ref_fields = [
+  ["servers", "*", "command"],
+  ["servers", "*", "args", "[]"],
+]
+
+[[tools]]
+name = "vscode"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["servers", "*", "command"]
+
+[[evidence]]
+url = "https://code.visualstudio.com/docs/agent-customization/mcp-servers"
+kind = "official_doc"
+checked_at = "2026-12-06"

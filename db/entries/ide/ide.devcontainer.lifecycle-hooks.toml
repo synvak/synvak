@@ -1,0 +1,65 @@
+id = "ide.devcontainer.lifecycle-hooks"
+status = "active"
+title = "Dev Container lifecycle hook runs a command"
+description = "A devcontainer.json file can define lifecycle commands (initializeCommand on the host before container creation, and onCreateCommand, updateContentCommand, postCreateCommand, postStartCommand, and postAttachCommand inside the container) that execute automatically when opening or rebuilding the dev container."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [
+  ".devcontainer/devcontainer.json",
+  ".devcontainer.json",
+  ".devcontainer/*/devcontainer.json",
+]
+script_ref_fields = [
+  ["initializeCommand"],
+  ["initializeCommand", "[]"],
+  ["onCreateCommand"],
+  ["onCreateCommand", "[]"],
+  ["updateContentCommand"],
+  ["updateContentCommand", "[]"],
+  ["postCreateCommand"],
+  ["postCreateCommand", "[]"],
+  ["postStartCommand"],
+  ["postStartCommand", "[]"],
+  ["postAttachCommand"],
+  ["postAttachCommand", "[]"],
+]
+
+[[tools]]
+name = "devcontainers"
+trigger = "auto_after_consent"
+gate = "prompt"
+
+[[tools]]
+name = "vscode"
+trigger = "auto_after_consent"
+gate = "prompt"
+
+[[match]]
+kind = "key_exists"
+selector = ["initializeCommand"]
+
+[[match]]
+kind = "key_exists"
+selector = ["onCreateCommand"]
+
+[[match]]
+kind = "key_exists"
+selector = ["updateContentCommand"]
+
+[[match]]
+kind = "key_exists"
+selector = ["postCreateCommand"]
+
+[[match]]
+kind = "key_exists"
+selector = ["postStartCommand"]
+
+[[match]]
+kind = "key_exists"
+selector = ["postAttachCommand"]
+
+[[evidence]]
+url = "https://containers.dev/implementors/json_reference/"
+kind = "official_doc"
+checked_at = "2026-12-06"
