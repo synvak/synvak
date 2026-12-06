@@ -1,0 +1,275 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-tag:
+    name: Verify tag, version, and changelog
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag is on main and matches Cargo.toml and CHANGELOG.md
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "ERROR: tag '$tag' does not match SemVer vX.Y.Z" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+
+          # ADR-0011: tagged commit must be reachable from main.
+          git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "ERROR: tagged commit $(git rev-parse HEAD) is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+
+          cargo_version=$(awk '
+            /^\[workspace\.package\]/ { in_ws = 1; next }
+            /^\[/ { in_ws = 0 }
+            in_ws && /^version[[:space:]]*=/ {
+              gsub(/.*=[[:space:]]*"|".*/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)
+          if [[ "$cargo_version" != "$version" ]]; then
+            echo "ERROR: Cargo.toml workspace version ($cargo_version) != tag version ($version)" >&2
+            exit 1
+          fi
+
+          top_changelog=$(awk '
+            /^## \[/ {
+              sub(/^## \[/, "")
+              sub(/\].*/, "")
+              print
+              exit
+            }
+          ' CHANGELOG.md)
+          if [[ "$top_changelog" != "$version" ]]; then
+            echo "ERROR: top CHANGELOG.md entry ($top_changelog) != tag version ($version)" >&2
+            exit 1
+          fi
+
+          epoch=$(git show -s --format=%ct HEAD)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "source_date_epoch=$epoch" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify-tag
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+            bin: synvak
+            musl: true
+            crt_static: false
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            bin: synvak
+            musl: true
+            crt_static: false
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            bin: synvak
+            musl: false
+            crt_static: false
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            bin: synvak
+            musl: false
+            crt_static: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            bin: synvak.exe
+            musl: false
+            crt_static: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install musl-tools
+        if: ${{ matrix.musl }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.0"
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build static release binary
+        shell: bash
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.verify-tag.outputs.source_date_epoch }}
+          TARGET: ${{ matrix.target }}
+          CRT_STATIC: ${{ matrix.crt_static }}
+        run: |
+          set -euo pipefail
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          flags="--remap-path-prefix=${PWD}=/build --remap-path-prefix=${cargo_home}=/cargo"
+          if [[ "$CRT_STATIC" == "true" ]]; then
+            flags="$flags -C target-feature=+crt-static"
+          fi
+          export RUSTFLAGS="$flags"
+          cargo build --release --locked -p synvak-cli --target "$TARGET"
+
+      - name: Post-build smoke test
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          actual=$("./target/${TARGET}/release/${BIN}" --version | tr -d '\r')
+          expected="synvak ${VERSION}"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "ERROR: expected --version '$expected', got '$actual'" >&2
+            exit 1
+          fi
+
+      - name: Package release archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
+          ARCHIVE: ${{ matrix.archive }}
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage dist
+          cp "target/${TARGET}/release/${BIN}" "stage/${BIN}"
+          cp LICENSE-MIT LICENSE-APACHE README.md stage/
+          name="synvak-v${VERSION}-${TARGET}"
+          if [[ "$ARCHIVE" == "tar.gz" ]]; then
+            tar -C stage -czf "dist/${name}.tar.gz" "${BIN}" LICENSE-MIT LICENSE-APACHE README.md
+          else
+            (cd stage && 7z a -tzip "../dist/${name}.zip" "${BIN}" LICENSE-MIT LICENSE-APACHE README.md)
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  db-and-sbom:
+    name: Export synvak-db.json and CycloneDX SBOM
+    needs: verify-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.100.0"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Export canonical synvak-db.json
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo run --release --locked -p synvak-db --example export_db > dist/synvak-db.json
+          test -s dist/synvak-db.json
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: Cargo.lock
+          format: cyclonedx-json
+          output-file: dist/synvak-v${{ needs.verify-tag.outputs.version }}.cdx.json
+          upload-artifact: false
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-db-and-sbom
+          path: dist/*
+
+  publish-draft:
+    name: Publish Draft Release with Attestations
+    needs: [verify-tag, build, db-and-sbom]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum $(ls -1 | LC_ALL=C sort) > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { printing = 1; next }
+            printing && index($0, "## [") == 1 { exit }
+            printing { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+
+      - name: Create Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file release-notes.md
