@@ -12,10 +12,11 @@ use super::signals::{
     SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_finding,
     is_sensitive_filename, located_finding, simple_finding,
 };
+use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity};
-use crate::git::{Blob, EntryKind, Resolution, Skipped, TreeIndex, TreeStore, WalkEntry, walk};
+use crate::git::{Blob, EntryKind, Resolution, Skipped, TreeIndex, TreeStore, WalkEntry};
 use crate::parsers::{JsonMode, parse_json};
 use crate::path::RepoPath;
 
@@ -44,8 +45,21 @@ pub fn analyze_tree<S: TreeStore>(
     root: Option<&S::Id>,
     db: &Db,
 ) -> Result<TreeAnalysis, EngineError> {
-    let walk_res = walk(store, root)?;
-    let index = TreeIndex::from_walk(store, &walk_res)?;
+    analyze_snapshot(store, &TreeSnapshot::read(store, root)?, db)
+}
+
+/// Analyzes an already walked and indexed tree against `db`.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading blobs from `store` fails.
+pub fn analyze_snapshot<S: TreeStore>(
+    store: &S,
+    snapshot: &TreeSnapshot<S::Id>,
+    db: &Db,
+) -> Result<TreeAnalysis, EngineError> {
+    let walk_res = &snapshot.walk;
+    let index = &snapshot.index;
 
     let mut findings = BTreeSet::new();
     for skipped in &walk_res.skipped {
@@ -77,7 +91,7 @@ pub fn analyze_tree<S: TreeStore>(
         let matched = matching_entries(db, &entry.path);
         match entry.kind {
             EntryKind::Symlink => {
-                analyze_symlink(store, db, &index, &by_path, entry, &matched, &mut findings)?;
+                analyze_symlink(store, db, index, &by_path, entry, &matched, &mut findings)?;
             }
             EntryKind::Regular | EntryKind::Executable if !matched.is_empty() => {
                 if entry.kind == EntryKind::Executable && has_config_format(&matched) {
@@ -241,7 +255,7 @@ fn analyze_blob<S: TreeStore>(
     Ok(())
 }
 
-fn matching_entries<'a>(db: &'a Db, path: &RepoPath) -> Vec<&'a Entry> {
+pub(crate) fn matching_entries<'a>(db: &'a Db, path: &RepoPath) -> Vec<&'a Entry> {
     db.entries()
         .iter()
         .filter(|entry| {
