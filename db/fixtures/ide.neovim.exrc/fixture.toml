@@ -1,0 +1,21 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "local-nvim-lua"
+expect = "match"
+
+[[case.files]]
+path = ".nvim.lua"
+content = '''
+-- echo synvak-fixture
+'''
+
+[[case]]
+name = "regular-lua-file"
+expect = "no_match"
+
+[[case.files]]
+path = "init.lua"
+content = '''
+-- echo synvak-fixture
+'''
