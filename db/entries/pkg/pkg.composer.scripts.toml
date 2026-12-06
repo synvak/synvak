@@ -1,0 +1,44 @@
+id = "pkg.composer.scripts"
+status = "active"
+title = "Composer lifecycle script runs on install, update, or autoload dump"
+description = "Lifecycle event hooks under scripts in composer.json (such as pre-install-cmd, post-install-cmd, pre-update-cmd, post-update-cmd, pre-autoload-dump, and post-autoload-dump) execute shell commands or PHP callbacks automatically during composer install and composer update."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["composer.json", "**/composer.json"]
+script_ref_fields = [
+  ["scripts", "pre-install-cmd"],
+  ["scripts", "pre-install-cmd", "[]"],
+  ["scripts", "post-install-cmd"],
+  ["scripts", "post-install-cmd", "[]"],
+  ["scripts", "pre-update-cmd"],
+  ["scripts", "pre-update-cmd", "[]"],
+  ["scripts", "post-update-cmd"],
+  ["scripts", "post-update-cmd", "[]"],
+  ["scripts", "pre-autoload-dump"],
+  ["scripts", "pre-autoload-dump", "[]"],
+  ["scripts", "post-autoload-dump"],
+  ["scripts", "post-autoload-dump", "[]"],
+]
+
+[[tools]]
+name = "composer"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "key_name_matches"
+selector = ["scripts"]
+names = [
+  "pre-install-cmd",
+  "post-install-cmd",
+  "pre-update-cmd",
+  "post-update-cmd",
+  "pre-autoload-dump",
+  "post-autoload-dump",
+]
+
+[[evidence]]
+url = "https://getcomposer.org/doc/articles/scripts.md"
+kind = "official_doc"
+checked_at = "2026-12-06"

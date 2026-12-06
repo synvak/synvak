@@ -1,0 +1,21 @@
+id = "vcs.precommit.config"
+status = "active"
+title = "pre-commit configuration runs repository hooks on Git commit"
+description = "A .pre-commit-config.yaml file configures local or remote hook commands that the pre-commit framework fetches and executes on the host during Git hook events such as git commit and git push."
+format = "yaml"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".pre-commit-config.yaml"]
+
+[[tools]]
+name = "pre-commit"
+trigger = "conventional_command"
+gate = "opt_in"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://pre-commit.com/"
+kind = "official_doc"
+checked_at = "2026-12-06"

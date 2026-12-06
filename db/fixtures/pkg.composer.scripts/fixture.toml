@@ -1,0 +1,31 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "post-install-script"
+expect = "match"
+
+[[case.files]]
+path = "composer.json"
+content = '''
+{
+  "name": "synvak/fixture",
+  "scripts": {
+    "post-install-cmd": "echo synvak-fixture"
+  }
+}
+'''
+
+[[case]]
+name = "manual-composer-script-only"
+expect = "no_match"
+
+[[case.files]]
+path = "composer.json"
+content = '''
+{
+  "name": "synvak/fixture",
+  "scripts": {
+    "lint": "echo synvak-fixture"
+  }
+}
+'''

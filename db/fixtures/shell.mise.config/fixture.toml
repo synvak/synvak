@@ -1,0 +1,22 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "mise-toml-present"
+expect = "match"
+
+[[case.files]]
+path = "mise.toml"
+content = '''
+[env]
+SYNVAK_FIXTURE = "1"
+'''
+
+[[case]]
+name = "unrelated-toml-file"
+expect = "no_match"
+
+[[case.files]]
+path = "config.toml"
+content = '''
+fixture = true
+'''

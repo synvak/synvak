@@ -1,0 +1,21 @@
+id = "pkg.python.conftest"
+status = "active"
+title = "pytest automatically imports and executes conftest.py during test discovery"
+description = "pytest discovers and imports conftest.py files across the repository tree automatically during test collection and execution, running top-level Python code and hooks on the host."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["conftest.py", "**/conftest.py"]
+
+[[tools]]
+name = "pytest"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://docs.pytest.org/en/stable/reference/fixtures.html"
+kind = "official_doc"
+checked_at = "2026-12-06"
