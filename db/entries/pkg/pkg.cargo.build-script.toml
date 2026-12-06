@@ -1,0 +1,21 @@
+id = "pkg.cargo.build-script"
+status = "active"
+title = "Cargo build.rs compiles and runs host Rust code before crate compilation"
+description = "A build.rs file at the root of a Cargo package is compiled and executed on the host during cargo build, cargo check, cargo test, and IDE language-server analysis (such as rust-analyzer with build scripts enabled)."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["build.rs", "**/build.rs"]
+
+[[tools]]
+name = "cargo"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://doc.rust-lang.org/cargo/reference/build-scripts.html"
+kind = "official_doc"
+checked_at = "2026-12-06"

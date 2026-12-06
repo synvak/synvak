@@ -1,0 +1,21 @@
+id = "pkg.cargo.config-override"
+status = "active"
+title = "Repository .cargo/config.toml overrides Cargo execution settings"
+description = "A .cargo/config.toml (or legacy .cargo/config) file inside a repository is loaded automatically by Cargo and can override rustc-wrapper, target runners, aliases, or dependency sources on any cargo invocation."
+format = "toml"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".cargo/config.toml", ".cargo/config"]
+
+[[tools]]
+name = "cargo"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://doc.rust-lang.org/cargo/reference/config.html"
+kind = "official_doc"
+checked_at = "2026-12-06"

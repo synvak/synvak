@@ -1,0 +1,21 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "root-setup-py"
+expect = "match"
+
+[[case.files]]
+path = "setup.py"
+content = '''
+# echo synvak-fixture
+'''
+
+[[case]]
+name = "regular-python-module"
+expect = "no_match"
+
+[[case.files]]
+path = "app.py"
+content = '''
+# echo synvak-fixture
+'''

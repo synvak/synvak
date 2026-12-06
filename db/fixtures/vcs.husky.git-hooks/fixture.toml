@@ -1,0 +1,21 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "husky-pre-commit-hook"
+expect = "match"
+
+[[case.files]]
+path = ".husky/pre-commit"
+content = '''
+echo synvak-fixture
+'''
+
+[[case]]
+name = "husky-gitignore-only"
+expect = "no_match"
+
+[[case.files]]
+path = ".husky/.gitignore"
+content = '''
+_
+'''

@@ -1,0 +1,21 @@
+id = "pkg.python.setup-py"
+status = "active"
+title = "Python setup.py executes arbitrary code during package install or metadata build"
+description = "A setup.py file in a Python repository is executed on the host by pip and setuptools when installing from source or generating package metadata."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["setup.py"]
+
+[[tools]]
+name = "pip"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://pip.pypa.io/en/stable/reference/build-system/"
+kind = "official_doc"
+checked_at = "2026-12-06"

@@ -1,0 +1,26 @@
+id = "ide.neovim.exrc"
+status = "active"
+title = "Local .nvim.lua, .nvimrc, or .exrc runs on editor startup when exrc is enabled"
+description = "When the exrc option is enabled, Neovim and Vim load repository-local .nvim.lua, .nvimrc, or .exrc files automatically on startup. Neovim prompts for trust via vim.secure.read() before executing untrusted files."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".nvim.lua", ".nvimrc", ".exrc"]
+
+[[tools]]
+name = "neovim"
+trigger = "auto_after_consent"
+gate = "opt_in"
+
+[[tools]]
+name = "vim"
+trigger = "auto_after_consent"
+gate = "opt_in"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://neovim.io/doc/user/starting.html"
+kind = "official_doc"
+checked_at = "2026-12-06"

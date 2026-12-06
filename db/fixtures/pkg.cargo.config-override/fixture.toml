@@ -1,0 +1,24 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "cargo-config-toml"
+expect = "match"
+
+[[case.files]]
+path = ".cargo/config.toml"
+content = '''
+[alias]
+fixture = "help"
+'''
+
+[[case]]
+name = "cargo-manifest-only"
+expect = "no_match"
+
+[[case.files]]
+path = "Cargo.toml"
+content = '''
+[package]
+name = "synvak-fixture"
+version = "0.1.0"
+'''

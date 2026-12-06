@@ -1,0 +1,39 @@
+id = "vcs.husky.git-hooks"
+status = "active"
+title = "Husky repository Git hook script runs on Git operations"
+description = "Hook scripts committed under .husky/ are executed on the host during routine Git operations (such as commit, checkout, merge, rewrite, or push) once core.hooksPath is configured by Husky."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [
+  ".husky/pre-commit",
+  ".husky/post-checkout",
+  ".husky/post-merge",
+  ".husky/post-rewrite",
+  ".husky/pre-push",
+  ".husky/commit-msg",
+  ".husky/prepare-commit-msg",
+]
+
+[[tools]]
+name = "husky"
+trigger = "conventional_command"
+gate = "none"
+
+[[tools]]
+name = "git"
+trigger = "conventional_command"
+gate = "opt_in"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://typicode.github.io/husky/"
+kind = "official_doc"
+checked_at = "2026-12-06"
+
+[[evidence]]
+url = "https://git-scm.com/docs/githooks"
+kind = "official_doc"
+checked_at = "2026-12-06"
