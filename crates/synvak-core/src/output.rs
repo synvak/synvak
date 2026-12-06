@@ -4,6 +4,7 @@
 //! document as a `String`; they never touch I/O, the environment, or the
 //! clock, so identical reports always render to identical bytes.
 
+pub mod explain;
 pub mod json;
 pub mod text;
 
@@ -11,6 +12,7 @@ use crate::engine::Report;
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity};
 
+pub use explain::{render_explain_json, render_explain_text};
 pub use json::render_json;
 pub use text::{TextOptions, render_text};
 

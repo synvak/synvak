@@ -7,8 +7,11 @@
 use std::fmt;
 use std::path::Path;
 
+use synvak_core::explain::explain;
 use synvak_core::git::GixTreeStore;
-use synvak_core::output::{TextOptions, render_json, render_text};
+use synvak_core::output::{
+    TextOptions, render_explain_json, render_explain_text, render_json, render_text,
+};
 use synvak_core::{Db, EngineError, Report, Severity, TreeRef};
 
 use crate::args::{ColorChoice, Command, Format, Invocation};
@@ -29,6 +32,8 @@ pub enum Failure {
     Engine(EngineError),
     /// The embedded database failed to load; CI makes this unreachable in releases.
     Database,
+    /// `explain` was given an id that is neither a signal nor a db entry.
+    UnknownExplainId,
 }
 
 impl Failure {
@@ -42,7 +47,8 @@ impl Failure {
                 | EngineError::MissingGitObject
                 | EngineError::Sha256RepoUnsupported
                 | EngineError::GitAlternatesUnsupported,
-            ) => 2,
+            )
+            | Self::UnknownExplainId => 2,
             Self::Engine(_) | Self::Database => 3,
         }
     }
@@ -53,6 +59,7 @@ impl fmt::Display for Failure {
         match self {
             Self::Engine(err) => err.fmt(f),
             Self::Database => f.write_str("embedded database is invalid"),
+            Self::UnknownExplainId => f.write_str("unknown signal or db entry id"),
         }
     }
 }
@@ -94,6 +101,7 @@ pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> 
         Command::Version => {
             return Ok(success(format!("synvak {}\n", synvak_core::ENGINE_VERSION)));
         }
+        Command::Explain { id } => return explain_outcome(id, invocation.format),
         Command::Audit { rev } => (None, rev.as_str()),
         Command::Diff { base, head } => (Some(base.as_str()), head.as_str()),
     };
@@ -111,6 +119,15 @@ pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> 
         document,
         exit_code: u8::from(fails(&report, invocation.fail_on)),
     })
+}
+
+fn explain_outcome(id: &str, format: Format) -> Result<Outcome, Failure> {
+    let db = Db::embedded().map_err(|_| Failure::Database)?;
+    let found = explain(db, id).ok_or(Failure::UnknownExplainId)?;
+    Ok(success(match format {
+        Format::Text => render_explain_text(&found),
+        Format::Json => render_explain_json(&found),
+    }))
 }
 
 const fn success(document: String) -> Outcome {
@@ -194,5 +211,6 @@ mod tests {
             3
         );
         assert_eq!(Failure::Database.exit_code(), 3);
+        assert_eq!(Failure::UnknownExplainId.exit_code(), 2);
     }
 }

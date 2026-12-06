@@ -28,6 +28,15 @@ fn opt(obj: &mut Obj, key: &'static str, value: Option<&String>) {
     }
 }
 
+impl Entry {
+    /// Returns this entry in the canonical form it takes inside
+    /// `synvak-db.json`, so other outputs never re-derive its string tables.
+    #[must_use]
+    pub fn to_canonical_json(&self) -> Json {
+        entry(self)
+    }
+}
+
 pub(crate) fn entry(e: &Entry) -> Json {
     let mut platforms: Vec<Platform> = e.platforms.clone();
     platforms.sort();

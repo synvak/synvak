@@ -29,6 +29,11 @@ pub enum Command {
         /// Head revision (default `HEAD`).
         head: String,
     },
+    /// Describe a signal id or a `synvak-db` entry id.
+    Explain {
+        /// `SVKdddd` signal id or entry id.
+        id: String,
+    },
     /// Print usage and exit 0.
     Help,
     /// Print the version and exit 0.
@@ -109,7 +114,7 @@ where
     match name {
         "-h" | "--help" | "help" => return Ok(finish(Command::Help, seen)),
         "-V" | "--version" | "version" => return Ok(finish(Command::Version, seen)),
-        "audit" | "diff" => {}
+        "audit" | "diff" | "explain" => {}
         other => return Err(UsageError::UnknownCommand(escape(other))),
     }
     let mut only_operands = false;
@@ -155,13 +160,20 @@ where
 
 fn command(name: &str, operands: Vec<String>) -> Result<Command, UsageError> {
     let mut operands = operands.into_iter();
-    let command = if name == "audit" {
-        let rev = operands.next().unwrap_or_else(|| "HEAD".to_owned());
-        Command::Audit { rev }
-    } else {
-        let base = operands.next().ok_or(UsageError::MissingOperand("BASE"))?;
-        let head = operands.next().unwrap_or_else(|| "HEAD".to_owned());
-        Command::Diff { base, head }
+    let command = match name {
+        "audit" => {
+            let rev = operands.next().unwrap_or_else(|| "HEAD".to_owned());
+            Command::Audit { rev }
+        }
+        "explain" => {
+            let id = operands.next().ok_or(UsageError::MissingOperand("ID"))?;
+            Command::Explain { id }
+        }
+        _ => {
+            let base = operands.next().ok_or(UsageError::MissingOperand("BASE"))?;
+            let head = operands.next().unwrap_or_else(|| "HEAD".to_owned());
+            Command::Diff { base, head }
+        }
     };
     match operands.next() {
         Some(extra) => Err(UsageError::UnexpectedOperand(escape(&extra))),

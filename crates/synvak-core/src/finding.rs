@@ -1,3 +1,5 @@
+//! Findings, severities, and permanent signal ids (ADR-0009).
+
 use std::fmt;
 
 use crate::error::EngineError;

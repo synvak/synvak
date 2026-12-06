@@ -6,6 +6,7 @@ pub mod analyzers;
 pub mod engine;
 pub mod error;
 pub mod escape;
+pub mod explain;
 pub mod finding;
 pub mod git;
 pub mod output;

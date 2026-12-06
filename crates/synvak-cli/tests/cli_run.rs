@@ -193,3 +193,31 @@ fn a_missing_repository_is_a_fatal_io_error() {
     assert_eq!(run.stdout, "");
     assert_eq!(run.stderr, "synvak: fatal I/O failure\n");
 }
+
+#[test]
+fn explain_describes_signals_and_entries_without_a_repository() {
+    let nowhere = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_run/no-repo-needed");
+    let signal = synvak(&nowhere, &["explain", "SVK5005"]);
+    assert_eq!((signal.code, signal.stderr.as_str()), (0, ""));
+    assert!(
+        signal
+            .stdout
+            .starts_with("SVK5005: sensitive or credential filename (D2)\n")
+    );
+    let entry = synvak(
+        &nowhere,
+        &["explain", "shell.direnv.envrc", "--format=json"],
+    );
+    assert_eq!(entry.code, 0);
+    assert!(entry.stdout.contains("\"kind\":\"db_entry\""));
+    assert!(entry.stdout.ends_with("}\n"));
+}
+
+#[test]
+fn explain_of_an_unknown_id_exits_two() {
+    let nowhere = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_run/no-repo-needed");
+    let run = synvak(&nowhere, &["explain", "SVK9999"]);
+    assert_eq!(run.code, 2);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "synvak: unknown signal or db entry id\n");
+}
