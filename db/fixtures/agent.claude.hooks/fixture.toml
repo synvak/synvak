@@ -37,3 +37,47 @@ content = '''
   }
 }
 '''
+
+[[case]]
+name = "modified-session-start-hook"
+expect = "match"
+
+[[case.base]]
+path = ".claude/settings.json"
+content = '''
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo synvak-fixture"
+          }
+        ]
+      }
+    ]
+  }
+}
+'''
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '''
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo synvak-fixture-updated"
+          }
+        ]
+      }
+    ]
+  }
+}
+'''

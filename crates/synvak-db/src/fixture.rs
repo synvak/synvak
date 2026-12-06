@@ -20,14 +20,16 @@ pub struct Fixture {
     pub cases: Vec<Case>,
 }
 
-/// One virtual tree and whether the entry must match it.
+/// One virtual tree (or `base`/`head` diff pair) and whether the entry must match it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
     /// Case name (`[a-z0-9-]+`), unique within the fixture.
     pub name: String,
     /// Expected outcome for the entry.
     pub expect: Expect,
-    /// Files of the tree in declared order.
+    /// Optional base tree files for diff fixtures (`None` for single-tree audit cases).
+    pub base: Option<Vec<FixtureFile>>,
+    /// Files of the target (`head`) tree in declared order.
     pub files: Vec<FixtureFile>,
 }
 
@@ -63,9 +65,6 @@ pub enum FileMode {
     Symlink,
 }
 
-// Diff fixtures (`base`/`head`) arrive with the `diff` engine, once the
-// meaning of `expect` across two trees exists; `deny_unknown_fields` keeps
-// adding them an additive change.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFixture {
@@ -77,7 +76,9 @@ struct RawFixture {
 struct RawCase {
     name: String,
     expect: Expect,
-    files: Vec<file::RawFile>,
+    files: Option<Vec<file::RawFile>>,
+    base: Option<Vec<file::RawFile>>,
+    head: Option<Vec<file::RawFile>>,
 }
 
 impl Fixture {
@@ -147,14 +148,28 @@ fn convert(
     for case in raw.case {
         check(is_case_name(&case.name), R::FixtureBadCaseName)?;
         check(names.insert(case.name.clone()), R::FixtureDuplicateCase)?;
+        let (raw_base, raw_files) = match (case.files, case.base, case.head) {
+            (Some(files), None, None) => (None, files),
+            (None, Some(base), Some(head)) => (Some(base), head),
+            _ => return Err(R::FixtureBadTrees),
+        };
         // Every entry needs at least one path to exist, so an empty `match`
         // tree is a fixture bug that would only surface later as a test failure.
         check(
-            case.expect == Expect::NoMatch || !case.files.is_empty(),
+            case.expect == Expect::NoMatch || !raw_files.is_empty(),
             R::FixtureEmptyMatch,
         )?;
-        let files = case
-            .files
+        let base = raw_base
+            .map(|b| {
+                let converted = b
+                    .into_iter()
+                    .map(|f| file::convert(f, read_file))
+                    .collect::<Result<Vec<_>, _>>()?;
+                file::check_tree(&converted)?;
+                Ok::<_, R>(converted)
+            })
+            .transpose()?;
+        let files = raw_files
             .into_iter()
             .map(|f| file::convert(f, read_file))
             .collect::<Result<Vec<_>, _>>()?;
@@ -162,6 +177,7 @@ fn convert(
         cases.push(Case {
             name: case.name,
             expect: case.expect,
+            base,
             files,
         });
     }
@@ -230,7 +246,13 @@ pub(crate) mod tests {
         let bidi = doc("[[case.files]]\npath = \"a\"\ncontent = \"x\u{202e}y\"\n");
         assert_eq!(reason(&bidi), R::HiddenCharacter);
 
-        let unknown = doc(ONE_FILE).replace("expect = \"match\"", "expect = \"match\"\nbase = []");
+        let mixed = doc(ONE_FILE).replace("expect = \"match\"", "expect = \"match\"\nbase = []");
+        assert_eq!(reason(&mixed), R::FixtureBadTrees);
+
+        let unknown = doc(ONE_FILE).replace(
+            "expect = \"match\"",
+            "expect = \"match\"\nunknown_field = []",
+        );
         match Fixture::from_toml(ID, &unknown, read) {
             Err(DbError::Parse { message }) => assert!(
                 message.starts_with("fixtures/ide.vscode.example/fixture.toml: line "),
