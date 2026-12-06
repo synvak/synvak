@@ -6,6 +6,13 @@ format = "jsonc"
 execution_context = "host"
 platforms = ["linux", "macos", "windows"]
 paths = [".vscode/tasks.json"]
+script_ref_fields = [
+  ["tasks", "[]", "command"],
+  ["tasks", "[]", "args", "[]"],
+  ["tasks", "[]", "windows", "command"],
+  ["tasks", "[]", "linux", "command"],
+  ["tasks", "[]", "osx", "command"],
+]
 
 [[tools]]
 name = "vscode"

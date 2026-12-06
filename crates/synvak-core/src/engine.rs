@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use synvak_db::Db;
 
+use crate::analyzers::indirection::indirection_findings;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot;
 use crate::error::EngineError;
@@ -131,7 +132,7 @@ pub fn diff<S: TreeStore>(
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
-    let findings = match &base_snap {
+    let mut findings: BTreeSet<Finding> = match &base_snap {
         None => head_analysis.findings,
         Some(bs) => {
             let base_analysis = analyze_snapshot(store, bs, db)?;
@@ -142,6 +143,13 @@ pub fn diff<S: TreeStore>(
                 .collect()
         }
     };
+    // X25 compares both trees itself, so it bypasses the subtraction above.
+    findings.extend(indirection_findings(
+        store,
+        base_snap.as_ref(),
+        &head_snap,
+        db,
+    )?);
 
     Ok(Report {
         scope: ScopeHeader {
