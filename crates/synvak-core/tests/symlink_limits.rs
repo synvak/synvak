@@ -1,10 +1,13 @@
 //! Symlink resolution at its limits: too-deep directories and hop counts.
 
-use synvak_core::RepoPath;
+use synvak_core::analyzers::signals::SVK_UNANALYZED_FILE;
+use synvak_core::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, analyze_tree};
 use synvak_core::git::{
     MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry,
     Resolution, SkipReason, TreeIndex, walk,
 };
+use synvak_core::{RepoPath, Severity, SignalId};
+use synvak_db::Db;
 
 fn entry(name: &[u8], mode: u16, id: MemId) -> RawEntry<MemId> {
     RawEntry {
@@ -114,4 +117,41 @@ fn oversized_target_counts_as_a_hop_via_from_walk() {
     };
     assert_eq!(resolve(MAX_SYMLINK_HOPS - 1), Resolution::InvalidTarget);
     assert_eq!(resolve(MAX_SYMLINK_HOPS), Resolution::TooManyHops);
+}
+
+#[test]
+fn directory_symlink_projection_enforces_budget_and_emits_svk9002() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+    let payload = s.add_blob(b"ok\n".to_vec());
+
+    // 2,000 files in `d/` × 30 directory symlinks to `d` = 60,000 > MAX_PROJECTED_SYMLINK_PATHS.
+    let files_per_dir = 2_000usize;
+    let symlink_count = (MAX_PROJECTED_SYMLINK_PATHS / files_per_dir) + 5;
+
+    let dir_entries: Vec<RawEntry<MemId>> = (0..files_per_dir)
+        .map(|i| entry(format!("f{i:04}.txt").as_bytes(), 0o100_644, payload))
+        .collect();
+    let dir_id = s.add_tree(dir_entries);
+    let target_blob = s.add_blob(b"d".to_vec());
+
+    let mut root_entries = Vec::with_capacity(symlink_count + 1);
+    root_entries.push(entry(b"d", 0o040_000, dir_id));
+    for i in 0..symlink_count {
+        root_entries.push(entry(
+            format!("link_{i:03}").as_bytes(),
+            0o120_000,
+            target_blob,
+        ));
+    }
+    let root = s.add_tree(root_entries);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        res.findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.severity == Severity::High),
+        "exceeding MAX_PROJECTED_SYMLINK_PATHS must fail closed with SVK9002 High"
+    );
 }
