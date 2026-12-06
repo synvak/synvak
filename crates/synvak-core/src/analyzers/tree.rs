@@ -6,11 +6,11 @@ use synvak_db::Db;
 use synvak_db::schema::{Entry, Format, Matcher};
 
 use super::glob::matches_glob;
+use super::heuristics::sensitive_filename_finding;
 use super::matcher::matches_json;
 use super::signals::{
-    SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE,
-    SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_finding,
-    is_sensitive_filename, located_finding, simple_finding,
+    SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY,
+    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding, simple_finding,
 };
 use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
@@ -79,13 +79,8 @@ pub fn analyze_snapshot<S: TreeStore>(
                 "unexpected git file mode",
             ));
         }
-        if is_sensitive_filename(entry.path.file_name()) {
-            findings.insert(simple_finding(
-                Severity::Medium,
-                SVK_SENSITIVE_FILENAME,
-                entry.path.clone(),
-                "sensitive or credential filename present",
-            ));
+        if let Some(finding) = sensitive_filename_finding(store, entry)? {
+            findings.insert(finding);
         }
 
         let matched = matching_entries(db, &entry.path);

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use synvak_db::Db;
 
+use crate::analyzers::heuristics::mode_transition_findings;
 use crate::analyzers::indirection::indirection_findings;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot;
@@ -151,13 +152,14 @@ pub fn diff<S: TreeStore>(
                 .collect()
         }
     };
-    // X25 compares both trees itself, so it bypasses the subtraction above.
+    // X25 and A7c compare both trees directly, so they bypass the subtraction above.
     findings.extend(indirection_findings(
         store,
         base_snap.as_ref(),
         &head_snap,
         db,
     )?);
+    findings.extend(mode_transition_findings(base_snap.as_ref(), &head_snap));
 
     Ok(Report {
         scope: ScopeHeader {
