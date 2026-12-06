@@ -10,7 +10,7 @@ mod tree_parse;
 mod walk;
 
 pub use entry::{EntryKind, MAX_NESTING_DEPTH, SkipReason};
-pub use gix_store::{GixId, GixTreeStore, MAX_OBJECT_BYTES};
+pub use gix_store::{GixId, GixTreeStore, MAX_OBJECT_BYTES, MAX_TAG_PEELS};
 pub use mem::{MemId, MemTreeStore};
 pub use store::{Blob, RawEntry, TreeStore};
 pub use symlink::{MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, Node, Resolution, TreeIndex};
