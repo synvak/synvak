@@ -97,6 +97,60 @@ pub fn mode_transition_findings<Id>(
     findings
 }
 
+/// Maximum cumulative bytes read by Tier 2 heuristics (e.g. `*.pem` inspection)
+/// per tree before failing closed without inflating additional blobs (16 MiB).
+pub const MAX_TIER2_READ_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Per-tree memoization cache for `*.pem` classification keyed by blob object id.
+#[derive(Clone, Debug)]
+pub(crate) struct PemCache<Id> {
+    entries: BTreeMap<Id, PemKind>,
+    read_bytes: u64,
+}
+
+impl<Id: Ord> Default for PemCache<Id> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Id: Ord> PemCache<Id> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            read_bytes: 0,
+        }
+    }
+
+    fn classify<S: TreeStore<Id = Id>>(
+        &mut self,
+        store: &S,
+        id: &Id,
+    ) -> Result<PemKind, EngineError>
+    where
+        Id: Clone,
+    {
+        if let Some(&kind) = self.entries.get(id) {
+            return Ok(kind);
+        }
+        let size = store.blob_size(id)?;
+        if size > MAX_CONFIG_BYTES || self.read_bytes.saturating_add(size) > MAX_TIER2_READ_BYTES {
+            self.entries.insert(id.clone(), PemKind::Unknown);
+            return Ok(PemKind::Unknown);
+        }
+        let kind = match store.read_blob(id, MAX_CONFIG_BYTES)? {
+            Blob::Full(bytes) => {
+                let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                self.read_bytes = self.read_bytes.saturating_add(len);
+                classify_pem(&bytes)
+            }
+            Blob::TooLarge { .. } => PemKind::Unknown,
+        };
+        self.entries.insert(id.clone(), kind);
+        Ok(kind)
+    }
+}
+
 /// Evaluates a walked entry for sensitive or credential filenames (D2, D2a).
 ///
 /// For `*.pem` blobs, inspects PEM block headers within [`MAX_CONFIG_BYTES`]:
@@ -112,17 +166,25 @@ pub fn sensitive_filename_finding<S: TreeStore>(
     store: &S,
     entry: &WalkEntry<S::Id>,
 ) -> Result<Option<Finding>, EngineError> {
+    let mut cache = PemCache::new();
+    sensitive_filename_finding_cached(store, entry, &mut cache)
+}
+
+/// Same as [`sensitive_filename_finding`], reusing a per-tree [`PemCache`] to
+/// deduplicate `*.pem` blob reads by object id and enforce [`MAX_TIER2_READ_BYTES`].
+pub(crate) fn sensitive_filename_finding_cached<S: TreeStore>(
+    store: &S,
+    entry: &WalkEntry<S::Id>,
+    pem_cache: &mut PemCache<S::Id>,
+) -> Result<Option<Finding>, EngineError> {
     let name = entry.path.file_name();
     if !is_sensitive_filename(name) {
         return Ok(None);
     }
     let in_test = is_test_or_fixture_path(&entry.path);
 
-    if is_pem_filename(name)
-        && matches!(entry.kind, EntryKind::Regular | EntryKind::Executable)
-        && let Blob::Full(bytes) = store.read_blob(&entry.id, MAX_CONFIG_BYTES)?
-    {
-        match classify_pem(&bytes) {
+    if is_pem_filename(name) && matches!(entry.kind, EntryKind::Regular | EntryKind::Executable) {
+        match pem_cache.classify(store, &entry.id)? {
             PemKind::PublicOnly => return Ok(None),
             PemKind::PrivateKey => {
                 let severity = if in_test {

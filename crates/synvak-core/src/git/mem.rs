@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use synvak_db::fixture::{Case, FileMode, FixtureFile};
 
@@ -36,10 +37,23 @@ pub enum MemId {
 /// # Ok(())
 /// # }
 /// ```
+#[derive(Debug, Default)]
+struct ReadStats(AtomicU64, AtomicU64);
+
+impl Clone for ReadStats {
+    fn clone(&self) -> Self {
+        Self(
+            AtomicU64::new(self.0.load(Ordering::Relaxed)),
+            AtomicU64::new(self.1.load(Ordering::Relaxed)),
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MemTreeStore {
     trees: Vec<Vec<RawEntry<MemId>>>,
     blobs: Vec<Vec<u8>>,
+    stats: ReadStats,
 }
 
 impl MemTreeStore {
@@ -47,6 +61,24 @@ impl MemTreeStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Number of full blob reads performed through [`TreeStore::read_blob`].
+    #[must_use]
+    pub fn blob_reads(&self) -> u64 {
+        self.stats.0.load(Ordering::Relaxed)
+    }
+
+    /// Cumulative bytes returned by [`TreeStore::read_blob`].
+    #[must_use]
+    pub fn blob_bytes_read(&self) -> u64 {
+        self.stats.1.load(Ordering::Relaxed)
+    }
+
+    /// Resets the read and byte counters to zero.
+    pub fn reset_stats(&self) {
+        self.stats.0.store(0, Ordering::Relaxed);
+        self.stats.1.store(0, Ordering::Relaxed);
     }
 
     /// Adds a blob and returns its id.
@@ -145,6 +177,14 @@ impl TreeStore for MemTreeStore {
         Ok(entries.clone())
     }
 
+    fn blob_size(&self, id: &MemId) -> Result<u64, EngineError> {
+        let MemId::Blob(i) = *id else {
+            return Err(EngineError::InvalidGitObject);
+        };
+        let content = self.blobs.get(i).ok_or(EngineError::MissingGitObject)?;
+        Ok(u64::try_from(content.len()).unwrap_or(u64::MAX))
+    }
+
     fn read_blob(&self, id: &MemId, max_bytes: u64) -> Result<Blob, EngineError> {
         let MemId::Blob(i) = *id else {
             return Err(EngineError::InvalidGitObject);
@@ -154,6 +194,8 @@ impl TreeStore for MemTreeStore {
         Ok(if size > max_bytes {
             Blob::TooLarge { size }
         } else {
+            self.stats.0.fetch_add(1, Ordering::Relaxed);
+            self.stats.1.fetch_add(size, Ordering::Relaxed);
             Blob::Full(content.clone())
         })
     }
@@ -191,27 +233,18 @@ mod tests {
 [[case]]
 name = "hit"
 expect = "match"
-[[case.files]]
-path = "run.sh"
-mode = "100755"
-content = "echo synvak-fixture"
-[[case.files]]
-path = ".vscode/tasks.json"
-content = "{}"
-[[case.files]]
-path = "a/b/c.txt"
-content = "x"
-[[case.files]]
-path = "link"
-symlink_target = "a/b/c.txt"
-
+files = [
+  { path = "run.sh", mode = "100755", content = "echo synvak-fixture" },
+  { path = ".vscode/tasks.json", content = "{}" },
+  { path = "a/b/c.txt", content = "x" },
+  { path = "link", symlink_target = "a/b/c.txt" },
+]
 [[case]]
 name = "miss"
 expect = "no_match"
 files = []
 "#;
 
-    /// Entries of one tree as `(name, mode)`, sorted by name.
     fn names(store: &MemTreeStore, id: MemId) -> Vec<(Vec<u8>, u16)> {
         let mut out: Vec<_> = store
             .read_tree(&id, ANY)
@@ -224,8 +257,9 @@ files = []
     }
 
     fn child(store: &MemTreeStore, id: MemId, name: &[u8]) -> MemId {
-        let entries = store.read_tree(&id, ANY).expect("tree");
-        entries
+        store
+            .read_tree(&id, ANY)
+            .expect("tree")
             .into_iter()
             .find(|e| e.name == name)
             .expect("child")

@@ -97,6 +97,9 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
         ));
     }
     for item in projected.paths {
+        if findings.is_truncated() {
+            break;
+        }
         match snapshot.index.resolve(&item.virtual_path) {
             Resolution::Path(real) => {
                 if let Some(target) = by_path.get(real.as_bytes())

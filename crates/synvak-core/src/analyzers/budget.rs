@@ -150,15 +150,23 @@ impl<Id: Ord> JsonCache<Id> {
             return Ok(cached.clone());
         }
 
+        // Check declared size and global parse budget BEFORE inflating the blob,
+        // and memoize negative outcomes so repeated paths cannot amplify CPU.
+        let size = store.blob_size(id)?;
+        if size > MAX_CONFIG_BYTES {
+            self.entries.insert(key, CachedJson::TooLarge);
+            return Ok(CachedJson::TooLarge);
+        }
+        if self.parsed_bytes.saturating_add(size) > MAX_TOTAL_PARSED_BYTES {
+            self.entries.insert(key, CachedJson::BudgetExceeded);
+            return Ok(CachedJson::BudgetExceeded);
+        }
+
         let Blob::Full(bytes) = store.read_blob(id, MAX_CONFIG_BYTES)? else {
             self.entries.insert(key, CachedJson::TooLarge);
             return Ok(CachedJson::TooLarge);
         };
-
         let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if self.parsed_bytes.saturating_add(len) > MAX_TOTAL_PARSED_BYTES {
-            return Ok(CachedJson::BudgetExceeded);
-        }
         self.parsed_bytes = self.parsed_bytes.saturating_add(len);
 
         let outcome = match parse_json(&bytes, mode) {

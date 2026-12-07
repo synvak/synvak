@@ -241,6 +241,14 @@ impl TreeStore for GixTreeStore {
             .collect()
     }
 
+    fn blob_size(&self, id: &GixId) -> Result<u64, EngineError> {
+        let (kind, size) = self.header(id)?;
+        if kind != Kind::Blob {
+            return Err(EngineError::InvalidGitObject);
+        }
+        Ok(size)
+    }
+
     fn read_blob(&self, id: &GixId, max_bytes: u64) -> Result<Blob, EngineError> {
         let (kind, size) = self.header(id)?;
         if kind != Kind::Blob {
