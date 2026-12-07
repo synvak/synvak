@@ -1,6 +1,7 @@
 //! Symlink resolution inside one git tree (X6): link targets are read as data
 //! and resolved against the tree, never against the host filesystem (ADR-0007).
 
+mod fold;
 mod resolve;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +54,14 @@ pub enum Resolution {
     /// The path enters a directory skipped as [`SkipReason::TooDeep`], whose
     /// contents were never walked.
     Unanalyzed,
+    /// Exact resolution is [`Self::Dangling`], but ASCII case folding of
+    /// missing components (as on default macOS and Windows filesystems)
+    /// reaches exactly this entry or directory.
+    CaseFolded(RepoPath),
+    /// Exact resolution is [`Self::Dangling`], and ASCII case folding matches
+    /// more than one entry for a component or ends at the tree root, so the
+    /// host-dependent target cannot be chosen deterministically.
+    CaseAmbiguous,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +87,8 @@ pub struct TreeIndex {
     nodes: BTreeMap<Vec<u8>, StoredNode>,
     dirs: BTreeSet<Vec<u8>>,
     too_deep: BTreeSet<Vec<u8>>,
+    /// `(parent, ASCII-lowercased name)` to every real name in `parent`.
+    folded: fold::FoldMap,
 }
 
 impl TreeIndex {
@@ -105,6 +116,7 @@ impl TreeIndex {
         let mut index = Self::default();
         for (path, node) in nodes {
             index.add_parents(path.as_bytes());
+            index.register_fold(path.as_bytes());
             index.nodes.insert(path.as_bytes().to_vec(), node.into());
         }
         index
@@ -114,6 +126,7 @@ impl TreeIndex {
         for (i, &b) in path.iter().enumerate() {
             if b == b'/' && !self.dirs.contains(&path[..i]) {
                 self.dirs.insert(path[..i].to_vec());
+                self.register_fold(&path[..i]);
             }
         }
     }
@@ -154,6 +167,7 @@ impl TreeIndex {
                 StoredNode::Leaf
             };
             index.add_parents(entry.path.as_bytes());
+            index.register_fold(entry.path.as_bytes());
             index.nodes.insert(entry.path.as_bytes().to_vec(), node);
         }
         // A checkout still creates the parents of skipped entries. `BadName`
@@ -164,6 +178,7 @@ impl TreeIndex {
                 SkipReason::GitDir => index.add_parents(&skipped.path),
                 SkipReason::TooDeep => {
                     index.add_parents(&skipped.path);
+                    index.register_fold(&skipped.path);
                     index.too_deep.insert(skipped.path.clone());
                 }
             }

@@ -69,7 +69,10 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             }
             let initial_prefix = match self.index.resolve(&entry.path) {
                 Resolution::Root => Vec::new(),
-                Resolution::Path(target_dir) if !by_path.contains_key(target_dir.as_bytes()) => {
+                // A case-folded directory is reachable on macOS/Windows hosts.
+                Resolution::Path(target_dir) | Resolution::CaseFolded(target_dir)
+                    if !by_path.contains_key(target_dir.as_bytes()) =>
+                {
                     let mut prefix = target_dir.as_bytes().to_vec();
                     prefix.push(b'/');
                     prefix
@@ -77,7 +80,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 // Budget truncations mean "unknown", never "no target": a host
                 // following more links (Linux allows 40) may still reach a
                 // directory, so fail closed exactly like nested links below.
-                Resolution::TooManyHops | Resolution::Unanalyzed => {
+                Resolution::TooManyHops | Resolution::Unanalyzed | Resolution::CaseAmbiguous => {
                     out.budget_exceeded.insert(entry.path.clone());
                     continue;
                 }
@@ -161,14 +164,16 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 if sub_entry.kind == EntryKind::Symlink {
                     let next_prefix = match self.index.resolve(&vpath) {
                         Resolution::Root => Some(Vec::new()),
-                        Resolution::Path(next_dir)
+                        Resolution::Path(next_dir) | Resolution::CaseFolded(next_dir)
                             if !by_path.contains_key(next_dir.as_bytes()) =>
                         {
                             let mut p = next_dir.as_bytes().to_vec();
                             p.push(b'/');
                             Some(p)
                         }
-                        Resolution::TooManyHops | Resolution::Unanalyzed => {
+                        Resolution::TooManyHops
+                        | Resolution::Unanalyzed
+                        | Resolution::CaseAmbiguous => {
                             budget_exceeded.insert(root_link.clone());
                             None
                         }

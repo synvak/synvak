@@ -40,10 +40,12 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     }
 
     /// Follows symlinks from `path` and returns the regular or executable
-    /// file it ends at, if any.
+    /// file it ends at, if any, including a unique case-folded match that a
+    /// macOS or Windows checkout would open.
     #[must_use]
     pub fn resolve_file(&self, path: &RepoPath) -> Option<&WalkEntry<Id>> {
-        let Resolution::Path(real) = self.index.resolve(path) else {
+        let (Resolution::Path(real) | Resolution::CaseFolded(real)) = self.index.resolve(path)
+        else {
             return None;
         };
         self.entry(&real)
