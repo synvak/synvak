@@ -1,0 +1,116 @@
+name: Release Dry-Run
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-dry-run.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "CHANGELOG.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-dry-run:
+    name: Release dry-run (build, package, db, SBOM, SHA256SUMS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.100.0"
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-dry-run-x86_64-unknown-linux-musl
+
+      - name: Read workspace version and validate CHANGELOG.md
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_version=$(awk '
+            /^\[workspace\.package\]/ { in_ws = 1; next }
+            /^\[/ { in_ws = 0 }
+            in_ws && /^version[[:space:]]*=/ {
+              gsub(/.*=[[:space:]]*"|".*/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)
+          test -n "$cargo_version"
+          awk -v ver="$cargo_version" '
+            index($0, "## [" ver "]") == 1 { printing = 1; next }
+            printing && index($0, "## [") == 1 { exit }
+            printing { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+          epoch=$(git show -s --format=%ct HEAD)
+          echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
+          echo "source_date_epoch=$epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Build static Linux musl binary and smoke-test
+        shell: bash
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.source_date_epoch }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTFLAGS="--remap-path-prefix=${PWD}=/build --remap-path-prefix=${cargo_home}=/cargo"
+          cargo build --release --locked -p synvak-cli --target x86_64-unknown-linux-musl
+          actual=$(./target/x86_64-unknown-linux-musl/release/synvak --version | tr -d '\r')
+          expected="synvak ${VERSION}"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "ERROR: expected --version '$expected', got '$actual'" >&2
+            exit 1
+          fi
+
+      - name: Package archive and export synvak-db.json
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage dist sbom-src
+          cp target/x86_64-unknown-linux-musl/release/synvak stage/synvak
+          cp LICENSE-MIT LICENSE-APACHE README.md stage/
+          tar -C stage -czf "dist/synvak-v${VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            synvak LICENSE-MIT LICENSE-APACHE README.md
+          cp Cargo.lock sbom-src/Cargo.lock
+          cargo run --release --locked -p synvak-db --example export_db > dist/synvak-db.json
+          test -s dist/synvak-db.json
+
+      - name: Generate CycloneDX SBOM (dry-run)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: sbom-src
+          format: cyclonedx-json
+          output-file: dist/synvak-v${{ steps.meta.outputs.version }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate and verify SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s "dist/synvak-v${VERSION}.cdx.json"
+          cd dist
+          LC_ALL=C sha256sum $(ls -1 | LC_ALL=C sort) > SHA256SUMS
+          sha256sum -c SHA256SUMS
