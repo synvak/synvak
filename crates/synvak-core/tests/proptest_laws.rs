@@ -9,11 +9,16 @@
 //! 5. Canonicalization idempotency: `canon(canon(x)) == canon(x)`.
 //! 6. Fail-closed monotonicity: truncating or structurally corrupting a valid
 //!    exec-config always yields `>= 1` finding.
+//! 7. Sticky fail-closed in `diff`: any `SVK9002`/`SVK9003` finding present in
+//!    `audit(head)` is never subtracted by `diff(base, head)` when `base != head`.
+//! 8. Base-independence: adding arbitrary unrelated benign files to `head` never
+//!    hides a modified exec-config finding in `diff(base, head)`.
 
 use std::collections::BTreeSet;
 use std::thread;
 
 use proptest::prelude::*;
+use synvak_core::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
 use synvak_core::engine::{ReportWarning, TreeRef, audit, diff};
 use synvak_core::git::{MemId, MemTreeStore, RawEntry, Resolution, TreeIndex, walk};
 use synvak_core::output::{TextOptions, render_json, render_text};
@@ -326,6 +331,126 @@ proptest! {
         prop_assert!(
             !rep.findings.is_empty(),
             "corrupting package.json at {pos} with 0x{corrupt_byte:02x} must fail closed"
+        );
+    }
+
+    /// Law 7 (Sticky fail-closed): when `base != head`, every `SVK9002`/`SVK9003`
+    /// finding emitted by `audit(head)` must survive `diff(base, head)` even if
+    /// the identical unparseable config also existed in `base`.
+    #[test]
+    fn law_sticky_fail_closed_in_diff(
+        base_extra in index_vec(),
+        cut_ratio in 0usize..95,
+    ) {
+        let valid = br#"{"name":"x","scripts":{"postinstall":"echo synvak-fixture"}}"#;
+        let cut = (valid.len() * cut_ratio) / 100;
+        let broken = valid[..cut].to_vec();
+
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let broken_blob = store.add_blob(broken);
+        let r1 = store.add_blob(b"v1\n".to_vec());
+        let r2 = store.add_blob(b"v2\n".to_vec());
+
+        // Build base and head both containing the same broken `package.json`,
+        // differing in `README.md` so `base != head`.
+        let mut seen: BTreeSet<&[u8]> = BTreeSet::from([b"package.json".as_slice(), b"README.md".as_slice()]);
+        let mut common = vec![RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: broken_blob,
+        }];
+        for idx in base_extra {
+            let spec = &CATALOG_FILES[idx % CATALOG_FILES.len()];
+            if seen.insert(spec.name) {
+                let b = store.add_blob(spec.content.to_vec());
+                common.push(RawEntry {
+                    name: spec.name.to_vec(),
+                    mode: spec.mode,
+                    id: b,
+                });
+            }
+        }
+        let mut base_entries = common.clone();
+        base_entries.push(RawEntry { name: b"README.md".to_vec(), mode: 0o100_644, id: r1 });
+        let mut head_entries = common;
+        head_entries.push(RawEntry { name: b"README.md".to_vec(), mode: 0o100_644, id: r2 });
+
+        let base = store.add_tree(base_entries);
+        let head = store.add_tree(head_entries);
+
+        let audited = audit(&store, TreeRef { id: &head, oid: "h".into() }, db).expect("audit");
+        let diffed = diff(
+            &store,
+            Some(TreeRef { id: &base, oid: "b".into() }),
+            TreeRef { id: &head, oid: "h".into() },
+            db,
+        )
+        .expect("diff");
+
+        for f in audited.findings.iter().filter(|f| {
+            matches!(
+                f.signal_id.as_str(),
+                SVK_UNANALYZED_FILE | SVK_UNANALYZED_TREE_ENTRY
+            )
+        }) {
+            prop_assert!(
+                diffed.findings.contains(f),
+                "diff() must never subtract fail-closed finding {:?}",
+                f
+            );
+        }
+    }
+
+    /// Law 8 (Base-independence): adding arbitrary benign files to `head` never
+    /// suppresses a modified exec-config finding in `diff(base, head)`.
+    #[test]
+    fn law_base_independence_benign_head_padding(
+        pad_count in 1usize..16,
+        prefix_byte in prop_oneof![Just(b'!'), Just(b'0'), Just(b'a'), Just(b'z')],
+    ) {
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let pkg_v1 = store.add_blob(
+            br#"{"name":"x","scripts":{"postinstall":"echo synvak-fixture v1"}}"#.to_vec(),
+        );
+        let pkg_v2 = store.add_blob(
+            br#"{"name":"x","scripts":{"postinstall":"echo synvak-fixture v2"}}"#.to_vec(),
+        );
+        let benign = store.add_blob(b"plain text\n".to_vec());
+
+        let base = store.add_tree(vec![RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: pkg_v1,
+        }]);
+        let mut head_entries = vec![RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: pkg_v2,
+        }];
+        for i in 0..pad_count {
+            let mut name = vec![prefix_byte];
+            name.extend_from_slice(format!("benign_{i:02}.txt").as_bytes());
+            head_entries.push(RawEntry {
+                name,
+                mode: 0o100_644,
+                id: benign,
+            });
+        }
+        let head = store.add_tree(head_entries);
+
+        let rep = diff(
+            &store,
+            Some(TreeRef { id: &base, oid: "b".into() }),
+            TreeRef { id: &head, oid: "h".into() },
+            db,
+        )
+        .expect("diff");
+
+        prop_assert!(
+            rep.findings.iter().any(|f| f.path.as_bytes() == b"package.json"),
+            "modified package.json must always be reported regardless of benign head padding"
         );
     }
 }

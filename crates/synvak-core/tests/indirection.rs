@@ -221,7 +221,7 @@ fn token_budget_overflow_fails_closed() {
 }
 
 #[test]
-fn unchanged_overflow_is_not_reemitted_on_unrelated_diff() {
+fn unchanged_overflow_remains_fail_closed_in_diff() {
     let cmd = "a ".repeat(MAX_REF_TOKENS + 1);
     let pkg = format!(r#"{{"scripts": {{"postinstall": "{cmd}"}}}}"#);
     let rep = run_diff(
@@ -234,7 +234,14 @@ fn unchanged_overflow_is_not_reemitted_on_unrelated_diff() {
             ("README.md", REG, b"v2"),
         ],
     );
-    assert!(rep.findings.is_empty(), "got {:?}", rep.findings);
+    let unanalyzed = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    assert!(
+        rep.findings.iter().any(|f| f.signal_id == unanalyzed
+            && f.path.as_bytes() == b"package.json"
+            && f.severity == Severity::High),
+        "X25 overflow must stay fail-closed in diff, got {:?}",
+        rep.findings
+    );
 }
 
 #[test]
