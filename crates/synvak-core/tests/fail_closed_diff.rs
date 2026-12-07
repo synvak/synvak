@@ -4,11 +4,13 @@
 //! - Subtracting `SVK9002`/`SVK9003` sentinels when `base` and `head` both hit a budget.
 //! - Treating `(None, None)` or directory symlinks as unchanged in `diff()`.
 //! - Exhausting a shared `JsonCache` parse budget in `head` to blind `base` / X25.
+//! - Subtracting `TooManyHops` / `Unanalyzed` directory symlinks whose target
+//!   content changed past the resolver's budget.
 
 use synvak_core::analyzers::budget::{MAX_FINDINGS, MAX_TOTAL_PARSED_BYTES};
 use synvak_core::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, MAX_PROJECTED_SYMLINK_PATHS};
-use synvak_core::git::{MemId, MemTreeStore, RawEntry};
+use synvak_core::git::{MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MemId, MemTreeStore, RawEntry};
 use synvak_core::{Severity, SignalId, TreeRef, diff};
 use synvak_db::Db;
 
@@ -347,5 +349,120 @@ fn diff_never_subtracts_svk9003_skipped_tree_entry() {
             .iter()
             .any(|f| f.signal_id == svk9003 && f.severity == Severity::High),
         "SVK9003 skipped tree entry must stay fail-closed in diff"
+    );
+}
+
+const FOLDER_OPEN_TASKS: &[u8] =
+    br#"{"version":"2.0.0","tasks":[{"type":"shell","command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#;
+
+fn has_svk9002_at(rep: &synvak_core::Report, path: &[u8]) -> bool {
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    rep.findings.iter().any(|f| {
+        f.signal_id == svk9002 && f.severity == Severity::High && f.path.as_bytes() == path
+    })
+}
+
+/// Audit #2 H1: a `.vscode` link chain longer than `MAX_SYMLINK_HOPS` (but
+/// within Linux's 40) is `TooManyHops` in both trees. Adding `payload/tasks.json`
+/// in `head` makes the chain reach a folder-open task on a real checkout, so
+/// `diff()` must never subtract the link as "unchanged" (it returned zero
+/// findings before the fix).
+#[test]
+fn diff_never_subtracts_too_many_hops_dir_symlink_chain() {
+    let mut store = MemTreeStore::new();
+    let chain_len = MAX_SYMLINK_HOPS + 4;
+    let mut common = Vec::with_capacity(chain_len + 2);
+    let first = store.add_blob(b"l1".to_vec());
+    common.push(RawEntry {
+        name: b".vscode".to_vec(),
+        mode: LINK,
+        id: first,
+    });
+    for i in 1..=chain_len {
+        let target = if i == chain_len {
+            "payload".to_owned()
+        } else {
+            format!("l{}", i + 1)
+        };
+        let blob = store.add_blob(target.into_bytes());
+        common.push(RawEntry {
+            name: format!("l{i}").into_bytes(),
+            mode: LINK,
+            id: blob,
+        });
+    }
+    let tasks = store.add_blob(FOLDER_OPEN_TASKS.to_vec());
+    let payload = store.add_tree(vec![RawEntry {
+        name: b"tasks.json".to_vec(),
+        mode: REG,
+        id: tasks,
+    }]);
+
+    let base = store.add_tree(common.clone());
+    let mut head_entries = common;
+    head_entries.push(RawEntry {
+        name: b"payload".to_vec(),
+        mode: DIR,
+        id: payload,
+    });
+    let head = store.add_tree(head_entries);
+
+    let rep = run_diff(&store, base, head);
+    assert!(
+        !rep.findings.is_empty(),
+        "TooManyHops chain reaching new content must never yield zero findings"
+    );
+    assert!(
+        has_svk9002_at(&rep, b".vscode"),
+        "TooManyHops directory symlink must fail closed with sticky SVK9002"
+    );
+}
+
+/// Audit #2 H1: a `.vscode` link into a directory skipped as too deep resolves
+/// as `Unanalyzed`; editing the unwalked target must fail closed with a sticky
+/// `SVK9002` on the link, not only rely on the walk's `SVK9003`.
+#[test]
+fn diff_never_subtracts_unanalyzed_dir_symlink() {
+    let mut store = MemTreeStore::new();
+    let benign = store.add_blob(b"ok\n".to_vec());
+    let tasks = store.add_blob(FOLDER_OPEN_TASKS.to_vec());
+
+    // `MAX_NESTING_DEPTH` nested `d` directories below the root: the walk
+    // skips the innermost one as too deep, so the link resolves `Unanalyzed`.
+    let target = vec!["d"; MAX_NESTING_DEPTH].join("/");
+    let link = store.add_blob(target.into_bytes());
+    let root = |store: &mut MemTreeStore, leaf: MemId| {
+        let mut tree = store.add_tree(vec![RawEntry {
+            name: b"tasks.json".to_vec(),
+            mode: REG,
+            id: leaf,
+        }]);
+        for _ in 1..MAX_NESTING_DEPTH {
+            tree = store.add_tree(vec![RawEntry {
+                name: b"d".to_vec(),
+                mode: DIR,
+                id: tree,
+            }]);
+        }
+        store.add_tree(vec![
+            RawEntry {
+                name: b".vscode".to_vec(),
+                mode: LINK,
+                id: link,
+            },
+            RawEntry {
+                name: b"d".to_vec(),
+                mode: DIR,
+                id: tree,
+            },
+        ])
+    };
+    let base = root(&mut store, benign);
+    let head = root(&mut store, tasks);
+
+    let rep = run_diff(&store, base, head);
+    assert!(
+        has_svk9002_at(&rep, b".vscode"),
+        "Unanalyzed directory symlink must fail closed with sticky SVK9002"
     );
 }
