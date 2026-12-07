@@ -219,3 +219,49 @@ fn token_budget_overflow_fails_closed() {
         && f.path.as_bytes() == b"package.json"
         && f.severity == Severity::High));
 }
+
+#[test]
+fn unchanged_overflow_is_not_reemitted_on_unrelated_diff() {
+    let cmd = "a ".repeat(MAX_REF_TOKENS + 1);
+    let pkg = format!(r#"{{"scripts": {{"postinstall": "{cmd}"}}}}"#);
+    let rep = run_diff(
+        &[
+            ("package.json", REG, pkg.as_bytes()),
+            ("README.md", REG, b"v1"),
+        ],
+        &[
+            ("package.json", REG, pkg.as_bytes()),
+            ("README.md", REG, b"v2"),
+        ],
+    );
+    assert!(rep.findings.is_empty(), "got {:?}", rep.findings);
+}
+
+#[test]
+fn claude_project_dir_and_quoted_space_paths_are_detected_in_diff() {
+    let claude_cfg = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR\"/scripts/x.sh"}]}]}}"#;
+    let rep = run_diff(
+        &[
+            (".claude/settings.json", REG, claude_cfg),
+            ("scripts/x.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            (".claude/settings.json", REG, claude_cfg),
+            ("scripts/x.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["scripts/x.sh"]);
+
+    let pkg = br#"{"scripts":{"postinstall":"sh \"./scripts/my hook.sh\""}}"#;
+    let rep2 = run_diff(
+        &[
+            ("package.json", REG, pkg),
+            ("scripts/my hook.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            ("package.json", REG, pkg),
+            ("scripts/my hook.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep2)), vec!["scripts/my hook.sh"]);
+}
