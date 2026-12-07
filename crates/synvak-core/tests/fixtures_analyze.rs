@@ -6,7 +6,7 @@ use synvak_core::analyzers::signals::{
 };
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
 use synvak_core::git::{MemTreeStore, RawEntry};
-use synvak_core::{Severity, SignalId};
+use synvak_core::{Severity, SignalId, TreeRef, diff};
 use synvak_db::Db;
 use synvak_db::fixture::{Expect, Fixture};
 
@@ -38,8 +38,16 @@ fn embedded_db_fixtures_match_expected_outcomes() {
         .expect("valid fixture");
 
         for case in &fixture.cases {
-            let (store, root) = MemTreeStore::from_case(case);
-            let res = analyze_tree(&store, Some(&root), db).expect("analyze_tree");
+            let (store, base_root, head_root) = MemTreeStore::from_diff_case(case);
+            let base_ref = base_root.as_ref().map(|id| TreeRef {
+                id,
+                oid: "base".into(),
+            });
+            let head_ref = TreeRef {
+                id: &head_root,
+                oid: "head".into(),
+            };
+            let res = diff(&store, base_ref, head_ref, db).expect("diff");
             let matched = res
                 .findings
                 .iter()
@@ -302,5 +310,107 @@ fn emits_high_unanalyzed_on_bad_json_oversized_blob_and_skipped_entry() {
                     || f.signal_id == SignalId::new(SVK_UNANALYZED_TREE_ENTRY).expect("valid")
             })
             .all(|f| f.severity == Severity::High)
+    );
+}
+
+#[test]
+fn diff_reports_in_place_modified_autorun_configs_and_suppresses_unchanged() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+
+    let base_tasks = store.add_blob(
+        br#"{"version":"2.0.0","tasks":[{"label":"dev","type":"shell","command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#.to_vec(),
+    );
+    let head_tasks = store.add_blob(
+        br#"{"version":"2.0.0","tasks":[{"label":"dev","type":"shell","command":"echo synvak-fixture-modified","runOptions":{"runOn":"folderOpen"}}]}"#.to_vec(),
+    );
+    let base_pkg = store.add_blob(
+        br#"{"name":"synvak-fixture","scripts":{"postinstall":"echo synvak-fixture"}}"#.to_vec(),
+    );
+    let head_pkg = store.add_blob(
+        br#"{"name":"synvak-fixture","scripts":{"postinstall":"echo synvak-fixture-modified"}}"#
+            .to_vec(),
+    );
+    let unchanged_envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+
+    let base_vscode = store.add_tree(vec![RawEntry {
+        name: b"tasks.json".to_vec(),
+        mode: 0o100_644,
+        id: base_tasks,
+    }]);
+    let head_vscode = store.add_tree(vec![RawEntry {
+        name: b"tasks.json".to_vec(),
+        mode: 0o100_644,
+        id: head_tasks,
+    }]);
+
+    let base = store.add_tree(vec![
+        RawEntry {
+            name: b".envrc".to_vec(),
+            mode: 0o100_644,
+            id: unchanged_envrc,
+        },
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o040_000,
+            id: base_vscode,
+        },
+        RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: base_pkg,
+        },
+    ]);
+    let head = store.add_tree(vec![
+        RawEntry {
+            name: b".envrc".to_vec(),
+            mode: 0o100_644,
+            id: unchanged_envrc,
+        },
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o040_000,
+            id: head_vscode,
+        },
+        RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: head_pkg,
+        },
+    ]);
+
+    let rep = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base1".into(),
+        }),
+        TreeRef {
+            id: &head,
+            oid: "head1".into(),
+        },
+        db,
+    )
+    .expect("diff");
+
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+                && f.severity >= Severity::High
+        }),
+        "modified .vscode/tasks.json must be reported in diff"
+    );
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.db_entry_id.as_deref() == Some("pkg.npm.install-scripts")
+                && f.severity == Severity::Medium
+        }),
+        "modified package.json must be reported in diff"
+    );
+    assert!(
+        !rep.findings
+            .iter()
+            .any(|f| f.db_entry_id.as_deref() == Some("shell.direnv.envrc")),
+        "unchanged .envrc must remain subtracted in diff"
     );
 }

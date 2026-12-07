@@ -11,6 +11,7 @@ use crate::analyzers::tree::analyze_snapshot;
 use crate::error::EngineError;
 use crate::finding::Finding;
 use crate::git::TreeStore;
+use crate::path::RepoPath;
 
 /// Analysis mode recorded in [`ScopeHeader`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,8 +148,11 @@ pub fn diff<S: TreeStore>(
             let base_analysis = analyze_snapshot(store, bs, db)?;
             head_analysis
                 .findings
-                .difference(&base_analysis.findings)
-                .cloned()
+                .into_iter()
+                .filter(|f| {
+                    !(base_analysis.findings.contains(f)
+                        && same_resolved_target(bs, &head_snap, &f.path))
+                })
                 .collect()
         }
     };
@@ -187,6 +191,25 @@ pub fn audit<S: TreeStore>(
     db: &Db,
 ) -> Result<Report, EngineError> {
     diff(store, None, head, db)
+}
+
+/// Returns `true` when `path` resolves to the exact same blob in both trees.
+///
+/// Used by [`diff`] so modifying an existing autorun config in place is never
+/// silently subtracted just because its `Finding` metadata stayed identical.
+fn same_resolved_target<Id: Clone + Ord>(
+    base: &TreeSnapshot<Id>,
+    head: &TreeSnapshot<Id>,
+    path: &RepoPath,
+) -> bool {
+    match (
+        base.resolve_file(path).map(|e| &e.id),
+        head.resolve_file(path).map(|e| &e.id),
+    ) {
+        (Some(b), Some(h)) => b == h,
+        (None, None) => base.entry(path).map(|e| &e.id) == head.entry(path).map(|e| &e.id),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

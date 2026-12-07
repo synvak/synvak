@@ -23,3 +23,11 @@ gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha2
 
 [lints]
 workspace = true
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/synvak-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "synvak{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
