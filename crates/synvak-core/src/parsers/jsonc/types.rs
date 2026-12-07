@@ -7,7 +7,7 @@ use std::fmt;
 pub const MAX_JSON_DEPTH: usize = 64;
 
 /// Dialect accepted by the JSON/JSONC lexer and parser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum JsonMode {
     /// Strict RFC 8259 JSON (no comments, no trailing commas, no BOM).
     Json,

@@ -1,14 +1,15 @@
 //! Symlink resolution and bounded directory symlink projection (X6, ADR-0007 §1.3, ADR-0008 §5).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use synvak_db::Db;
 use synvak_db::schema::Entry;
 
 use super::{analyze_blob, matching_entries};
+use crate::analyzers::budget::{FindingSink, JsonCache};
 use crate::analyzers::signals::{SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, simple_finding};
 use crate::error::EngineError;
-use crate::finding::{Finding, Severity};
+use crate::finding::Severity;
 use crate::git::{EntryKind, Resolution, TreeIndex, TreeStore, WalkEntry};
 use crate::path::RepoPath;
 
@@ -21,7 +22,8 @@ pub(super) fn analyze_symlink<S: TreeStore>(
     entry: &WalkEntry<S::Id>,
     matched_at_link: &[&Entry],
     projected_remaining: &mut usize,
-    findings: &mut BTreeSet<Finding>,
+    cache: &mut JsonCache<S::Id>,
+    findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
     match index.resolve(&entry.path) {
         Resolution::Outside
@@ -47,7 +49,14 @@ pub(super) fn analyze_symlink<S: TreeStore>(
             if let Some(target) = by_path.get(target_path.as_bytes())
                 && matches!(target.kind, EntryKind::Regular | EntryKind::Executable)
             {
-                analyze_blob(store, &target.id, &entry.path, matched_at_link, findings)?;
+                analyze_blob(
+                    store,
+                    &target.id,
+                    &entry.path,
+                    matched_at_link,
+                    cache,
+                    findings,
+                )?;
             } else {
                 findings.insert(simple_finding(
                     Severity::High,
@@ -68,6 +77,7 @@ pub(super) fn analyze_symlink<S: TreeStore>(
                 &entry.path,
                 &[],
                 projected_remaining,
+                cache,
                 findings,
             )?;
         }
@@ -83,6 +93,7 @@ pub(super) fn analyze_symlink<S: TreeStore>(
                 &entry.path,
                 &prefix,
                 projected_remaining,
+                cache,
                 findings,
             )?;
         }
@@ -100,7 +111,8 @@ fn project_dir_symlink<S: TreeStore>(
     link_path: &RepoPath,
     target_prefix: &[u8],
     projected_remaining: &mut usize,
-    findings: &mut BTreeSet<Finding>,
+    cache: &mut JsonCache<S::Id>,
+    findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
     // Use `BTreeMap::range` so looking up entries under `target_prefix` is
     // O(log N + k) instead of scanning the entire repository per symlink.
@@ -154,7 +166,7 @@ fn project_dir_symlink<S: TreeStore>(
                 if let Some(target) = by_path.get(real.as_bytes())
                     && matches!(target.kind, EntryKind::Regular | EntryKind::Executable)
                 {
-                    analyze_blob(store, &target.id, &vpath, &matched, findings)?;
+                    analyze_blob(store, &target.id, &vpath, &matched, cache, findings)?;
                 } else {
                     findings.insert(simple_finding(
                         Severity::High,

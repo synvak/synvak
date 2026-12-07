@@ -1,5 +1,6 @@
 //! Deterministic autorun and security signal analyzers.
 
+pub mod budget;
 pub mod glob;
 pub mod heuristics;
 pub mod indirection;
