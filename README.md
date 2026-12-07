@@ -1,25 +1,23 @@
 # synvak
 
 [![CI](https://github.com/synvak/synvak/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/synvak/synvak/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/synvak/synvak)](https://github.com/synvak/synvak/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 **An offline, deterministic security scanner for repository files that run code or expand trust without an explicit command, and the open database that describes them.**
 
-Opening a folder, entering a directory, or installing dependencies can execute code that lives in the repository. synvak reads git objects as untrusted data, never runs them, and reports what would execute automatically, including what a pull request newly introduces.
-
-> [!IMPORTANT]
-> synvak is pre-release. Phase 1 (`v0.1.0`) is in progress: the open database, its validator, and the git tree reader exist; the `audit`, `diff`, and `explain` commands do not yet. No binaries are published. See [Status and roadmap](#status-and-roadmap).
+Opening a folder, entering a directory, or installing dependencies can execute code that lives in the repository. `synvak` reads git objects as untrusted data, never executes them, and reports what would run automatically — including what a pull request or branch newly introduces.
 
 ## Contents
 
 - [Why synvak](#why-synvak)
-- [Highlights](#highlights)
-- [Status and roadmap](#status-and-roadmap)
 - [Installation](#installation)
-- [Planned interface](#planned-interface)
-- [How it works](#how-it-works)
+- [Usage](#usage)
+- [What v0.1.1 detects](#what-v011-detects)
 - [The open database](#the-open-database)
+- [How it works](#how-it-works)
 - [Design principles](#design-principles)
+- [Roadmap](#roadmap)
 - [Security](#security)
 - [When synvak is not the right tool](#when-synvak-is-not-the-right-tool)
 - [Contributing](#contributing)
@@ -28,60 +26,46 @@ Opening a folder, entering a directory, or installing dependencies can execute c
 
 ## Why synvak
 
-Many developer tools run code from files inside a repository with no command from you. Three examples already in the database:
+Many developer tools run code from files inside a repository with no explicit command from you:
 
-- **`.vscode/tasks.json`** with `runOptions.runOn: "folderOpen"`: VS Code runs the task when the folder is opened, once the workspace is trusted and automatic tasks are allowed. Entry `ide.vscode.tasks-folder-open`.
-- **npm lifecycle scripts** in `package.json` run during `npm install`. Entry `pkg.npm.install-scripts`.
-- **`.envrc`** files are loaded by direnv when you enter the directory, once allowed. Entry `shell.direnv.envrc`.
+- **`.vscode/tasks.json`** with `runOptions.runOn: "folderOpen"`: VS Code runs the task when the folder is opened, once the workspace is trusted and automatic tasks are allowed (`ide.vscode.tasks-folder-open`).
+- **`.claude/settings.json`** / **`.mcp.json`**: AI coding agents can run shell hooks or spawn local MCP servers configured by the repository (`agent.claude.hooks`, `agent.claude.mcp-servers`).
+- **npm lifecycle scripts** in `package.json` run during `npm install` (`pkg.npm.install-scripts`).
+- **`.envrc`** files are loaded by `direnv` when you enter the directory, once allowed (`shell.direnv.envrc`).
 
-synvak treats every audited repository and every pull-request `head` as attacker-controlled. It is built around three ideas:
+`synvak` treats every audited repository and every pull-request `head` as attacker-controlled. It is built around three ideas:
 
 1. **An open, neutral database** ([`db/`](db/), CC0-1.0) of objective facts backed by primary evidence, reusable by other scanners, editors, and agents ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
-2. **Change-aware analysis.** One engine answers both "what in this tree runs automatically?" (`audit`) and "what did this change add?" (`diff`), because `audit(head)` is implemented as `diff(empty_tree, head)` ([ADR-0004](docs/adr/0004-architecture-and-project-layout.md)).
-3. **Deterministic verdicts.** For a given version, report bytes are a pure function of the inputs, identical on Linux, macOS, and Windows ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)).
-
-## Highlights
-
-- **Never executes analyzed code**: static reads of git objects only.
-- **Offline by default**: no network access during analysis or in `build.rs`.
-- **Deterministic by contract**: ordered maps only, no wall-clock time (both banned in `clippy.toml`), and no floating point in the engine and database.
-- **Fail-closed budgets**: nesting depth ≤ 64, symlink hops ≤ 16, bounded tree entries, and object sizes checked from headers before reading. Input over a budget is reported, never dropped silently.
-- **`#![forbid(unsafe_code)]`** in every crate.
-- **One Rust binary** with few direct dependencies, all audited by `cargo deny`.
-- **Open database** with mandatory primary evidence and inert test fixtures.
-
-## Status and roadmap
-
-What exists in this repository today:
-
-| Component | State |
-| --- | --- |
-| Three-crate workspace with compiler-enforced layering | Done |
-| `db/` v1 schema types, strict validation, hidden-character check | Done |
-| Canonical JSON database with SHA-256 digest | Done (in memory; release asset planned) |
-| Inert fixture format and `db-validate` CI check | Done |
-| Database entries | 3 (Phase 1 target: 15–20) |
-| Core types: `RepoPath`, `EscapedText`, `Finding`, `Severity`, `SignalId` | Done |
-| Metadata-only git tree walk with limits; symlink resolution inside the tree | Done |
-| Isolated gix object store; SHA-256 repositories rejected | Done |
-| Autorun analyzer, JSONC parser, `text`/`json` output, CLI commands | Planned (Phase 1) |
-
-Roadmap ([ADR-0014](docs/adr/0014-phased-roadmap-and-noise-validation-gates.md)), all planned:
-
-- **v0.1.0**: `audit`, `diff`, `explain`; `text` and `json` output; GitHub Releases.
-- **v0.2.0**: `watch`, pre-commit mode, `synvak.toml` read from the base side only, guardrails, `markdown` and `compact` output.
-- **v0.3.0**: semantic ignore-file analysis and concealment detection.
-- **v0.4.0**: SARIF 2.1.0, a GitHub Action, first batch of offline lockfile checks.
-- **v0.5.0**: second lockfile batch, combination rules, agent hook recipes.
-- **v1.0.0**: frozen CLI, exit codes, schemas, and signal IDs, after a mandatory release candidate.
-
-Every `0.x.0` tag must pass a noise gate: 100% recall on the incident fixture corpus and at most 2% false positives for `high`/`critical` signals on real pull requests.
+2. **Change-aware analysis.** One engine answers both "what in this tree runs automatically?" (`audit`) and "what did this change add or modify?" (`diff`), because `audit(head)` is implemented as `diff(empty_tree, head)` ([ADR-0004](docs/adr/0004-architecture-and-project-layout.md)).
+3. **Deterministic verdicts.** For a given version, report bytes are a pure function of the inputs — bit-for-bit identical on Linux, macOS, and Windows regardless of `TZ`, `LC_ALL`, working directory, or thread count ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)).
 
 ## Installation
 
-No release has been published yet. Prebuilt binaries for Linux, macOS, and Windows on GitHub Releases, with `SHA256SUMS`, a CycloneDX SBOM, GitHub Artifact Attestations, and `cargo-binstall` support, are planned for `v0.1.0` ([ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md)). Homebrew and winget packages are planned for `v0.2.0`–`v0.3.0`.
+### Prebuilt binaries (GitHub Releases)
 
-To build from source, use the toolchain pinned in `rust-toolchain.toml` (Rust 1.100.0, also the MSRV):
+Download the archive for your platform from the [latest GitHub Release](https://github.com/synvak/synvak/releases/latest):
+
+- Linux: `synvak-v0.1.1-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.1.1-aarch64-unknown-linux-musl.tar.gz`
+- macOS: `synvak-v0.1.1-x86_64-apple-darwin.tar.gz`, `synvak-v0.1.1-aarch64-apple-darwin.tar.gz`
+- Windows: `synvak-v0.1.1-x86_64-pc-windows-msvc.zip`
+
+Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.1.1.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
+
+Verify checksums:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+Verify SLSA build provenance with the GitHub CLI:
+
+```sh
+gh attestation verify synvak-v0.1.1-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
+```
+
+### Build from source
+
+Requires the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (Rust `1.100.0`, also the MSRV):
 
 ```sh
 git clone https://github.com/synvak/synvak.git
@@ -89,42 +73,181 @@ cd synvak
 cargo build --release --locked -p synvak-cli
 ```
 
-The binary currently prints only its version; analysis commands are not implemented yet.
+The compiled binary is written to `target/release/synvak`.
 
-## Planned interface
+> `crates.io` publication (and `cargo binstall synvak`) is planned for `v0.2.0`.
 
-> Decided in ADRs, not implemented yet. Names may still change before `v1.0.0`.
+## Usage
 
-**Commands** ([ADR-0014](docs/adr/0014-phased-roadmap-and-noise-validation-gates.md)): `audit` scans a whole tree, `diff` reports what changed between a base and a head, `explain` describes a signal, and `watch` (v0.2) tracks drift across `git pull`.
+```text
+Usage: synvak <command> [options]
 
-**Output formats** ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)):
+Commands:
+  audit [REV]           Analyze every file in REV (default: HEAD)
+  diff <BASE> [HEAD]    Analyze what HEAD (default: HEAD) adds to BASE
+  explain <ID>          Describe a signal (SVK1001) or a db entry id
+  help                  Print this help
+  version               Print the version
 
-| Format | Phase | Purpose |
-| --- | --- | --- |
-| `text` | v0.1 | Default terminal report with a scope header |
-| `json` | v0.1 | Versioned canonical JSON for tools and agents |
-| `markdown` | v0.2 | Forge-agnostic summaries for pull requests |
-| `compact` | v0.2 | One line per finding for editors |
-| `sarif` | v0.4 | SARIF 2.1.0 for code-scanning UIs |
+Revisions are full object ids or exact reference names (HEAD, main,
+v1.0, refs/heads/main).
 
-Every report will carry a scope header (`mode`, `base_oid`, `head_oid`, `files_scanned`, `files_skipped`, `db_sha256`, `config_source`) and warn when `base_oid == head_oid`.
+Options:
+  --format <text|json>  Output format on stdout (default: text)
+  --fail-on <SEVERITY>  Exit 1 if a finding is at least SEVERITY:
+                        none, info, low, medium, high, critical
+                        (default: none)
+  --color <WHEN>        Color text output: never, auto, always
+                        (default: auto; NO_COLOR disables auto)
+  --repo <PATH>         Repository to analyze (default: .)
+  -h, --help            Print this help
+  -V, --version         Print the version
+```
 
-**Exit codes** (ADR-0009 §4):
+### Audit a repository (`synvak audit`)
+
+```sh
+synvak audit HEAD
+```
+
+Example output on `synvak` itself (`v0.1.1`):
+
+```text
+synvak audit: 1 finding (1 medium)
+
+scope:
+  mode:          audit
+  head_oid:      9e009b6df567004551900118d5451f02cef6bb45
+  files_scanned: 148
+  files_skipped: 0
+  db_sha256:     0fe75fd167850b5c2928151dbc56f68e17aef975a36c0cdeaa7326f01fc7a018
+  config_source: default
+
+findings:
+  [medium] SVK1001 crates/synvak-db/build.rs
+      repository configuration matches known execution trigger
+      db_entry: pkg.cargo.build-script
+```
+
+### Diff two revisions (`synvak diff`)
+
+```sh
+synvak diff main HEAD --fail-on high
+```
+
+Example output when a commit adds `.vscode/tasks.json` with `runOptions.runOn: "folderOpen"`:
+
+```text
+synvak diff: 1 finding (1 high)
+
+scope:
+  mode:          diff
+  base_oid:      2810ce89ec04790595bc22ca8a69592aa8870129
+  head_oid:      f81993ee129fb4efff3884c6a8445cc5095845e9
+  files_scanned: 2
+  files_skipped: 0
+  db_sha256:     0fe75fd167850b5c2928151dbc56f68e17aef975a36c0cdeaa7326f01fc7a018
+  config_source: default
+
+findings:
+  [high] SVK1001 .vscode/tasks.json
+      repository configuration matches known execution trigger
+      db_entry: ide.vscode.tasks-folder-open
+```
+
+Pass `--format json` for canonical, machine-readable output with untrusted fields structurally separated.
+
+### Explain a signal or database entry (`synvak explain`)
+
+```sh
+synvak explain ide.vscode.tasks-folder-open
+```
+
+```text
+ide.vscode.tasks-folder-open: VS Code task runs on folder open
+kind:     synvak-db entry (reported as SVK1001)
+status:   active
+severity: high
+
+A task in .vscode/tasks.json with runOptions.runOn set to folderOpen runs when the containing folder is opened. Automatic tasks never run in an untrusted workspace; with the default task.allowAutomaticTasks = off, VS Code prompts once per workspace to allow or disallow them.
+
+case_sensitive: false
+evidence:
+  - checked_at: 2026-12-05, kind: official_doc, url: https://code.visualstudio.com/docs/debugtest/tasks
+  - checked_at: 2026-12-05, kind: official_doc, url: https://code.visualstudio.com/docs/editing/workspaces/workspace-trust
+execution_context: host
+format: jsonc
+match:
+  - kind: key_equals, selector: [tasks, [], runOptions, runOn], values: [folderOpen]
+paths: [.vscode/tasks.json]
+platforms: [linux, macos, windows]
+script_ref_fields: [[tasks, [], command], [tasks, [], args, []], [tasks, [], windows, command], [tasks, [], linux, command], [tasks, [], osx, command]]
+tools:
+  - gate: trust, name: vscode, trigger: auto_after_consent
+```
+
+You can also inspect any signal ID directly, e.g. `synvak explain SVK1001` or `synvak explain SVK9002`.
+
+### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success; no finding meets the `--fail-on` threshold (default `none`) |
 | `1` | One or more findings meet or exceed `--fail-on` |
-| `2` | Usage, configuration, or git range error (for example, a SHA-256 repository) |
+| `2` | Usage, configuration, or git repository/revision error (e.g., SHA-256 repository or git alternates) |
 | `3` | Fatal environment or I/O error |
 
-Fatal errors (`2`, `3`) always take precedence over `0` and `1`.
+Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)).
 
-**Signal IDs** are permanent and opaque: `SVK1001`–`SVK9999`, never deleted or reused. Thousand-blocks are allocation ranges: `1xxx` autorun, `2xxx` trust, `3xxx` guardrails, `4xxx` ignore files, `5xxx` concealment, `6xxx` combinations, `9xxx` engine and fail-closed. A finding can also name the database entry that triggered it.
+## What v0.1.1 detects
+
+Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
+
+| Signal | What it detects |
+| --- | --- |
+| `SVK1001` | File matches a `synvak-db` autorun or trust-expansion entry, including in-place modifications and direct local script indirection (X25) |
+| `SVK5001` | Duplicate keys in JSON/JSONC configuration files (X22), which can cause parser disagreement |
+| `SVK5002` | ASCII case collisions between paths in the same tree |
+| `SVK5003` | Symlink resolution anomalies: escaping the repo root, symlink loops, hop-limit overflow, or broken targets (X6) |
+| `SVK5004` | Executable or unexpected git file-mode transitions (`Regular`/`Executable` <-> `Symlink`/`Gitlink`) in `diff` (A7c) |
+| `SVK5005` | Sensitive/credential filename heuristics, with PEM public-certificate exclusion vs private-key detection (D2a) |
+| `SVK9002` | Unanalyzed or budget-exceeded file (fail-closed; sticky across `diff`) |
+| `SVK9003` | Skipped or budget-exceeded tree entry (fail-closed; sticky across `diff`) |
+
+## The open database
+
+An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
+
+`v0.1.1` ships with **18 evidence-backed entries** across 6 categories, also exported as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+
+| Category | Entries |
+| --- | --- |
+| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers` |
+| `build` | `build.make.makefile` |
+| `ide` | `ide.devcontainer.lifecycle-hooks`, `ide.neovim.exrc`, `ide.vscode.mcp-servers`, `ide.vscode.settings-exec`, `ide.vscode.tasks-folder-open` |
+| `pkg` | `pkg.cargo.build-script`, `pkg.cargo.config-override`, `pkg.composer.scripts`, `pkg.npm.install-scripts`, `pkg.python.conftest`, `pkg.python.setup-py` |
+| `shell` | `shell.direnv.envrc`, `shell.mise.config` |
+| `vcs` | `vcs.husky.git-hooks`, `vcs.precommit.config` |
+
+Each entry is a TOML file under `db/entries/<category>/<id>.toml` (see [`ide.vscode.tasks-folder-open.toml`](db/entries/ide/ide.vscode.tasks-folder-open.toml)) paired with inert virtual-tree fixtures in `db/fixtures/<id>/fixture.toml` using harmless payloads (`echo synvak-fixture`), so cloning or opening this repository never triggers autorun.
+
+```mermaid
+flowchart LR
+    accTitle: synvak open database build and validation
+    accDescr: Entry TOML files are embedded by build.rs without parsing or network access, validated at load time, and compiled to canonical JSON with a SHA-256 digest. In CI, db-validate checks that every entry has inert fixtures with matching and non-matching cases.
+    e["db/entries/*/*.toml"] --> b["build.rs: embed only<br/>no parsing, no network"]
+    b --> v["Load + validate<br/>schema, ADR-0005 rules,<br/>hidden-character check"]
+    v --> j["Canonical RFC 8785 JSON<br/>+ SHA-256 (db_sha256)"]
+    x["db/fixtures/*/fixture.toml<br/>inert virtual files"] --> t["db-validate CI check<br/>≥1 match and ≥1 no_match case"]
+    v --> t
+    j --> rel["GitHub Release<br/>synvak-db.json"]
+```
+
+The database is dedicated to the public domain under [CC0-1.0](db/LICENSE).
 
 ## How it works
 
-synvak is three crates. Dependencies point one way only, and the compiler enforces it ([ADR-0004](docs/adr/0004-architecture-and-project-layout.md)).
+`synvak` is three crates with compiler-enforced dependency direction ([ADR-0004](docs/adr/0004-architecture-and-project-layout.md)):
 
 ```mermaid
 flowchart LR
@@ -135,63 +258,45 @@ flowchart LR
     dbdir[("db/ entries<br/>CC0-1.0")] -. "embedded at build time" .-> db
 ```
 
-`synvak-cli` depends on `synvak-core`, which depends on `synvak-db`. Nothing depends upward. `synvak-db` has no git or CLI dependencies and embeds `db/entries/` at build time.
-
-The analysis pipeline:
+Analysis pipeline:
 
 ```mermaid
 flowchart TD
     accTitle: synvak analysis pipeline
-    accDescr: audit is diff against an empty tree. Trees are read from git objects through a TreeStore, walked metadata-only into sorted paths, and symlinks are resolved inside the tree. Analyzers, sorted findings, and escaped renderers are planned.
-    audit["audit(head) (planned)"] -->|"= diff(empty_tree, head)"| diff["diff(base, head) (planned)"]
+    accDescr: audit is diff against an empty tree. Trees are read from git objects through a TreeStore, walked metadata-only into sorted paths, symlinks are resolved inside the tree, analyzers match against the embedded database, and findings are rendered through EscapedText.
+    audit["audit(head)"] -->|"= diff(empty_tree, head)"| diff["diff(base, head)"]
     diff --> store["TreeStore<br/>isolated gix store or in-memory store"]
-    store --> walk["Metadata-only walk<br/>sorted paths + skipped list<br/>depth, entry and size limits"]
-    walk --> sym["Symlink resolution inside the tree<br/>never the host filesystem"]
-    sym --> an["Analyzers vs embedded DB (planned)"]
+    store --> walk["Metadata-only walk<br/>sorted paths + skipped list<br/>depth, entry, and byte budgets"]
+    walk --> sym["Symlink resolution & projection<br/>inside the tree, never host FS"]
+    sym --> an["Analyzers (db, X6, X22, X25, A7c, D2a)"]
     dbx[("Embedded open DB")] --> an
-    an --> f["Findings in a total order (planned)"]
-    f --> r["Renderers via EscapedText<br/>text, json (planned)"]
+    an --> f["Findings in strict total order<br/>sticky fail-closed SVK9002/SVK9003"]
+    f --> r["Renderers via EscapedText<br/>text, json"]
 ```
-
-Running `audit` means diffing a tree against the empty tree, so both modes share one code path. Git objects are read through a `TreeStore`: a repository opened in gix isolated mode, or an in-memory store in tests. The walk reads only names, modes, and object ids, never file contents, and returns sorted repository paths plus an explicit list of skipped entries. Symlinks are resolved against the tree itself, so a link can never reach the host filesystem. Then, once implemented, analyzers match paths and contents against the embedded database, findings are sorted in a strict total order, and every untrusted string reaches the output through `EscapedText`.
-
-## The open database
-
-An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never synvak's severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
-
-Each entry is a TOML file under `db/entries/<category>/<id>.toml` with an `id`, `status`, `title`, `description`, file `format`, `execution_context`, `platforms`, `paths`, the `[[tools]]` that act on it (`trigger`, `gate`), `[[match]]` rules, and `[[evidence]]` URLs with the date they were checked. See [`ide.vscode.tasks-folder-open.toml`](db/entries/ide/ide.vscode.tasks-folder-open.toml) for a complete example.
-
-Every entry has inert fixtures in `db/fixtures/<id>/fixture.toml`: at least one case that must match and one that must not. Fixture files exist only as TOML data with harmless payloads (`echo synvak-fixture`), so cloning or opening this repository never triggers autorun.
-
-```mermaid
-flowchart LR
-    accTitle: synvak open database build and validation
-    accDescr: Entry TOML files are embedded by build.rs without parsing or network access, validated at load time, and compiled to canonical JSON with a SHA-256 digest. In CI, db-validate checks that every entry has inert fixtures with matching and non-matching cases.
-    e["db/entries/*/*.toml"] --> b["build.rs: embed only<br/>no parsing, no network"]
-    b --> v["Load + validate<br/>schema, ADR-0005 rules,<br/>hidden-character check"]
-    v --> j["Canonical JSON<br/>+ SHA-256 (db_sha256)"]
-    x["db/fixtures/*/fixture.toml<br/>inert virtual files"] --> t["db-validate CI check<br/>≥1 match and ≥1 no_match case"]
-    v --> t
-    j -. "release asset (planned)" .-> rel["GitHub Release"]
-```
-
-`build.rs` only lists and embeds entry files; it parses nothing and makes no network calls. At load time each entry is checked against the v1 schema, the ADR-0005 rules, and a hidden-character check, then compiled to canonical JSON (sorted by `id`) whose SHA-256 identifies the database snapshot in every report. In CI, `db-validate` requires matching and non-matching fixture cases for every entry.
-
-The database is dedicated to the public domain under [CC0-1.0](db/LICENSE).
 
 ## Design principles
 
-- **Deterministic by contract** ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)). For a given version, output is a pure function of the base and head trees, the synvak version, the database digest, the base-side configuration, and a reference time: the same bytes regardless of OS, `TZ`, locale, working directory, or thread count. Budgets count work, not time. Host diagnostics go to stderr, never into reports. CI runs a cross-OS determinism job on every pull request.
-- **Untrusted input, never executed** ([ADR-0007](docs/adr/0007-self-security-and-supply-chain.md)). synvak reads git objects directly and never runs, checks out, or sources analyzed files. Repositories are opened in gix isolated mode: system, user, and environment configuration (including `GIT_*` variables) is ignored and `include`/`includeIf` are not followed. The repository's own `config` is still read, because gix needs it to learn the repository format and object hash, but synvak only reads objects and never runs hooks, filters, or other commands it configures. Repositories that borrow objects through alternates are refused. Objects are sized from their headers before they are read. Policy will come only from the base side, never from the pull request under review.
-- **Safe output** ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)). `EscapedText` already escapes control characters, bidi and invisible code points, and neutralizes GitHub Actions workflow commands. By design, renderers will accept only `EscapedText`, untrusted snippets will be capped at 120 escaped characters in separate `untrusted_*` JSON fields, and stdout will carry only the requested document.
-- **Minimal, audited dependencies** (ADR-0007, [`deny.toml`](deny.toml)). `synvak-db` depends on `serde`, `toml`, and `sha2`; `synvak-core` adds `gix`, pinned exactly with default features off. Its `sha256` feature is enabled only so SHA-256 repositories can be rejected with a typed error. `cargo deny` rejects unknown sources, yanked or unmaintained crates, disallowed licenses, and banned crates. `Cargo.lock` is committed and the toolchain is pinned.
-- **Small and reviewable** ([ADR-0010](docs/adr/0010-git-github-workflow-and-review-system.md)). Production files are capped at 350 lines, pull requests target about 500 lines, and `main` takes squash merges only.
+- **Deterministic by contract** ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)). Ordered maps (`BTreeMap`/`BTreeSet`) only, no wall-clock time (`SystemTime`/`Instant` banned in `clippy.toml`), and zero floating point in `synvak-core` and `synvak-db`. CI runs a cross-OS determinism matrix on every pull request.
+- **Untrusted input, never executed** ([ADR-0007](docs/adr/0007-self-security-and-supply-chain.md)). Repositories are opened via `gix` in isolated mode: system, user, and environment configuration (`GIT_*`) is ignored, `include`/`includeIf` are not followed, `core.useReplaceRefs` is explicitly disabled, and object/delta allocation limits are enforced even under `Trust::Full`. SHA-256 repositories and git alternates are rejected fail-closed (`exit 2`). Object sizes are checked from headers before inflating blobs.
+- **Fail-closed budgets.** Nesting depth, segment/path bytes, symlink hops and target bytes, JSON AST node count, duplicate-key retention, and X25 indirection work are all bounded. Exceeded budgets emit `SVK9002`/`SVK9003` and stay sticky in `diff` — unanalyzed input is never treated as unchanged.
+- **Safe output** ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)). Untrusted strings reach output only through `EscapedText`, which neutralizes ANSI escape sequences, bidi/invisible Unicode controls, GitHub Actions workflow commands, active Markdown links/images, and URLs.
+- **`#![forbid(unsafe_code)]` and minimal audited dependencies.** All crates forbid `unsafe`, `serde_yaml` is banned, `Cargo.lock` is committed, and `cargo deny` enforces license, source, and advisory checks.
 
-The [ADR index](docs/adr/README.md) is the source of truth for every decision.
+The [ADR index](docs/adr/README.md) is the source of truth for architectural decisions.
+
+## Roadmap
+
+- **`v0.1.1` (shipped):** `audit`, `diff`, `explain`; `text` and `json` outputs; 18-entry `db/` v1; fail-closed DoS hardening; signed/attested GitHub Releases.
+- **`v0.2.0` (next — CI-first):** `synvak.toml` (`BaseConfig` read from `base` only), `markdown` and `compact` outputs + `--output`, minimal GitHub Action (`GITHUB_STEP_SUMMARY`), expanded `db/` (AI coding agents & MCP configs) + `.gitattributes` (A9) + semantic `CODEOWNERS` (C5), and `crates.io` publication (`cargo binstall`).
+- **`v0.2.x`–`v0.3.0`:** local `watch` and `pre-commit` modes, semantic ignore-file analysis (`.gitignore`, `.dockerignore`, `.npmignore`), and concealment detection (Unicode / binary polyglots).
+- **`v0.4.0`–`v0.5.0`:** SARIF 2.1.0, offline lockfile drift analysis, and deterministic cross-signal combination rules.
+- **`v1.0.0`:** frozen CLI, exit codes, schemas, and signal IDs after a mandatory release candidate.
+
+Every `0.x.0` milestone is gated by empirical recall and noise calibration against real repositories ([ADR-0014](docs/adr/0014-phased-roadmap-and-noise-validation-gates.md)).
 
 ## Security
 
-synvak assumes the audited repository and pull-request `head` are fully attacker-controlled. [SECURITY.md](SECURITY.md) describes the threat model, invariants, and trust boundaries.
+`synvak` assumes the audited repository and pull-request `head` are fully attacker-controlled. [SECURITY.md](SECURITY.md) describes the threat model, invariants, and trust boundaries.
 
 Please report vulnerabilities privately through GitHub Security Advisories, not public issues.
 
@@ -200,12 +305,11 @@ Please report vulnerabilities privately through GitHub Security Advisories, not 
 - It does not run or sandbox code, and it does not detect malware behavior at runtime.
 - It is not an online vulnerability or advisory scanner; it works offline.
 - It is not a secrets scanner.
-- Local hooks cannot stop a process running with your own permissions. Enforcement needs required CI status checks on protected branches.
-- Today it cannot scan anything yet: see [Status and roadmap](#status-and-roadmap).
+- Local hooks cannot stop a process running with your own permissions. Enforcement requires CI status checks on protected branches.
 
 ## Contributing
 
-Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), then [AGENTS.md](AGENTS.md) for the rules and [docs/adr/](docs/adr/README.md) for the reasoning behind them.
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), then [AGENTS.md](AGENTS.md) for invariants and [docs/adr/](docs/adr/README.md) for architectural rationale.
 
 ## Name
 
