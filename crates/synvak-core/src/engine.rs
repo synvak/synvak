@@ -239,6 +239,8 @@ fn same_resolved_target<Id: Clone + Ord>(
                     return true;
                 }
                 let h_res = head.index.resolve(path);
+                // `CaseFolded`/`CaseAmbiguous` links reach host-dependent
+                // content, so like directory links they are never "unchanged".
                 matches!(
                     h_res,
                     Resolution::Outside | Resolution::Dangling | Resolution::InvalidTarget
