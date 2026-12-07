@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""ADR-0014 §2 Recall & Noise Calibration Gate for synvak.
+
+Runs the compiled `synvak` binary against:
+  1. Recall gate: all inert virtual-tree fixtures in `db/fixtures/*/fixture.toml`,
+     written directly into temporary bare git object stores (never checked out).
+     Requires 100% recall on `match` cases and 0 false matches on `no_match`.
+  2. Noise & latency gate: real commit/PR diffs from local repos or a pinned JSON
+     manifest. Requires <= 2% high/critical alert rate (`--max-fp-rate`) and
+     tracks ADR-0008 latency budgets (< 200 ms soft, < 1000 ms hard).
+
+Examples:
+  python3 scripts/noise-gate.py
+  python3 scripts/noise-gate.py --repo . --sample-commits 20
+  python3 scripts/noise-gate.py --repos-dir ../oss-corpus --sample-commits 5
+  python3 scripts/noise-gate.py --manifest corpus.json --report-out gate.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+DETERMINISTIC_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "synvak-gate",
+    "GIT_AUTHOR_EMAIL": "gate@synvak.invalid",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_NAME": "synvak-gate",
+    "GIT_COMMITTER_EMAIL": "gate@synvak.invalid",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+}
+
+
+def run_cmd(
+    cmd: list[str], *, input_bytes: bytes | None = None, env: dict[str, str] | None = None
+) -> tuple[int, bytes, bytes, float]:
+    """Run a subprocess without shell expansion; return (rc, stdout, stderr, ms)."""
+    merged = os.environ.copy()
+    if env:
+        merged.update(env)
+    t0 = time.perf_counter_ns()
+    proc = subprocess.run(
+        cmd, input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=merged, check=False
+    )
+    return proc.returncode, proc.stdout, proc.stderr, (time.perf_counter_ns() - t0) / 1_000_000.0
+
+
+def git_checked(cmd: list[str], *, input_bytes: bytes | None = None, env: dict[str, str] | None = None) -> str:
+    rc, out, err, _ = run_cmd(cmd, input_bytes=input_bytes, env=env)
+    if rc != 0:
+        raise RuntimeError(f"{' '.join(cmd[:3])} failed: {err.decode(errors='replace').strip()}")
+    return out.decode("utf-8").strip()
+
+
+def resolve_binary(explicit: str | None) -> Path:
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            sys.exit(f"ERROR: synvak binary not found at {path}")
+        return path.resolve()
+    for candidate in (Path("target/release/synvak"), Path("target/debug/synvak")):
+        if candidate.is_file():
+            return candidate.resolve()
+    sys.exit("ERROR: no synvak binary found. Run `cargo build --release` or pass `--binary`.")
+
+
+def build_commit_in_bare_repo(
+    git_dir: Path, files: list[dict[str, Any]], fixture_dir: Path, parent: str | None = None
+) -> str:
+    """Write a fixture file list directly into a bare git object store (no checkout)."""
+    index_path = git_dir / f"tmp-index-{time.perf_counter_ns()}"
+    env = {**DETERMINISTIC_GIT_ENV, "GIT_DIR": str(git_dir), "GIT_INDEX_FILE": str(index_path)}
+    try:
+        if not files:
+            tree_oid = git_checked(["git", "mktree"], input_bytes=b"", env=env)
+        else:
+            for item in files:
+                raw_path = (
+                    base64.b64decode(item["path_base64"]).decode("utf-8")
+                    if "path_base64" in item
+                    else item["path"]
+                )
+                if "symlink_target" in item:
+                    mode, blob = "120000", item["symlink_target"].encode("utf-8")
+                else:
+                    mode = str(item.get("mode", "100644"))
+                    if "content_base64" in item:
+                        blob = base64.b64decode(item["content_base64"])
+                    elif "content_file" in item:
+                        blob = (fixture_dir / item["content_file"]).read_bytes()
+                    else:
+                        blob = item.get("content", "").encode("utf-8")
+                blob_oid = git_checked(["git", "hash-object", "-w", "--stdin"], input_bytes=blob, env=env)
+                git_checked(
+                    ["git", "update-index", "--add", "--cacheinfo", f"{mode},{blob_oid},{raw_path}"],
+                    env=env,
+                )
+            tree_oid = git_checked(["git", "write-tree"], env=env)
+        commit_cmd = ["git", "commit-tree", tree_oid, "-m", "fixture"]
+        if parent is not None:
+            commit_cmd.extend(["-p", parent])
+        return git_checked(commit_cmd, env=env)
+    finally:
+        if index_path.exists():
+            index_path.unlink()
+
+
+def summarize_latencies(values: list[float]) -> dict[str, float]:
+    if not values:
+        return {"min": 0.0, "p50": 0.0, "p95": 0.0, "max": 0.0}
+    ordered = sorted(values)
+    n = len(ordered)
+    return {
+        "min": round(ordered[0], 2),
+        "p50": round(ordered[(n - 1) * 50 // 100], 2),
+        "p95": round(ordered[(n - 1) * 95 // 100], 2),
+        "max": round(ordered[-1], 2),
+    }
+
+
+def run_recall_gate(binary: Path, fixtures_dir: Path) -> dict[str, Any]:
+    """Verify 100% recall on `match` fixtures and 0 false matches on `no_match`."""
+    fixture_files = sorted(fixtures_dir.glob("*/fixture.toml"))
+    if not fixture_files:
+        sys.exit(f"ERROR: no fixture.toml files found under {fixtures_dir}")
+
+    pos_total = pos_ok = neg_total = neg_ok = 0
+    failures: list[dict[str, Any]] = []
+    latencies_ms: list[float] = []
+
+    with tempfile.TemporaryDirectory(prefix="synvak-recall-") as tmp:
+        bare_repo = Path(tmp) / "repo.git"
+        git_checked(["git", "init", "--bare", "--quiet", str(bare_repo)], env=DETERMINISTIC_GIT_ENV)
+
+        for fixture_path in fixture_files:
+            entry_id = fixture_path.parent.name
+            doc = tomllib.loads(fixture_path.read_text(encoding="utf-8"))
+            for case in doc.get("case", []):
+                name, expect = case["name"], case["expect"]
+                if "files" in case:
+                    head = build_commit_in_bare_repo(bare_repo, case["files"], fixture_path.parent)
+                    cmd = [str(binary), "audit", head, "--repo", str(bare_repo), "--format", "json"]
+                else:
+                    base = build_commit_in_bare_repo(bare_repo, case.get("base", []), fixture_path.parent)
+                    head = build_commit_in_bare_repo(
+                        bare_repo, case.get("head", []), fixture_path.parent, parent=base
+                    )
+                    cmd = [str(binary), "diff", base, head, "--repo", str(bare_repo), "--format", "json"]
+
+                rc, out, err, elapsed_ms = run_cmd(cmd)
+                latencies_ms.append(elapsed_ms)
+                if rc != 0:
+                    failures.append(
+                        {"entry_id": entry_id, "case": name, "expect": expect,
+                         "reason": f"exit {rc}: {err.decode(errors='replace').strip()}"}
+                    )
+                    pos_total += expect == "match"
+                    neg_total += expect != "match"
+                    continue
+
+                report = json.loads(out.decode("utf-8"))
+                matched = any(f.get("db_entry_id") == entry_id for f in report.get("findings", []))
+                if expect == "match":
+                    pos_total += 1
+                    if matched:
+                        pos_ok += 1
+                    else:
+                        failures.append({"entry_id": entry_id, "case": name, "expect": "match", "reason": "missed"})
+                else:
+                    neg_total += 1
+                    if not matched:
+                        neg_ok += 1
+                    else:
+                        failures.append({"entry_id": entry_id, "case": name, "expect": "no_match", "reason": "false match"})
+
+    recall = (pos_ok / pos_total) if pos_total else 0.0
+    passed = pos_total > 0 and pos_ok == pos_total and neg_ok == neg_total and not failures
+    return {
+        "entries": len(fixture_files), "positives_total": pos_total, "positives_matched": pos_ok,
+        "recall": recall, "negatives_total": neg_total, "negatives_clean": neg_ok,
+        "failures": failures, "latency_ms": summarize_latencies(latencies_ms), "passed": passed,
+    }
+
+
+def is_git_repo(path: Path) -> bool:
+    return run_cmd(["git", "-C", str(path), "rev-parse", "--git-dir"])[0] == 0
+
+
+def sample_commit_pairs(repo_path: Path, ref: str, count: int) -> list[tuple[str, str]]:
+    out = git_checked(["git", "-C", str(repo_path), "rev-list", "--first-parent", f"--max-count={count + 1}", ref])
+    oids = [line.strip() for line in out.splitlines() if line.strip()]
+    return [(oids[i + 1], oids[i]) for i in range(len(oids) - 1)]
+
+
+def ensure_bare_clone(url: str, name: str, clone_cache: Path) -> Path:
+    """Clone as bare git dir with symlinks and hooks disabled (ADR-0007)."""
+    clone_cache.mkdir(parents=True, exist_ok=True)
+    safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
+    target = clone_cache / f"{safe}.git"
+    if not target.exists():
+        git_checked(
+            ["git", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
+             "clone", "--bare", "--quiet", url, str(target)],
+            env=DETERMINISTIC_GIT_ENV,
+        )
+    return target
+
+
+def collect_pr_targets(args: argparse.Namespace) -> list[tuple[str, Path, str, str]]:
+    targets: list[tuple[str, Path, str, str]] = []
+    for raw_repo in args.repo:
+        repo_path = Path(raw_repo).resolve()
+        if not is_git_repo(repo_path):
+            sys.exit(f"ERROR: not a git repository: {repo_path}")
+        for base, head in sample_commit_pairs(repo_path, "HEAD", args.sample_commits):
+            targets.append((repo_path.name, repo_path, base, head))
+
+    if args.repos_dir:
+        repos_dir = Path(args.repos_dir).resolve()
+        if not repos_dir.is_dir():
+            sys.exit(f"ERROR: --repos-dir is not a directory: {repos_dir}")
+        for child in sorted(repos_dir.iterdir()):
+            if child.is_dir() and is_git_repo(child):
+                for base, head in sample_commit_pairs(child, "HEAD", args.sample_commits):
+                    targets.append((child.name, child, base, head))
+
+    if args.manifest:
+        manifest_path = Path(args.manifest).resolve()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for entry in manifest.get("repos", []):
+            name = entry["name"]
+            if "path" in entry:
+                repo_path = (manifest_path.parent / entry["path"]).resolve()
+                if not is_git_repo(repo_path):
+                    sys.exit(f"ERROR: manifest repo path is not a git repo: {repo_path}")
+            elif "url" in entry:
+                if not args.clone_cache:
+                    sys.exit(f"ERROR: manifest repo '{name}' uses a URL; pass `--clone-cache <dir>` to opt in.")
+                repo_path = ensure_bare_clone(entry["url"], name, Path(args.clone_cache).resolve())
+            else:
+                sys.exit(f"ERROR: manifest repo '{name}' must define 'path' or 'url'")
+
+            if "prs" in entry:
+                for pair in entry["prs"]:
+                    if len(pair) != 2:
+                        sys.exit(f"ERROR: manifest repo '{name}' has invalid PR pair: {pair}")
+                    targets.append((name, repo_path, pair[0], pair[1]))
+            else:
+                pairs = sample_commit_pairs(
+                    repo_path, entry.get("ref", "HEAD"), int(entry.get("sample_commits", args.sample_commits))
+                )
+                targets.extend((name, repo_path, b, h) for b, h in pairs)
+    return targets
+
+
+def run_noise_gate(
+    binary: Path, targets: list[tuple[str, Path, str, str]], *,
+    max_fp_rate: float, soft_latency_ms: int, hard_latency_ms: int,
+) -> dict[str, Any]:
+    latencies_ms: list[float] = []
+    signal_counts: Counter[str] = Counter()
+    flagged_prs: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    slow_soft = 0
+    slow_hard: list[dict[str, Any]] = []
+
+    for repo_name, repo_path, base, head in targets:
+        cmd = [str(binary), "diff", base, head, "--repo", str(repo_path), "--format", "json"]
+        rc, out, err, elapsed_ms = run_cmd(cmd)
+        latencies_ms.append(elapsed_ms)
+        if elapsed_ms > soft_latency_ms:
+            slow_soft += 1
+        if elapsed_ms > hard_latency_ms:
+            slow_hard.append({"repo": repo_name, "base": base, "head": head, "elapsed_ms": round(elapsed_ms, 2)})
+        if rc != 0:
+            errors.append(
+                {"repo": repo_name, "base": base, "head": head, "exit_code": rc,
+                 "stderr": err.decode(errors="replace").strip()}
+            )
+            continue
+
+        report = json.loads(out.decode("utf-8"))
+        hc = [f for f in report.get("findings", []) if f.get("severity") in ("high", "critical")]
+        for f in hc:
+            key = f"{f['signal_id']} ({f['db_entry_id']})" if "db_entry_id" in f else f["signal_id"]
+            signal_counts[key] += 1
+        if hc:
+            flagged_prs.append({
+                "repo": repo_name, "base": base, "head": head, "elapsed_ms": round(elapsed_ms, 2),
+                "high_critical_count": len(hc),
+                "findings": [
+                    {"severity": f["severity"], "signal_id": f["signal_id"],
+                     "db_entry_id": f.get("db_entry_id"), "untrusted_path": f.get("untrusted_path")}
+                    for f in hc
+                ],
+            })
+
+    evaluated = len(targets) - len(errors)
+    rate = (len(flagged_prs) / evaluated) if evaluated > 0 else 1.0
+    return {
+        "total_prs": len(targets), "evaluated_prs": evaluated, "error_prs": len(errors),
+        "flagged_prs_count": len(flagged_prs), "flagged_rate": round(rate, 6),
+        "max_fp_rate": max_fp_rate, "signal_breakdown": dict(signal_counts.most_common()),
+        "flagged_prs": flagged_prs, "errors": errors, "latency_ms": summarize_latencies(latencies_ms),
+        "over_soft_budget_count": slow_soft, "over_hard_budget": slow_hard,
+        "passed": evaluated > 0 and not errors and rate <= max_fp_rate,
+    }
+
+
+def print_summary(result: dict[str, Any]) -> None:
+    print(f"synvak binary: {result['binary']}")
+    if "recall" in result:
+        r = result["recall"]
+        print(
+            f"\n[Recall Gate: {'PASS' if r['passed'] else 'FAIL'}] "
+            f"{r['positives_matched']}/{r['positives_total']} positives ({r['recall'] * 100:.1f}%), "
+            f"{r['negatives_clean']}/{r['negatives_total']} negatives clean across {r['entries']} db entries "
+            f"(p50={r['latency_ms']['p50']}ms, max={r['latency_ms']['max']}ms)"
+        )
+        for fail in r["failures"]:
+            print(f"  FAIL {fail['entry_id']}::{fail['case']} ({fail['expect']}): {fail['reason']}")
+
+    if "noise" in result:
+        n = result["noise"]
+        lat = n["latency_ms"]
+        print(
+            f"\n[Noise Gate: {'PASS' if n['passed'] else 'FAIL'}] "
+            f"{n['flagged_prs_count']}/{n['evaluated_prs']} PRs with high/critical "
+            f"({n['flagged_rate'] * 100:.2f}%, threshold <= {n['max_fp_rate'] * 100:.2f}%), "
+            f"errors={n['error_prs']}\n"
+            f"  Latency: min={lat['min']}ms p50={lat['p50']}ms p95={lat['p95']}ms max={lat['max']}ms "
+            f"(>{result['soft_latency_ms']}ms: {n['over_soft_budget_count']}, "
+            f">{result['hard_latency_ms']}ms: {len(n['over_hard_budget'])})"
+        )
+        if n["signal_breakdown"]:
+            print("  High/critical signals:")
+            for sig, count in n["signal_breakdown"].items():
+                print(f"    {sig}: {count}")
+        if n["flagged_prs"]:
+            print("  Flagged PRs (triage to confirm true vs false positives):")
+            for pr in n["flagged_prs"][:20]:
+                sigs = ", ".join(f"{f['signal_id']}@{f['untrusted_path']}" for f in pr["findings"])
+                print(f"    {pr['repo']} {pr['base'][:10]}..{pr['head'][:10]} -> {sigs}")
+            if len(n["flagged_prs"]) > 20:
+                print(f"    ... ({len(n['flagged_prs']) - 20} more; see --report-out)")
+        for err in n["errors"][:10]:
+            print(f"  ERROR {err['repo']} {err['base'][:10]}..{err['head'][:10]} (exit {err['exit_code']}): {err['stderr']}")
+    else:
+        print("\n[Noise Gate: SKIPPED] Pass --repo, --repos-dir, or --manifest to evaluate PRs.")
+    print(f"\nOverall Gate: {'PASS' if result['passed'] else 'FAIL'}")
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="ADR-0014 §2 Recall & Noise Calibration Gate")
+    p.add_argument("--binary", help="Path to compiled synvak binary")
+    p.add_argument("--fixtures-dir", default="db/fixtures", help="Inert fixtures dir (default: db/fixtures)")
+    p.add_argument("--skip-recall", action="store_true", help="Skip fixture recall gate")
+    p.add_argument("--repo", action="append", default=[], help="Local git repo to sample (repeatable)")
+    p.add_argument("--repos-dir", help="Directory containing local git repository clones")
+    p.add_argument("--manifest", help="JSON manifest describing a reproducible PR corpus")
+    p.add_argument("--clone-cache", help="Bare-clone cache dir for manifest URLs (network off unless set)")
+    p.add_argument("--sample-commits", type=int, default=5, help="Commits per repo without explicit PRs (default: 5)")
+    p.add_argument("--max-fp-rate", type=float, default=0.02, help="Max high/critical PR rate (default: 0.02)")
+    p.add_argument("--soft-latency-ms", type=int, default=200, help="ADR-0008 soft target in ms (default: 200)")
+    p.add_argument("--hard-latency-ms", type=int, default=1000, help="ADR-0008 hard ceiling in ms (default: 1000)")
+    p.add_argument("--report-out", help="Write full JSON calibration report to this path")
+    return p.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    binary = resolve_binary(args.binary)
+    result: dict[str, Any] = {
+        "binary": str(binary), "soft_latency_ms": args.soft_latency_ms, "hard_latency_ms": args.hard_latency_ms,
+    }
+    passed = True
+    if not args.skip_recall:
+        recall = run_recall_gate(binary, Path(args.fixtures_dir).resolve())
+        result["recall"] = recall
+        passed = passed and recall["passed"]
+    targets = collect_pr_targets(args)
+    if targets:
+        noise = run_noise_gate(
+            binary, targets, max_fp_rate=args.max_fp_rate,
+            soft_latency_ms=args.soft_latency_ms, hard_latency_ms=args.hard_latency_ms,
+        )
+        result["noise"] = noise
+        passed = passed and noise["passed"]
+    result["passed"] = passed
+    print_summary(result)
+    if args.report_out:
+        Path(args.report_out).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

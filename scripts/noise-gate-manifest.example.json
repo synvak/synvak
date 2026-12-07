@@ -1,0 +1,10 @@
+{
+  "repos": [
+    {
+      "name": "synvak-local",
+      "path": "..",
+      "ref": "HEAD",
+      "sample_commits": 10
+    }
+  ]
+}
