@@ -85,48 +85,42 @@ pub fn indirection_findings<S: TreeStore>(
     head: &TreeSnapshot<S::Id>,
     db: &Db,
 ) -> Result<BTreeSet<Finding>, EngineError> {
-    let mut cache = JsonCache::new();
-    indirection_findings_with_cache(store, base, head, db, &mut cache)
+    let mut base_cache = JsonCache::new();
+    let mut head_cache = JsonCache::new();
+    indirection_findings_with_caches(store, base, head, db, &mut base_cache, &mut head_cache)
 }
 
-/// Same as [`indirection_findings`], reusing a shared [`JsonCache`] to avoid
-/// reparsing Tier 1 JSON/JSONC configs already parsed during tree analysis.
+/// Same as [`indirection_findings`], reusing per-tree [`JsonCache`] instances
+/// so `base` and `head` parse budgets remain strictly decoupled.
 ///
 /// # Errors
 ///
 /// Returns [`EngineError`] if reading a config blob from `store` fails.
-pub(crate) fn indirection_findings_with_cache<S: TreeStore>(
+pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
     store: &S,
     base: Option<&TreeSnapshot<S::Id>>,
     head: &TreeSnapshot<S::Id>,
     db: &Db,
-    cache: &mut JsonCache<S::Id>,
+    base_cache: &mut JsonCache<S::Id>,
+    head_cache: &mut JsonCache<S::Id>,
 ) -> Result<BTreeSet<Finding>, EngineError> {
-    let head_refs = collect_refs(store, head, db, cache)?;
+    let head_refs = collect_refs(store, head, db, head_cache)?;
     let base_refs = base
-        .map(|b| collect_refs(store, b, db, cache))
+        .map(|b| collect_refs(store, b, db, base_cache))
         .transpose()?;
 
     let mut findings = BTreeSet::new();
+    // Never subtract overflow in `diff`: scripts past the budget were not
+    // inspected, so an unchanged config cannot prove its targets are unchanged.
     for config in &head_refs.overflow {
-        let unchanged_overflow = match (base, &base_refs) {
-            (Some(b), Some(br)) => {
-                br.overflow.contains(config)
-                    && b.resolve_file(config).map(|e| &e.id)
-                        == head.resolve_file(config).map(|e| &e.id)
-            }
-            _ => false,
-        };
-        if !unchanged_overflow {
-            findings.insert(finding(
-                Severity::High,
-                SVK_UNANALYZED_FILE,
-                config.clone(),
-                None,
-                "local script references exceed analysis budget",
-                None,
-            ));
-        }
+        findings.insert(finding(
+            Severity::High,
+            SVK_UNANALYZED_FILE,
+            config.clone(),
+            None,
+            "local script references exceed analysis budget",
+            None,
+        ));
     }
     for (key, (config, entry)) in &head_refs.refs {
         let unchanged = match (base, &base_refs) {
@@ -180,7 +174,10 @@ fn collect_refs<'db, S: TreeStore>(
         } else {
             JsonMode::Json
         };
+        // Never delegate fail-closed to `analyze_tree`: if a trigger-capable
+        // config cannot be parsed, X25 must record overflow directly.
         let CachedJson::Parsed(doc) = cache.get_or_parse(store, &file.id, mode)? else {
+            out.overflow.insert(walked.path.clone());
             continue;
         };
         'entries: for entry in entries {

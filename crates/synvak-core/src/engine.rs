@@ -6,12 +6,13 @@ use synvak_db::Db;
 
 use crate::analyzers::budget::{FindingSink, JsonCache};
 use crate::analyzers::heuristics::mode_transition_findings;
-use crate::analyzers::indirection::indirection_findings_with_cache;
+use crate::analyzers::indirection::indirection_findings_with_caches;
+use crate::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::error::EngineError;
-use crate::finding::Finding;
-use crate::git::TreeStore;
+use crate::finding::{Finding, SignalId};
+use crate::git::{EntryKind, Resolution, TreeStore};
 use crate::path::RepoPath;
 
 /// Analysis mode recorded in [`ScopeHeader`].
@@ -138,9 +139,12 @@ pub fn diff<S: TreeStore>(
         });
     }
 
-    let mut cache = JsonCache::new();
+    // Keep `base` and `head` parse budgets strictly decoupled so `head` cannot
+    // exhaust `base`'s budget and mask findings via subtraction.
+    let mut head_cache = JsonCache::new();
+    let mut base_cache = JsonCache::new();
     let head_snap = TreeSnapshot::read(store, Some(head.id))?;
-    let head_analysis = analyze_snapshot_with_cache(store, &head_snap, db, &mut cache)?;
+    let head_analysis = analyze_snapshot_with_cache(store, &head_snap, db, &mut head_cache)?;
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
@@ -152,19 +156,28 @@ pub fn diff<S: TreeStore>(
             }
         }
         Some(bs) => {
-            let base_analysis = analyze_snapshot_with_cache(store, bs, db, &mut cache)?;
+            let base_analysis = analyze_snapshot_with_cache(store, bs, db, &mut base_cache)?;
             for f in head_analysis.findings {
-                if !(base_analysis.findings.contains(&f)
-                    && same_resolved_target(bs, &head_snap, &f.path))
-                {
+                // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never
+                // "equal", so they are sticky and never subtracted in `diff`.
+                let subtract = !is_unanalyzed_signal(&f.signal_id)
+                    && base_analysis.findings.contains(&f)
+                    && same_resolved_target(bs, &head_snap, &f.path);
+                if !subtract {
                     sink.insert(f);
                 }
             }
         }
     }
     // X25 and A7c compare both trees directly, so they bypass the subtraction above.
-    for f in indirection_findings_with_cache(store, base_snap.as_ref(), &head_snap, db, &mut cache)?
-    {
+    for f in indirection_findings_with_caches(
+        store,
+        base_snap.as_ref(),
+        &head_snap,
+        db,
+        &mut base_cache,
+        &mut head_cache,
+    )? {
         sink.insert(f);
     }
     for f in mode_transition_findings(base_snap.as_ref(), &head_snap) {
@@ -200,10 +213,14 @@ pub fn audit<S: TreeStore>(
     diff(store, None, head, db)
 }
 
-/// Returns `true` when `path` resolves to the exact same blob in both trees.
+fn is_unanalyzed_signal(id: &SignalId) -> bool {
+    matches!(id.as_str(), SVK_UNANALYZED_FILE | SVK_UNANALYZED_TREE_ENTRY)
+}
+
+/// Returns `true` when `path` resolves to the exact same immutable target in both trees.
 ///
-/// Used by [`diff`] so modifying an existing autorun config in place is never
-/// silently subtracted just because its `Finding` metadata stayed identical.
+/// Missing entries (`None == None`), directory symlinks, and `Unanalyzed`
+/// resolutions are never treated as equal.
 fn same_resolved_target<Id: Clone + Ord>(
     base: &TreeSnapshot<Id>,
     head: &TreeSnapshot<Id>,
@@ -214,7 +231,22 @@ fn same_resolved_target<Id: Clone + Ord>(
         head.resolve_file(path).map(|e| &e.id),
     ) {
         (Some(b), Some(h)) => b == h,
-        (None, None) => base.entry(path).map(|e| &e.id) == head.entry(path).map(|e| &e.id),
+        (None, None) => match (base.entry(path), head.entry(path)) {
+            (Some(b), Some(h)) if b.id == h.id && b.kind == h.kind => {
+                if b.kind != EntryKind::Symlink {
+                    return true;
+                }
+                let h_res = head.index.resolve(path);
+                matches!(
+                    h_res,
+                    Resolution::Outside
+                        | Resolution::Dangling
+                        | Resolution::InvalidTarget
+                        | Resolution::TooManyHops
+                ) && base.index.resolve(path) == h_res
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -224,28 +256,31 @@ mod tests {
     use synvak_db::Db;
 
     use super::{AnalysisMode, ReportWarning, TreeRef, audit, diff};
-    use crate::git::{MemTreeStore, RawEntry};
+    use crate::git::{MemId, MemTreeStore, RawEntry};
+
+    fn tref<'a>(id: &'a MemId, oid: &str) -> TreeRef<'a, MemId> {
+        TreeRef {
+            id,
+            oid: oid.into(),
+        }
+    }
+
+    fn file(name: &[u8], id: MemId) -> RawEntry<MemId> {
+        RawEntry {
+            name: name.to_vec(),
+            mode: 0o100_644,
+            id,
+        }
+    }
 
     #[test]
     fn audit_equals_diff_from_empty_tree() {
         let db = Db::embedded().expect("embedded db");
         let mut store = MemTreeStore::new();
         let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
-        let head = store.add_tree(vec![RawEntry {
-            name: b".env".to_vec(),
-            mode: 0o100_644,
-            id: env_blob,
-        }]);
+        let head = store.add_tree(vec![file(b".env", env_blob)]);
 
-        let rep = audit(
-            &store,
-            TreeRef {
-                id: &head,
-                oid: "head1".into(),
-            },
-            db,
-        )
-        .expect("audit");
+        let rep = audit(&store, tref(&head, "head1"), db).expect("audit");
 
         assert_eq!(rep.scope.mode, AnalysisMode::Audit);
         assert_eq!(rep.scope.base_oid, None);
@@ -263,37 +298,10 @@ mod tests {
         let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
         let envrc_blob = store.add_blob(b"echo synvak-fixture\n".to_vec());
 
-        let base = store.add_tree(vec![RawEntry {
-            name: b".env".to_vec(),
-            mode: 0o100_644,
-            id: env_blob,
-        }]);
-        let head = store.add_tree(vec![
-            RawEntry {
-                name: b".env".to_vec(),
-                mode: 0o100_644,
-                id: env_blob,
-            },
-            RawEntry {
-                name: b".envrc".to_vec(),
-                mode: 0o100_644,
-                id: envrc_blob,
-            },
-        ]);
+        let base = store.add_tree(vec![file(b".env", env_blob)]);
+        let head = store.add_tree(vec![file(b".env", env_blob), file(b".envrc", envrc_blob)]);
 
-        let rep = diff(
-            &store,
-            Some(TreeRef {
-                id: &base,
-                oid: "base1".into(),
-            }),
-            TreeRef {
-                id: &head,
-                oid: "head1".into(),
-            },
-            db,
-        )
-        .expect("diff");
+        let rep = diff(&store, Some(tref(&base, "base1")), tref(&head, "head1"), db).expect("diff");
 
         assert_eq!(rep.scope.mode, AnalysisMode::Diff);
         assert_eq!(rep.scope.base_oid.as_deref(), Some("base1"));
@@ -308,25 +316,9 @@ mod tests {
         let db = Db::embedded().expect("embedded db");
         let mut store = MemTreeStore::new();
         let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
-        let tree = store.add_tree(vec![RawEntry {
-            name: b".env".to_vec(),
-            mode: 0o100_644,
-            id: env_blob,
-        }]);
+        let tree = store.add_tree(vec![file(b".env", env_blob)]);
 
-        let rep = diff(
-            &store,
-            Some(TreeRef {
-                id: &tree,
-                oid: "same".into(),
-            }),
-            TreeRef {
-                id: &tree,
-                oid: "same".into(),
-            },
-            db,
-        )
-        .expect("diff");
+        let rep = diff(&store, Some(tref(&tree, "same")), tref(&tree, "same"), db).expect("diff");
 
         assert_eq!(rep.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
         assert!(rep.findings.is_empty());
