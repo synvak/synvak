@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use self::lexer::{Lexer, Token, TokenKind};
 pub use self::types::{
     DuplicateKey, JsonDocument, JsonEntry, JsonError, JsonErrorKind, JsonMode, JsonNode, JsonValue,
-    MAX_JSON_DEPTH, Span,
+    MAX_JSON_DEPTH, MAX_JSON_NODES, MAX_RECORDED_DUPLICATES, Span,
 };
 
 /// Parses `input` in the requested [`JsonMode`], preserving duplicate object keys.
@@ -78,6 +78,7 @@ struct Parser<'a> {
     lexer: Lexer<'a>,
     current: Token,
     mode: JsonMode,
+    node_count: usize,
     duplicates: Vec<DuplicateKey>,
 }
 
@@ -89,6 +90,7 @@ impl<'a> Parser<'a> {
             lexer,
             current,
             mode,
+            node_count: 0,
             duplicates: Vec::new(),
         })
     }
@@ -100,6 +102,10 @@ impl<'a> Parser<'a> {
 
     fn parse_value(&mut self, depth: usize) -> Result<JsonNode, JsonError> {
         let span = self.current.span;
+        if self.node_count >= MAX_JSON_NODES {
+            return Err(JsonError::new(JsonErrorKind::MaxNodesExceeded, span));
+        }
+        self.node_count += 1;
         let value = match self.current.kind {
             TokenKind::Null => {
                 self.advance()?;
@@ -187,11 +193,13 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let value = self.parse_value(depth)?;
             if let Some(&first_span) = seen.get(&key) {
-                self.duplicates.push(DuplicateKey {
-                    key: key.clone(),
-                    first_span,
-                    duplicate_span: key_span,
-                });
+                if self.duplicates.len() < MAX_RECORDED_DUPLICATES {
+                    self.duplicates.push(DuplicateKey {
+                        key: key.clone(),
+                        first_span,
+                        duplicate_span: key_span,
+                    });
+                }
             } else {
                 seen.insert(key.clone(), key_span);
             }

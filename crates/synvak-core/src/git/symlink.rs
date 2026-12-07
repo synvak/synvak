@@ -1,7 +1,10 @@
 //! Symlink resolution inside one git tree (X6): link targets are read as data
 //! and resolved against the tree, never against the host filesystem (ADR-0007).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+mod resolve;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::entry::EntryKind;
 use super::entry::SkipReason;
@@ -15,6 +18,9 @@ pub const MAX_SYMLINK_HOPS: usize = 16;
 
 /// Longest accepted link target, in bytes (`PATH_MAX` on Linux).
 pub const MAX_TARGET_BYTES: usize = 4096;
+
+/// Maximum cumulative unique symlink target bytes read per tree (32 MiB).
+pub const MAX_TOTAL_SYMLINK_TARGET_BYTES: usize = 32 * 1024 * 1024;
 
 /// What a walked path is, for resolution purposes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,10 +55,27 @@ pub enum Resolution {
     Unanalyzed,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StoredNode {
+    Leaf,
+    Symlink(Arc<[u8]>),
+    OversizedSymlink,
+}
+
+impl From<Node> for StoredNode {
+    fn from(node: Node) -> Self {
+        match node {
+            Node::Leaf => Self::Leaf,
+            Node::Symlink(v) => Self::Symlink(Arc::from(v)),
+            Node::OversizedSymlink => Self::OversizedSymlink,
+        }
+    }
+}
+
 /// Paths of one walked tree, indexed for symlink resolution.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeIndex {
-    nodes: BTreeMap<Vec<u8>, Node>,
+    nodes: BTreeMap<Vec<u8>, StoredNode>,
     dirs: BTreeSet<Vec<u8>>,
     too_deep: BTreeSet<Vec<u8>>,
 }
@@ -82,44 +105,62 @@ impl TreeIndex {
         let mut index = Self::default();
         for (path, node) in nodes {
             index.add_parents(path.as_bytes());
-            index.nodes.insert(path.as_bytes().to_vec(), node);
+            index.nodes.insert(path.as_bytes().to_vec(), node.into());
         }
         index
     }
 
     fn add_parents(&mut self, path: &[u8]) {
         for (i, &b) in path.iter().enumerate() {
-            if b == b'/' {
+            if b == b'/' && !self.dirs.contains(&path[..i]) {
                 self.dirs.insert(path[..i].to_vec());
             }
         }
     }
 
-    /// Indexes a walk, reading only symlink targets from `store`.
+    /// Indexes a walk, deduplicating symlink target blobs by object id and
+    /// enforcing [`MAX_TOTAL_SYMLINK_TARGET_BYTES`].
     ///
     /// # Errors
     ///
-    /// Returns any error of [`TreeStore::read_blob`].
+    /// Returns any error of [`TreeStore::blob_size`] or [`TreeStore::read_blob`].
     pub fn from_walk<S: TreeStore>(store: &S, walk: &Walk<S::Id>) -> Result<Self, EngineError> {
         let max = u64::try_from(MAX_TARGET_BYTES).unwrap_or(u64::MAX);
-        let mut nodes = Vec::with_capacity(walk.entries.len());
+        let mut index = Self::default();
+        let mut target_cache: BTreeMap<S::Id, StoredNode> = BTreeMap::new();
+        let mut total_target_bytes: usize = 0;
         for entry in &walk.entries {
             let node = if entry.kind == EntryKind::Symlink {
-                match store.read_blob(&entry.id, max)? {
-                    Blob::Full(target) => Node::Symlink(target),
-                    Blob::TooLarge { .. } => Node::OversizedSymlink,
+                if let Some(cached) = target_cache.get(&entry.id) {
+                    cached.clone()
+                } else {
+                    let size = store.blob_size(&entry.id)?;
+                    let size_usize = usize::try_from(size).unwrap_or(usize::MAX);
+                    let stored = if size > max
+                        || total_target_bytes.saturating_add(size_usize)
+                            > MAX_TOTAL_SYMLINK_TARGET_BYTES
+                    {
+                        StoredNode::OversizedSymlink
+                    } else if let Blob::Full(target) = store.read_blob(&entry.id, max)? {
+                        total_target_bytes = total_target_bytes.saturating_add(target.len());
+                        StoredNode::Symlink(Arc::from(target))
+                    } else {
+                        StoredNode::OversizedSymlink
+                    };
+                    target_cache.insert(entry.id.clone(), stored.clone());
+                    stored
                 }
             } else {
-                Node::Leaf
+                StoredNode::Leaf
             };
-            nodes.push((entry.path.clone(), node));
+            index.add_parents(entry.path.as_bytes());
+            index.nodes.insert(entry.path.as_bytes().to_vec(), node);
         }
-        let mut index = Self::new(nodes);
         // A checkout still creates the parents of skipped entries. `BadName`
-        // is left out: its own name may contain `/` and would invent parents.
+        // and `TooLong` are left out so malformed/truncated names never invent parents.
         for skipped in &walk.skipped {
             match skipped.reason {
-                SkipReason::BadName => {}
+                SkipReason::BadName | SkipReason::TooLong => {}
                 SkipReason::GitDir => index.add_parents(&skipped.path),
                 SkipReason::TooDeep => {
                     index.add_parents(&skipped.path);
@@ -129,94 +170,6 @@ impl TreeIndex {
         }
         Ok(index)
     }
-
-    /// Resolves `path` like `stat` would inside this tree: every symlink is
-    /// followed, and `..` applies to the already-resolved (physical) path.
-    #[must_use]
-    pub fn resolve(&self, path: &RepoPath) -> Resolution {
-        // Iterative (ADR-0006): segments still to visit, and the physical path
-        // resolved so far maintained incrementally in `key` (O(total bytes)).
-        let mut pending: VecDeque<Vec<u8>> = split(path.as_bytes()).collect();
-        let mut key: Vec<u8> = Vec::with_capacity(path.as_bytes().len());
-        let mut seg_starts: Vec<usize> = Vec::new();
-        let mut hops = 0;
-        while let Some(segment) = pending.pop_front() {
-            match segment.as_slice() {
-                b"" | b"." => continue,
-                b".." => {
-                    let Some(start) = seg_starts.pop() else {
-                        return Resolution::Outside;
-                    };
-                    key.truncate(start);
-                    continue;
-                }
-                // `.git` is the checkout's metadata, never part of the walked tree.
-                s if s.eq_ignore_ascii_case(b".git") => return Resolution::Outside,
-                _ => {
-                    seg_starts.push(key.len());
-                    if !key.is_empty() {
-                        key.push(b'/');
-                    }
-                    key.extend_from_slice(&segment);
-                }
-            }
-            // `key` grows one segment at a time, even after a link jump, so any
-            // path at or below a too-deep directory passes through its key first.
-            if self.too_deep.contains(&key) {
-                return Resolution::Unanalyzed;
-            }
-            match self.nodes.get(&key) {
-                Some(Node::Symlink(target)) => {
-                    hops += 1;
-                    if hops > MAX_SYMLINK_HOPS {
-                        return Resolution::TooManyHops;
-                    }
-                    if target.is_empty() || target.len() > MAX_TARGET_BYTES || target.contains(&0) {
-                        return Resolution::InvalidTarget;
-                    }
-                    if is_absolute(target) {
-                        return Resolution::Outside;
-                    }
-                    if target.contains(&b'\\') {
-                        return Resolution::InvalidTarget;
-                    }
-                    // The target is relative to the directory holding the link.
-                    if let Some(start) = seg_starts.pop() {
-                        key.truncate(start);
-                    }
-                    for part in split(target).rev() {
-                        pending.push_front(part);
-                    }
-                }
-                // Counted like any link, so both constructors agree at the limit.
-                Some(Node::OversizedSymlink) => {
-                    hops += 1;
-                    if hops > MAX_SYMLINK_HOPS {
-                        return Resolution::TooManyHops;
-                    }
-                    return Resolution::InvalidTarget;
-                }
-                Some(Node::Leaf) if !pending.is_empty() => return Resolution::Dangling,
-                Some(Node::Leaf) => {}
-                None if self.dirs.contains(&key) => {}
-                None => return Resolution::Dangling,
-            }
-        }
-        if key.is_empty() {
-            return Resolution::Root;
-        }
-        RepoPath::new(key).map_or(Resolution::Dangling, Resolution::Path)
-    }
-}
-
-// Absolute on POSIX or on Windows; walked names never contain `\`, so these
-// targets could never resolve inside the tree anyway.
-fn is_absolute(target: &[u8]) -> bool {
-    matches!(target, [b'/' | b'\\', ..] | [b'A'..=b'Z' | b'a'..=b'z', b':', ..])
-}
-
-fn split(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
-    bytes.split(|&b| b == b'/').map(<[u8]>::to_vec)
 }
 
 #[cfg(test)]

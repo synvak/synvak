@@ -6,6 +6,13 @@ use std::fmt;
 /// Maximum nesting depth of JSON objects and arrays (ADR-0007 §2).
 pub const MAX_JSON_DEPTH: usize = 64;
 
+/// Maximum AST value nodes allowed in a single JSON/JSONC document (ADR-0008 §2).
+pub const MAX_JSON_NODES: usize = 250_000;
+
+/// Maximum duplicate object keys retained per document (enough to trigger
+/// `MAX_DUPLICATE_KEYS_PER_FILE` overflow without unbounded RAM retention).
+pub const MAX_RECORDED_DUPLICATES: usize = 65;
+
 /// Dialect accepted by the JSON/JSONC lexer and parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum JsonMode {
@@ -104,6 +111,8 @@ pub enum JsonErrorKind {
     TrailingTokens,
     /// Nesting depth exceeded [`MAX_JSON_DEPTH`].
     MaxDepthExceeded,
+    /// Total AST nodes exceeded [`MAX_JSON_NODES`].
+    MaxNodesExceeded,
 }
 
 /// Deterministic error returned by JSON/JSONC lexing or parsing.
@@ -133,6 +142,7 @@ impl fmt::Display for JsonError {
             JsonErrorKind::TrailingComma => "trailing comma not allowed in strict JSON",
             JsonErrorKind::TrailingTokens => "trailing tokens after JSON root value",
             JsonErrorKind::MaxDepthExceeded => "maximum JSON nesting depth exceeded",
+            JsonErrorKind::MaxNodesExceeded => "maximum JSON node count exceeded",
         };
         write!(f, "{msg} at {}:{}", self.span.line, self.span.column)
     }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::entry::{EntryKind, SkipReason, kind, skip_reason};
+use super::entry::{EntryKind, MAX_PATH_BYTES, SkipReason, kind, skip_reason};
 use super::store::{MODE_TREE, RawEntry, TreeStore};
 use crate::error::EngineError;
 use crate::path::RepoPath;
@@ -11,6 +11,9 @@ use crate::path::RepoPath;
 /// Most tree entries read in one walk. The depth limit alone does not bound a
 /// tree that references the same subtree many times (a "git bomb").
 pub const MAX_TREE_ENTRIES: usize = 1_000_000;
+
+/// Maximum cumulative materialized path bytes retained across one walk (256 MiB).
+pub const MAX_TOTAL_PATH_BYTES: usize = 256 * 1024 * 1024;
 
 /// One file, symlink, or gitlink found by [`walk`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,13 +68,14 @@ pub struct Walk<Id> {
 /// # }
 /// ```
 pub fn walk<S: TreeStore>(store: &S, root: Option<&S::Id>) -> Result<Walk<S::Id>, EngineError> {
-    walk_with_limit(store, root, MAX_TREE_ENTRIES)
+    walk_with_limits(store, root, MAX_TREE_ENTRIES, MAX_TOTAL_PATH_BYTES)
 }
 
-fn walk_with_limit<S: TreeStore>(
+fn walk_with_limits<S: TreeStore>(
     store: &S,
     root: Option<&S::Id>,
     max_entries: usize,
+    max_total_path_bytes: usize,
 ) -> Result<Walk<S::Id>, EngineError> {
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
@@ -82,6 +86,7 @@ fn walk_with_limit<S: TreeStore>(
         .into_iter()
         .collect();
     let mut seen: usize = 0;
+    let mut total_path_bytes: usize = 0;
     while let Some((prefix, depth, tree)) = stack.pop() {
         // The store stops at the remaining budget; the check below still
         // guards a store that ignores it.
@@ -92,19 +97,30 @@ fn walk_with_limit<S: TreeStore>(
         }
         check_unique(&raw)?;
         for RawEntry { name, mode, id } in raw {
-            let path = join(&prefix, &name);
-            let reason = skip_reason(&name, mode, depth);
+            let reason = skip_reason(&name, mode, depth, prefix.len());
             if let Some(reason) = reason {
+                let path = join_bounded(&prefix, &name, MAX_PATH_BYTES);
+                total_path_bytes = total_path_bytes.saturating_add(path.len());
+                if total_path_bytes > max_total_path_bytes {
+                    return Err(EngineError::MaxObjectBytesExceeded);
+                }
                 skipped.push(Skipped { path, reason });
-            } else if mode == MODE_TREE {
-                stack.push((path, depth + 1, id));
             } else {
-                let path = RepoPath::new(path)?;
-                entries.push(WalkEntry {
-                    path,
-                    kind: kind(mode),
-                    id,
-                });
+                let path = join(&prefix, &name);
+                total_path_bytes = total_path_bytes.saturating_add(path.len());
+                if total_path_bytes > max_total_path_bytes {
+                    return Err(EngineError::MaxObjectBytesExceeded);
+                }
+                if mode == MODE_TREE {
+                    stack.push((path, depth + 1, id));
+                } else {
+                    let path = RepoPath::new(path)?;
+                    entries.push(WalkEntry {
+                        path,
+                        kind: kind(mode),
+                        id,
+                    });
+                }
             }
         }
     }
@@ -136,9 +152,23 @@ fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     path
 }
 
+fn join_bounded(prefix: &[u8], name: &[u8], max_bytes: usize) -> Vec<u8> {
+    let mut path = Vec::with_capacity(
+        max_bytes.min(prefix.len().saturating_add(1).saturating_add(name.len())),
+    );
+    let take_prefix = prefix.len().min(max_bytes);
+    path.extend_from_slice(&prefix[..take_prefix]);
+    if !prefix.is_empty() && path.len() < max_bytes {
+        path.push(b'/');
+    }
+    let rem = max_bytes.saturating_sub(path.len());
+    path.extend_from_slice(&name[..name.len().min(rem)]);
+    path
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{walk, walk_with_limit};
+    use super::{MAX_TOTAL_PATH_BYTES, walk, walk_with_limits};
     use crate::error::EngineError;
     use crate::git::{EntryKind, MAX_NESTING_DEPTH, SkipReason};
     use crate::git::{MemId, MemTreeStore, RawEntry};
@@ -264,15 +294,19 @@ mod tests {
                 .to_vec(),
         );
         assert_eq!(
-            walk_with_limit(&s, Some(&root), 12)
+            walk_with_limits(&s, Some(&root), 12, MAX_TOTAL_PATH_BYTES)
                 .expect("walk")
                 .entries
                 .len(),
             9
         );
         assert_eq!(
-            walk_with_limit(&s, Some(&root), 11),
+            walk_with_limits(&s, Some(&root), 11, MAX_TOTAL_PATH_BYTES),
             Err(EngineError::MaxTreeEntriesExceeded)
+        );
+        assert_eq!(
+            walk_with_limits(&s, Some(&root), 12, 10),
+            Err(EngineError::MaxObjectBytesExceeded)
         );
         assert_eq!(
             walk(&s, Some(&MemId::Tree(7))),

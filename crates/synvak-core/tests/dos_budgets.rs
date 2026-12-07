@@ -6,9 +6,15 @@ use synvak_core::analyzers::budget::{
 use synvak_core::analyzers::heuristics::MAX_TIER2_READ_BYTES;
 use synvak_core::analyzers::signals::{
     SVK_AUTORUN_MATCH, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_UNANALYZED_FILE,
+    SVK_UNANALYZED_TREE_ENTRY,
 };
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
-use synvak_core::git::{MemTreeStore, RawEntry};
+use synvak_core::git::{
+    MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MemTreeStore, RawEntry, SkipReason, TreeIndex, walk,
+};
+use synvak_core::parsers::{
+    JsonErrorKind, JsonMode, MAX_JSON_NODES, MAX_RECORDED_DUPLICATES, parse_json,
+};
 use synvak_core::{Severity, SignalId};
 use synvak_db::Db;
 
@@ -282,4 +288,105 @@ fn pem_inspection_deduplicates_by_id_and_caps_tier2_bytes() {
         2,
         "PEM files past MAX_TIER2_READ_BYTES must fail closed as Medium SVK5005"
     );
+}
+
+/// Audit #6: segments past `MAX_SEGMENT_BYTES` and paths past `MAX_PATH_BYTES`
+/// are skipped as `SkipReason::TooLong` with bounded paths and emit `SVK9003`.
+#[test]
+fn overly_long_segments_and_paths_fail_closed_with_svk9003() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let blob = store.add_blob(b"ok\n".to_vec());
+
+    // 1. Single segment longer than MAX_SEGMENT_BYTES (255).
+    let huge_name = vec![b'x'; 10_000];
+    let root_seg = store.add_tree(vec![RawEntry {
+        name: huge_name,
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    let w1 = walk(&store, Some(&root_seg)).expect("walk");
+    assert_eq!(w1.skipped.len(), 1);
+    assert_eq!(w1.skipped[0].reason, SkipReason::TooLong);
+    assert!(w1.skipped[0].path.len() <= MAX_PATH_BYTES);
+
+    let r1 = analyze_tree(&store, Some(&root_seg), db).expect("analyze");
+    let svk9003 = SignalId::new(SVK_UNANALYZED_TREE_ENTRY).expect("svk");
+    assert!(
+        r1.findings
+            .iter()
+            .any(|f| f.signal_id == svk9003 && f.severity == Severity::High)
+    );
+
+    // 2. Nested valid segments (< 255 each) whose full path exceeds MAX_PATH_BYTES (4096).
+    let seg = vec![b'd'; MAX_SEGMENT_BYTES - 10];
+    let mut cur = store.add_tree(vec![RawEntry {
+        name: b"leaf.txt".to_vec(),
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    let levels = (MAX_PATH_BYTES / seg.len()) + 2;
+    for _ in 0..levels {
+        cur = store.add_tree(vec![RawEntry {
+            name: seg.clone(),
+            mode: 0o040_000,
+            id: cur,
+        }]);
+    }
+    let w2 = walk(&store, Some(&cur)).expect("walk");
+    assert_eq!(w2.skipped.len(), 1);
+    assert_eq!(w2.skipped[0].reason, SkipReason::TooLong);
+    assert!(w2.skipped[0].path.len() <= MAX_PATH_BYTES);
+}
+
+/// Audit #7: `TreeIndex::from_walk` deduplicates symlink target reads by blob id.
+#[test]
+fn symlink_targets_are_deduplicated_by_blob_id() {
+    let mut store = MemTreeStore::new();
+    let target = store.add_blob(vec![b'a'; 2048]);
+    let entries: Vec<RawEntry<_>> = (0..1_000)
+        .map(|i| RawEntry {
+            name: format!("l_{i:04}").into_bytes(),
+            mode: 0o120_000,
+            id: target,
+        })
+        .collect();
+    let root = store.add_tree(entries);
+    let walked = walk(&store, Some(&root)).expect("walk");
+    let _index = TreeIndex::from_walk(&store, &walked).expect("index");
+    assert_eq!(
+        store.blob_reads(),
+        1,
+        "1,000 symlinks sharing one target blob must only inflate it once"
+    );
+}
+
+/// Audit #12: JSONC parser enforces `MAX_JSON_NODES` fail-closed and caps
+/// retained `duplicates` to `MAX_RECORDED_DUPLICATES`.
+#[test]
+fn json_parser_bounds_ast_nodes_and_duplicate_key_retention() {
+    // 1. Array with MAX_JSON_NODES + 5 elements -> MaxNodesExceeded.
+    let mut big_arr = String::with_capacity((MAX_JSON_NODES + 5) * 2 + 2);
+    big_arr.push('[');
+    for i in 0..(MAX_JSON_NODES + 5) {
+        if i > 0 {
+            big_arr.push(',');
+        }
+        big_arr.push('0');
+    }
+    big_arr.push(']');
+    let err = parse_json(big_arr.as_bytes(), JsonMode::Json).expect_err("must exceed node limit");
+    assert_eq!(err.kind, JsonErrorKind::MaxNodesExceeded);
+
+    // 2. Object with 2,000 duplicate keys -> parser retains at most MAX_RECORDED_DUPLICATES.
+    let mut dups = String::from("{");
+    for i in 0..2_000 {
+        if i > 0 {
+            dups.push(',');
+        }
+        dups.push_str("\"a\":1");
+    }
+    dups.push('}');
+    let doc = parse_json(dups.as_bytes(), JsonMode::Json).expect("parse");
+    assert_eq!(doc.duplicates.len(), MAX_RECORDED_DUPLICATES);
 }
