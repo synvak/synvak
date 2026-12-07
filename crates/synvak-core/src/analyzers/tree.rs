@@ -26,6 +26,10 @@ use crate::path::RepoPath;
 /// Maximum byte size for Tier 1 configuration files (ADR-0008 §2: 1 MiB).
 pub const MAX_CONFIG_BYTES: u64 = 1_048_576;
 
+/// Maximum total virtual paths projected through directory symlinks per tree
+/// analysis before failing closed with `SVK9002` (ADR-0007 §2, ADR-0008 §5).
+pub const MAX_PROJECTED_SYMLINK_PATHS: usize = 50_000;
+
 /// Result of analyzing one git tree snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeAnalysis {
@@ -70,8 +74,12 @@ pub fn analyze_snapshot<S: TreeStore>(
     }
     record_case_collisions(&walk_res.entries, &mut findings);
 
-    let by_path: BTreeMap<&RepoPath, &WalkEntry<S::Id>> =
-        walk_res.entries.iter().map(|e| (&e.path, e)).collect();
+    let by_path: BTreeMap<&[u8], &WalkEntry<S::Id>> = walk_res
+        .entries
+        .iter()
+        .map(|e| (e.path.as_bytes(), e))
+        .collect();
+    let mut projected_remaining = MAX_PROJECTED_SYMLINK_PATHS;
 
     for entry in &walk_res.entries {
         if let EntryKind::Unknown(_) = entry.kind {
@@ -89,7 +97,16 @@ pub fn analyze_snapshot<S: TreeStore>(
         let matched = matching_entries(db, &entry.path);
         match entry.kind {
             EntryKind::Symlink => {
-                analyze_symlink(store, db, index, &by_path, entry, &matched, &mut findings)?;
+                analyze_symlink(
+                    store,
+                    db,
+                    index,
+                    &by_path,
+                    entry,
+                    &matched,
+                    &mut projected_remaining,
+                    &mut findings,
+                )?;
             }
             EntryKind::Regular | EntryKind::Executable if !matched.is_empty() => {
                 if entry.kind == EntryKind::Executable && has_config_format(&matched) {
