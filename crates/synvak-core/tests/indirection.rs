@@ -272,3 +272,44 @@ fn claude_project_dir_and_quoted_space_paths_are_detected_in_diff() {
     );
     assert_eq!(paths(&x25(&rep2)), vec!["scripts/my hook.sh"]);
 }
+
+/// Audit #5: backslash-escaped quotes, cmd.exe caret-escaped quotes, and
+/// unquoted Windows backslash paths must never hide modified scripts from X25.
+#[test]
+fn quote_escapes_and_desync_cannot_bypass_x25() {
+    let cases: &[(&[u8], &str)] = &[
+        // `echo \"; sh evil.sh`
+        (
+            br#"{"scripts":{"postinstall":"echo \\\"; sh evil.sh"}}"#,
+            "evil.sh",
+        ),
+        // `echo "a\"b" && sh evil.sh`
+        (
+            br#"{"scripts":{"postinstall":"echo \"a\\\"b\" && sh evil.sh"}}"#,
+            "evil.sh",
+        ),
+        // `echo ^" & scripts/evil.cmd` (cmd.exe caret escape)
+        (
+            br#"{"scripts":{"postinstall":"echo ^\" & scripts/evil.cmd"}}"#,
+            "scripts/evil.cmd",
+        ),
+        // `cmd /c scripts\evil.cmd` (unquoted Windows path)
+        (
+            br#"{"scripts":{"postinstall":"cmd /c scripts\\evil.cmd"}}"#,
+            "scripts/evil.cmd",
+        ),
+    ];
+
+    for &(pkg, script_path) in cases {
+        let rep = run_diff(
+            &[("package.json", REG, pkg), (script_path, REG, b"echo v1\n")],
+            &[("package.json", REG, pkg), (script_path, REG, b"echo v2\n")],
+        );
+        assert_eq!(
+            paths(&x25(&rep)),
+            vec![script_path],
+            "X25 missed {script_path} for config {}",
+            String::from_utf8_lossy(pkg)
+        );
+    }
+}

@@ -1,4 +1,7 @@
-//! Quote-aware lexical tokenizer and project-root prefix normalization for X25.
+//! Union lexical tokenizer (POSIX with backslash escapes + naive separator pass)
+//! and project-root prefix normalization for X25.
+
+use std::collections::BTreeSet;
 
 /// Shell-like separators outside quotes.
 const SEPARATORS: &[u8] = b" \t\r\n;|&<>()=`";
@@ -25,21 +28,66 @@ const ROOT_PREFIXES: &[&[u8]] = &[
     b"~+/",
 ];
 
-/// Splits a command string into lexical word tokens while respecting single
-/// and double quotes (including adjacent quoted/unquoted concatenation such as
-/// `"$CLAUDE_PROJECT_DIR"/scripts/x.sh` and quoted spaces `"./my hook.sh"`).
+/// Splits a command string into candidate lexical tokens using the union of:
+/// 1. A POSIX-aware pass honoring backslash escapes (`\` outside quotes and
+///    `\"`/`\\`/`\$`/`\`` inside double quotes; literal inside single quotes),
+///    preserving quoted paths with spaces and adjacent concatenation such as
+///    `"$CLAUDE_PROJECT_DIR"/scripts/x.sh`.
+/// 2. A naive pass that treats quotes as separators so quote desynchronization
+///    (unclosed quotes, `cmd.exe` `^"` escapes, or unquoted Windows backslash
+///    paths) can never swallow subsequent script tokens.
 pub(super) fn tokenize(s: &str) -> Vec<Vec<u8>> {
+    let bytes = s.as_bytes();
+    let mut out = tokenize_posix(bytes);
+    let mut seen: BTreeSet<Vec<u8>> = out.iter().cloned().collect();
+    for tok in tokenize_naive(bytes) {
+        if seen.insert(tok.clone()) {
+            out.push(tok);
+        }
+    }
+    out
+}
+
+fn tokenize_posix(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut cur = Vec::new();
     let mut quote: Option<u8> = None;
+    let mut i = 0;
 
-    for &b in s.as_bytes() {
+    while i < bytes.len() {
+        let b = bytes[i];
         match quote {
-            Some(q) if b == q => {
-                quote = None;
+            Some(b'\'') => {
+                if b == b'\'' {
+                    quote = None;
+                } else {
+                    cur.push(b);
+                }
             }
-            Some(_) => {
-                cur.push(b);
+            Some(b'"') => {
+                if b == b'"' {
+                    quote = None;
+                } else if b == b'\\' && i + 1 < bytes.len() {
+                    let next = bytes[i + 1];
+                    if matches!(next, b'"' | b'\\' | b'$' | b'`') {
+                        cur.push(next);
+                    } else {
+                        cur.push(b);
+                        cur.push(next);
+                    }
+                    i += 1;
+                } else {
+                    cur.push(b);
+                }
+            }
+            Some(_) => unreachable!("only single and double quotes enter quote mode"),
+            None if b == b'\\' => {
+                if i + 1 < bytes.len() {
+                    cur.push(bytes[i + 1]);
+                    i += 1;
+                } else {
+                    cur.push(b);
+                }
             }
             None if b == b'\'' || b == b'"' => {
                 quote = Some(b);
@@ -52,6 +100,25 @@ pub(super) fn tokenize(s: &str) -> Vec<Vec<u8>> {
             None => {
                 cur.push(b);
             }
+        }
+        i += 1;
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn tokenize_naive(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    for &b in bytes {
+        if SEPARATORS.contains(&b) || b == b'"' || b == b'\'' {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(b);
         }
     }
     if !cur.is_empty() {
@@ -96,16 +163,26 @@ mod tests {
     #[test]
     fn tokenize_handles_quoted_spaces_and_claude_project_dir() {
         let got = tokenize(r#"sh "./scripts/my hook.sh" && sh "$CLAUDE_PROJECT_DIR"/scripts/x.sh"#);
-        let want: Vec<Vec<u8>> = [
-            &b"sh"[..],
-            b"./scripts/my hook.sh",
-            b"sh",
-            b"$CLAUDE_PROJECT_DIR/scripts/x.sh",
-        ]
-        .into_iter()
-        .map(ToOwned::to_owned)
-        .collect();
-        assert_eq!(got, want);
+        assert!(got.contains(&b"./scripts/my hook.sh".to_vec()));
+        assert!(got.contains(&b"$CLAUDE_PROJECT_DIR/scripts/x.sh".to_vec()));
+    }
+
+    #[test]
+    fn tokenize_resists_backslash_escapes_and_quote_desync() {
+        let escaped_unquoted = tokenize(r#"echo \"; sh evil.sh"#);
+        assert!(escaped_unquoted.contains(&b"evil.sh".to_vec()));
+
+        let escaped_in_double = tokenize(r#"echo "a\"b" && sh evil.sh"#);
+        assert!(escaped_in_double.contains(&b"evil.sh".to_vec()));
+
+        let cmd_caret = tokenize(r#"echo ^" & evil.cmd"#);
+        assert!(cmd_caret.contains(&b"evil.cmd".to_vec()));
+
+        let unclosed = tokenize(r#"echo "unclosed; sh evil.sh"#);
+        assert!(unclosed.contains(&b"evil.sh".to_vec()));
+
+        let win_path = tokenize(r#"cmd /c scripts\evil.cmd"#);
+        assert!(win_path.contains(&br"scripts\evil.cmd".to_vec()));
     }
 
     #[test]
