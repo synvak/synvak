@@ -10,23 +10,21 @@
 //! reference when it names a file of the tree relative to the config's
 //! directory or any ancestor of it. This over-approximates on purpose.
 
+mod collect;
 mod tokens;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use synvak_db::Db;
-use synvak_db::schema::{Entry, Format};
 
-use self::tokens::{strip_root_prefix, tokenize};
-use super::budget::{CachedJson, JsonCache};
-use super::matcher::{matches_json, selected_strings};
+use self::collect::collect_refs;
+use self::tokens::strip_root_prefix;
+use super::budget::JsonCache;
 use super::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, entry_severity, signal_id};
 use super::snapshot::TreeSnapshot;
-use super::tree::matching_entries;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
 use crate::git::{MAX_NESTING_DEPTH, MAX_TARGET_BYTES, TreeStore};
-use crate::parsers::JsonMode;
 use crate::path::RepoPath;
 
 /// Most distinct `(script, entry)` references collected from one tree (ADR-0008 §5).
@@ -39,16 +37,6 @@ pub const MAX_REF_TOKENS: usize = 16_384;
 /// Maximum cumulative path-resolution bytes processed across X25 token lookups
 /// per tree before failing closed with `SVK9002` (ADR-0008 §2).
 pub const MAX_REF_WORK_BYTES: usize = 262_144;
-
-type RefKey<'db> = (RepoPath, &'db str);
-
-#[derive(Default)]
-struct ScriptRefs<'db> {
-    /// `(real script path, entry id)` to the first referencing config and entry.
-    refs: BTreeMap<RefKey<'db>, (RepoPath, &'db Entry)>,
-    /// Configs whose references exceeded a budget (reported fail-closed).
-    overflow: BTreeSet<RepoPath>,
-}
 
 /// Reports scripts referenced by trigger configs in `head` that are new,
 /// changed, or newly referenced compared with `base` (`None` for an empty tree).
@@ -122,6 +110,17 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
             None,
         ));
     }
+    // Overflowed configs past the retained cap still fail closed, once.
+    if head_refs.overflow_saturated {
+        findings.insert(finding(
+            Severity::High,
+            SVK_UNANALYZED_FILE,
+            RepoPath::new(b"<repository>".to_vec())?,
+            None,
+            "local script reference overflow exceeds reporting budget",
+            None,
+        ));
+    }
     for (key, (config, entry)) in &head_refs.refs {
         let unchanged = match (base, &base_refs) {
             (Some(b), Some(br)) => {
@@ -143,91 +142,6 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
         }
     }
     Ok(findings)
-}
-
-fn collect_refs<'db, S: TreeStore>(
-    store: &S,
-    snap: &TreeSnapshot<S::Id>,
-    db: &'db Db,
-    cache: &mut JsonCache<S::Id>,
-) -> Result<ScriptRefs<'db>, EngineError> {
-    let mut out = ScriptRefs::default();
-    let mut tokens_left = MAX_REF_TOKENS;
-    let mut work_bytes_left = MAX_REF_WORK_BYTES;
-
-    let projected = snap.project_catalog_paths(db);
-    out.overflow.extend(projected.budget_exceeded);
-
-    let physical = snap
-        .walk
-        .entries
-        .iter()
-        .map(|w| (w.path.clone(), matching_entries(db, &w.path)));
-    let virtual_entries = projected
-        .paths
-        .into_iter()
-        .map(|p| (p.virtual_path, p.matched));
-
-    for (config_path, matched) in physical.chain(virtual_entries) {
-        let entries: Vec<&Entry> = matched
-            .into_iter()
-            .filter(|e| {
-                !e.script_ref_fields.is_empty() && matches!(e.format, Format::Json | Format::Jsonc)
-            })
-            .collect();
-        if entries.is_empty() {
-            continue;
-        }
-        let Some(file) = snap.resolve_file(&config_path) else {
-            continue;
-        };
-        let mode = if entries.iter().any(|e| e.format == Format::Jsonc) {
-            JsonMode::Jsonc
-        } else {
-            JsonMode::Json
-        };
-        // Never delegate fail-closed to `analyze_tree`: if a trigger-capable
-        // config cannot be parsed, X25 must record overflow directly.
-        let CachedJson::Parsed(doc) = cache.get_or_parse(store, &file.id, mode)? else {
-            out.overflow.insert(config_path);
-            continue;
-        };
-        'entries: for entry in entries {
-            // Only a config that actually holds the trigger makes its
-            // references executable.
-            if !entry.matchers.iter().any(|m| matches_json(m, &doc.root)) {
-                continue;
-            }
-            let mut strings = Vec::new();
-            for selector in &entry.script_ref_fields {
-                selected_strings(&doc.root, selector, &mut strings);
-            }
-            for token in strings.iter().flat_map(|s| tokenize(s)) {
-                if tokens_left == 0 {
-                    out.overflow.insert(config_path.clone());
-                    break 'entries;
-                }
-                tokens_left -= 1;
-                let Ok(scripts) = resolve_token(snap, &config_path, &token, &mut work_bytes_left)
-                else {
-                    out.overflow.insert(config_path.clone());
-                    break 'entries;
-                };
-                for script in scripts {
-                    let key = (script, entry.id.as_str());
-                    if out.refs.contains_key(&key) {
-                        continue;
-                    }
-                    if out.refs.len() >= MAX_REF_NODES {
-                        out.overflow.insert(config_path.clone());
-                        break 'entries;
-                    }
-                    out.refs.insert(key, (config_path.clone(), entry));
-                }
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// Returns the real paths of the files `token` names, relative to the

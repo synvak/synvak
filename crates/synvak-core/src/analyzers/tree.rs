@@ -11,7 +11,6 @@ use self::symlink::{analyze_projected_catalog, analyze_symlink};
 use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_FILE};
 use super::glob::matches_glob;
 use super::heuristics::{PemCache, sensitive_filename_finding_cached};
-use super::matcher::matches_json;
 use super::signals::{
     SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_UNANALYZED_FILE,
     SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding, simple_finding,
@@ -215,7 +214,7 @@ fn analyze_blob<S: TreeStore>(
                     ));
                 }
                 for db_entry in json_entries {
-                    if db_entry.matchers.iter().any(|m| matches_json(m, &doc.root)) {
+                    if cache.matches_entry(id, mode, db_entry, &doc.root) {
                         findings.insert(entry_finding(db_entry, report_path.clone()));
                     }
                 }
