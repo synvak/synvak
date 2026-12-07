@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 
 use synvak_db::Db;
 
+use crate::analyzers::budget::{FindingSink, JsonCache};
 use crate::analyzers::heuristics::mode_transition_findings;
-use crate::analyzers::indirection::indirection_findings;
+use crate::analyzers::indirection::indirection_findings_with_cache;
 use crate::analyzers::snapshot::TreeSnapshot;
-use crate::analyzers::tree::analyze_snapshot;
+use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::error::EngineError;
 use crate::finding::Finding;
 use crate::git::TreeStore;
@@ -137,33 +138,39 @@ pub fn diff<S: TreeStore>(
         });
     }
 
+    let mut cache = JsonCache::new();
     let head_snap = TreeSnapshot::read(store, Some(head.id))?;
-    let head_analysis = analyze_snapshot(store, &head_snap, db)?;
+    let head_analysis = analyze_snapshot_with_cache(store, &head_snap, db, &mut cache)?;
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
-    let mut findings: BTreeSet<Finding> = match &base_snap {
-        None => head_analysis.findings,
-        Some(bs) => {
-            let base_analysis = analyze_snapshot(store, bs, db)?;
-            head_analysis
-                .findings
-                .into_iter()
-                .filter(|f| {
-                    !(base_analysis.findings.contains(f)
-                        && same_resolved_target(bs, &head_snap, &f.path))
-                })
-                .collect()
+    let mut sink = FindingSink::new();
+    match &base_snap {
+        None => {
+            for f in head_analysis.findings {
+                sink.insert(f);
+            }
         }
-    };
+        Some(bs) => {
+            let base_analysis = analyze_snapshot_with_cache(store, bs, db, &mut cache)?;
+            for f in head_analysis.findings {
+                if !(base_analysis.findings.contains(&f)
+                    && same_resolved_target(bs, &head_snap, &f.path))
+                {
+                    sink.insert(f);
+                }
+            }
+        }
+    }
     // X25 and A7c compare both trees directly, so they bypass the subtraction above.
-    findings.extend(indirection_findings(
-        store,
-        base_snap.as_ref(),
-        &head_snap,
-        db,
-    )?);
-    findings.extend(mode_transition_findings(base_snap.as_ref(), &head_snap));
+    for f in indirection_findings_with_cache(store, base_snap.as_ref(), &head_snap, db, &mut cache)?
+    {
+        sink.insert(f);
+    }
+    for f in mode_transition_findings(base_snap.as_ref(), &head_snap) {
+        sink.insert(f);
+    }
+    let findings = sink.finish()?;
 
     Ok(Report {
         scope: ScopeHeader {

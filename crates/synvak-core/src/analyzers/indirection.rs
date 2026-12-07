@@ -15,14 +15,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use synvak_db::Db;
 use synvak_db::schema::{Entry, Format};
 
+use super::budget::{CachedJson, JsonCache};
 use super::matcher::{matches_json, selected_strings};
 use super::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, entry_severity, signal_id};
 use super::snapshot::TreeSnapshot;
-use super::tree::{MAX_CONFIG_BYTES, matching_entries};
+use super::tree::matching_entries;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
-use crate::git::{Blob, MAX_TARGET_BYTES, TreeStore};
-use crate::parsers::{JsonMode, parse_json};
+use crate::git::{MAX_TARGET_BYTES, TreeStore};
+use crate::parsers::JsonMode;
 use crate::path::RepoPath;
 
 /// Most distinct `(script, entry)` references collected from one tree (ADR-0008 §5).
@@ -84,8 +85,27 @@ pub fn indirection_findings<S: TreeStore>(
     head: &TreeSnapshot<S::Id>,
     db: &Db,
 ) -> Result<BTreeSet<Finding>, EngineError> {
-    let head_refs = collect_refs(store, head, db)?;
-    let base_refs = base.map(|b| collect_refs(store, b, db)).transpose()?;
+    let mut cache = JsonCache::new();
+    indirection_findings_with_cache(store, base, head, db, &mut cache)
+}
+
+/// Same as [`indirection_findings`], reusing a shared [`JsonCache`] to avoid
+/// reparsing Tier 1 JSON/JSONC configs already parsed during tree analysis.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading a config blob from `store` fails.
+pub(crate) fn indirection_findings_with_cache<S: TreeStore>(
+    store: &S,
+    base: Option<&TreeSnapshot<S::Id>>,
+    head: &TreeSnapshot<S::Id>,
+    db: &Db,
+    cache: &mut JsonCache<S::Id>,
+) -> Result<BTreeSet<Finding>, EngineError> {
+    let head_refs = collect_refs(store, head, db, cache)?;
+    let base_refs = base
+        .map(|b| collect_refs(store, b, db, cache))
+        .transpose()?;
 
     let mut findings = BTreeSet::new();
     for config in &head_refs.overflow {
@@ -125,6 +145,7 @@ fn collect_refs<'db, S: TreeStore>(
     store: &S,
     snap: &TreeSnapshot<S::Id>,
     db: &'db Db,
+    cache: &mut JsonCache<S::Id>,
 ) -> Result<ScriptRefs<'db>, EngineError> {
     let mut out = ScriptRefs::default();
     let mut tokens_left = MAX_REF_TOKENS;
@@ -143,15 +164,12 @@ fn collect_refs<'db, S: TreeStore>(
         let Some(file) = snap.resolve_file(&walked.path) else {
             continue;
         };
-        let Blob::Full(bytes) = store.read_blob(&file.id, MAX_CONFIG_BYTES)? else {
-            continue;
-        };
         let mode = if entries.iter().any(|e| e.format == Format::Jsonc) {
             JsonMode::Jsonc
         } else {
             JsonMode::Json
         };
-        let Ok(doc) = parse_json(&bytes, mode) else {
+        let CachedJson::Parsed(doc) = cache.get_or_parse(store, &file.id, mode)? else {
             continue;
         };
         'entries: for entry in entries {

@@ -8,6 +8,7 @@ use synvak_db::Db;
 use synvak_db::schema::{Entry, Format, Matcher};
 
 use self::symlink::analyze_symlink;
+use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_FILE};
 use super::glob::matches_glob;
 use super::heuristics::sensitive_filename_finding;
 use super::matcher::matches_json;
@@ -20,7 +21,7 @@ use crate::error::EngineError;
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity};
 use crate::git::{Blob, EntryKind, Skipped, TreeStore, WalkEntry};
-use crate::parsers::{JsonMode, parse_json};
+use crate::parsers::JsonMode;
 use crate::path::RepoPath;
 
 /// Maximum byte size for Tier 1 configuration files (ADR-0008 §2: 1 MiB).
@@ -65,15 +66,26 @@ pub fn analyze_snapshot<S: TreeStore>(
     snapshot: &TreeSnapshot<S::Id>,
     db: &Db,
 ) -> Result<TreeAnalysis, EngineError> {
+    let mut cache = JsonCache::new();
+    analyze_snapshot_with_cache(store, snapshot, db, &mut cache)
+}
+
+/// Analyzes an already walked and indexed tree against `db`, sharing `cache`
+/// across passes to memoize JSON/JSONC parsing by blob object id.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading blobs from `store` fails.
+pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
+    store: &S,
+    snapshot: &TreeSnapshot<S::Id>,
+    db: &Db,
+    cache: &mut JsonCache<S::Id>,
+) -> Result<TreeAnalysis, EngineError> {
     let walk_res = &snapshot.walk;
     let index = &snapshot.index;
 
-    let mut findings = BTreeSet::new();
-    for skipped in &walk_res.skipped {
-        findings.insert(skipped_finding(skipped)?);
-    }
-    record_case_collisions(&walk_res.entries, &mut findings);
-
+    let mut findings = FindingSink::new();
     let by_path: BTreeMap<&[u8], &WalkEntry<S::Id>> = walk_res
         .entries
         .iter()
@@ -81,6 +93,8 @@ pub fn analyze_snapshot<S: TreeStore>(
         .collect();
     let mut projected_remaining = MAX_PROJECTED_SYMLINK_PATHS;
 
+    // Tier 1 first (ADR-0008 §2.1): autorun configs, symlinks, and unknown modes
+    // are always analyzed before Tier 2 heuristics so floods cannot starve them.
     for entry in &walk_res.entries {
         if let EntryKind::Unknown(_) = entry.kind {
             findings.insert(simple_finding(
@@ -89,9 +103,6 @@ pub fn analyze_snapshot<S: TreeStore>(
                 entry.path.clone(),
                 "unexpected git file mode",
             ));
-        }
-        if let Some(finding) = sensitive_filename_finding(store, entry)? {
-            findings.insert(finding);
         }
 
         let matched = matching_entries(db, &entry.path);
@@ -105,6 +116,7 @@ pub fn analyze_snapshot<S: TreeStore>(
                     entry,
                     &matched,
                     &mut projected_remaining,
+                    cache,
                     &mut findings,
                 )?;
             }
@@ -117,7 +129,14 @@ pub fn analyze_snapshot<S: TreeStore>(
                         "executable mode on configuration file",
                     ));
                 }
-                analyze_blob(store, &entry.id, &entry.path, &matched, &mut findings)?;
+                analyze_blob(
+                    store,
+                    &entry.id,
+                    &entry.path,
+                    &matched,
+                    cache,
+                    &mut findings,
+                )?;
             }
             EntryKind::Regular
             | EntryKind::Executable
@@ -126,8 +145,27 @@ pub fn analyze_snapshot<S: TreeStore>(
         }
     }
 
+    for skipped in &walk_res.skipped {
+        if !findings.insert(skipped_finding(skipped)?) {
+            break;
+        }
+    }
+    for entry in &walk_res.entries {
+        if findings.is_truncated() {
+            break;
+        }
+        if let Some(finding) = sensitive_filename_finding(store, entry)?
+            && !findings.insert(finding)
+        {
+            break;
+        }
+    }
+    if !findings.is_truncated() {
+        record_case_collisions(&walk_res.entries, &mut findings);
+    }
+
     Ok(TreeAnalysis {
-        findings,
+        findings: findings.finish()?,
         files_scanned: u64::try_from(walk_res.entries.len()).unwrap_or(u64::MAX),
         files_skipped: u64::try_from(walk_res.skipped.len()).unwrap_or(u64::MAX),
     })
@@ -138,18 +176,9 @@ fn analyze_blob<S: TreeStore>(
     id: &S::Id,
     report_path: &RepoPath,
     matched: &[&Entry],
-    findings: &mut BTreeSet<Finding>,
+    cache: &mut JsonCache<S::Id>,
+    findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
-    let Blob::Full(bytes) = store.read_blob(id, MAX_CONFIG_BYTES)? else {
-        findings.insert(simple_finding(
-            Severity::High,
-            SVK_UNANALYZED_FILE,
-            report_path.clone(),
-            "tier-1 file exceeds size budget",
-        ));
-        return Ok(());
-    };
-
     let json_entries: Vec<&Entry> = matched
         .iter()
         .copied()
@@ -162,9 +191,9 @@ fn analyze_blob<S: TreeStore>(
         } else {
             JsonMode::Json
         };
-        match parse_json(&bytes, mode) {
-            Ok(doc) => {
-                for dup in &doc.duplicates {
+        match cache.get_or_parse(store, id, mode)? {
+            CachedJson::Parsed(doc) => {
+                for dup in doc.duplicates.iter().take(MAX_DUPLICATE_KEYS_PER_FILE) {
                     findings.insert(located_finding(
                         Severity::High,
                         SVK_DUPLICATE_KEY,
@@ -175,33 +204,73 @@ fn analyze_blob<S: TreeStore>(
                         Some(EscapedText::from_untrusted(dup.key.as_bytes())),
                     ));
                 }
+                if doc.duplicates.len() > MAX_DUPLICATE_KEYS_PER_FILE {
+                    findings.insert(simple_finding(
+                        Severity::High,
+                        SVK_UNANALYZED_FILE,
+                        report_path.clone(),
+                        "duplicate JSON keys exceed per-file reporting budget",
+                    ));
+                }
                 for db_entry in json_entries {
                     if db_entry.matchers.iter().any(|m| matches_json(m, &doc.root)) {
                         findings.insert(entry_finding(db_entry, report_path.clone()));
                     }
                 }
             }
-            Err(err) => {
+            CachedJson::ParseError { line, column } => {
                 findings.insert(located_finding(
                     Severity::High,
                     SVK_UNANALYZED_FILE,
                     report_path.clone(),
-                    Some(err.span.line),
-                    Some(err.span.column),
+                    Some(line),
+                    Some(column),
                     "tier-1 JSON/JSONC parse failure",
                     None,
                 ));
             }
+            CachedJson::TooLarge => {
+                findings.insert(simple_finding(
+                    Severity::High,
+                    SVK_UNANALYZED_FILE,
+                    report_path.clone(),
+                    "tier-1 file exceeds size budget",
+                ));
+                return Ok(());
+            }
+            CachedJson::BudgetExceeded => {
+                findings.insert(simple_finding(
+                    Severity::High,
+                    SVK_UNANALYZED_FILE,
+                    report_path.clone(),
+                    "tier-1 JSON/JSONC parse byte budget exceeded",
+                ));
+                return Ok(());
+            }
         }
     }
 
-    for db_entry in matched {
-        if !matches!(db_entry.format, Format::Json | Format::Jsonc)
-            && db_entry
-                .matchers
-                .iter()
-                .any(|m| matches!(m, Matcher::FilePresence {}))
-        {
+    let presence_entries: Vec<&Entry> = matched
+        .iter()
+        .copied()
+        .filter(|e| {
+            !matches!(e.format, Format::Json | Format::Jsonc)
+                && e.matchers
+                    .iter()
+                    .any(|m| matches!(m, Matcher::FilePresence {}))
+        })
+        .collect();
+    if !presence_entries.is_empty() {
+        let Blob::Full(_) = store.read_blob(id, MAX_CONFIG_BYTES)? else {
+            findings.insert(simple_finding(
+                Severity::High,
+                SVK_UNANALYZED_FILE,
+                report_path.clone(),
+                "tier-1 file exceeds size budget",
+            ));
+            return Ok(());
+        };
+        for db_entry in presence_entries {
             findings.insert(entry_finding(db_entry, report_path.clone()));
         }
     }
@@ -230,7 +299,7 @@ fn has_config_format(entries: &[&Entry]) -> bool {
     })
 }
 
-fn record_case_collisions<Id>(entries: &[WalkEntry<Id>], findings: &mut BTreeSet<Finding>) {
+fn record_case_collisions<Id>(entries: &[WalkEntry<Id>], findings: &mut FindingSink) {
     let mut buckets: BTreeMap<Vec<u8>, Vec<&RepoPath>> = BTreeMap::new();
     for entry in entries {
         let lower: Vec<u8> = entry
@@ -244,12 +313,14 @@ fn record_case_collisions<Id>(entries: &[WalkEntry<Id>], findings: &mut BTreeSet
     for paths in buckets.values() {
         if paths.len() >= 2 {
             for path in paths {
-                findings.insert(simple_finding(
+                if !findings.insert(simple_finding(
                     Severity::High,
                     SVK_CASE_COLLISION,
                     (*path).clone(),
                     "ASCII case collision with another repository path",
-                ));
+                )) {
+                    return;
+                }
             }
         }
     }
