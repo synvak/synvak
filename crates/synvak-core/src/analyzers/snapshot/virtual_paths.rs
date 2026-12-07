@@ -74,6 +74,13 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                     prefix.push(b'/');
                     prefix
                 }
+                // Budget truncations mean "unknown", never "no target": a host
+                // following more links (Linux allows 40) may still reach a
+                // directory, so fail closed exactly like nested links below.
+                Resolution::TooManyHops | Resolution::Unanalyzed => {
+                    out.budget_exceeded.insert(entry.path.clone());
+                    continue;
+                }
                 _ => continue,
             };
             self.project_from_link(

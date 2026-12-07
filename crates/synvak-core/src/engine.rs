@@ -219,8 +219,10 @@ fn is_unanalyzed_signal(id: &SignalId) -> bool {
 
 /// Returns `true` when `path` resolves to the exact same immutable target in both trees.
 ///
-/// Missing entries (`None == None`), directory symlinks, and `Unanalyzed`
-/// resolutions are never treated as equal.
+/// Missing entries (`None == None`), directory symlinks, and `Unanalyzed` or
+/// `TooManyHops` resolutions are never treated as equal: both are budget
+/// truncations ("unknown"), and a host following more links than
+/// `MAX_SYMLINK_HOPS` may reach content added only in `head`.
 fn same_resolved_target<Id: Clone + Ord>(
     base: &TreeSnapshot<Id>,
     head: &TreeSnapshot<Id>,
@@ -239,10 +241,7 @@ fn same_resolved_target<Id: Clone + Ord>(
                 let h_res = head.index.resolve(path);
                 matches!(
                     h_res,
-                    Resolution::Outside
-                        | Resolution::Dangling
-                        | Resolution::InvalidTarget
-                        | Resolution::TooManyHops
+                    Resolution::Outside | Resolution::Dangling | Resolution::InvalidTarget
                 ) && base.index.resolve(path) == h_res
             }
             _ => false,
