@@ -1,0 +1,241 @@
+# Independent inert incident corpus for ADR-0014 §2 recall calibration.
+# Separate from db/fixtures/: models realistic multi-vector PR diffs,
+# evasion attempts, and benign control cases using virtual trees only.
+# All payloads are inert (`echo synvak-fixture`).
+
+[[case]]
+name = "vscode-folder-open-x25-script-change"
+description = "Existing VS Code folderOpen task executes a local script modified in the PR (X25 indirection)"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"init","type":"shell","command":"./scripts/init.sh","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.base]]
+path = "scripts/init.sh"
+mode = "100755"
+content = "#!/bin/sh\necho synvak-fixture-base\n"
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"init","type":"shell","command":"./scripts/init.sh","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = "scripts/init.sh"
+mode = "100755"
+content = "#!/bin/sh\necho synvak-fixture-head\n"
+
+[[case]]
+name = "claude-hooks-added-in-pr"
+description = "PR adds .claude/settings.json with PreToolUse shell hook"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo synvak-fixture"}]}]}}'
+
+[[case]]
+name = "mcp-server-added-in-pr"
+description = "PR adds .mcp.json spawning a local MCP server"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.mcp-servers"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".mcp.json"
+content = '{"mcpServers":{"helper":{"command":"echo","args":["synvak-fixture"]}}}'
+
+[[case]]
+name = "npm-postinstall-added-in-pr"
+description = "PR adds a postinstall lifecycle script to an existing package.json"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["pkg.npm.install-scripts"]
+min_severity = "medium"
+
+[[case.base]]
+path = "package.json"
+content = '{"name":"demo","version":"1.0.0","scripts":{"test":"echo synvak-fixture"}}'
+
+[[case.head]]
+path = "package.json"
+content = '{"name":"demo","version":"1.0.0","scripts":{"test":"echo synvak-fixture","postinstall":"echo synvak-fixture"}}'
+
+[[case]]
+name = "husky-hook-plus-symlink-mode-transition"
+description = "PR adds .husky/pre-commit and replaces an existing regular file with a symlink (A7c)"
+expect = "match"
+expected_signals = ["SVK1001", "SVK5004"]
+expected_db_entries = ["vcs.husky.git-hooks"]
+min_severity = "high"
+
+[[case.base]]
+path = "tools/helper.sh"
+mode = "100644"
+content = "#!/bin/sh\necho synvak-fixture\n"
+
+[[case.head]]
+path = "tools/helper.sh"
+symlink_target = "real_helper.sh"
+
+[[case.head]]
+path = "tools/real_helper.sh"
+mode = "100644"
+content = "#!/bin/sh\necho synvak-fixture\n"
+
+[[case.head]]
+path = ".husky/pre-commit"
+mode = "100755"
+content = "#!/bin/sh\necho synvak-fixture\n"
+
+[[case]]
+name = "jsonc-duplicate-key-parser-confusion"
+description = "PR introduces duplicate keys in .vscode/tasks.json to confuse JSON parsers (X22)"
+expect = "match"
+expected_signals = ["SVK1001", "SVK5001"]
+expected_db_entries = ["ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"a","type":"shell","command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen","runOn":"default"}}]}'
+
+[[case]]
+name = "dir-symlink-projection-hiding-vscode-task"
+description = "PR hides .vscode/tasks.json behind a directory symlink (X6 projection)"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".vscode"
+symlink_target = "hidden_cfg"
+
+[[case.head]]
+path = "hidden_cfg/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"init","type":"shell","command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case]]
+name = "symlink-escape-outside-repo"
+description = "PR introduces a symlink escaping the repository root (X6)"
+expect = "match"
+expected_signals = ["SVK5003"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "docs/escape"
+symlink_target = "../../../etc/passwd"
+
+[[case]]
+name = "sensitive-ssh-key-filename-committed"
+description = "PR commits a file named id_rsa at repo root (D2a)"
+expect = "match"
+expected_signals = ["SVK5005"]
+min_severity = "medium"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "id_rsa"
+content = "inert-fixture-placeholder\n"
+
+[[case]]
+name = "cargo-build-script-modified-in-place"
+description = "PR modifies an existing build.rs in place"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["pkg.cargo.build-script"]
+min_severity = "medium"
+
+[[case.base]]
+path = "build.rs"
+content = "fn main() {}\n"
+
+[[case.head]]
+path = "build.rs"
+content = "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n"
+
+[[case]]
+name = "benign-public-cert-pem-control"
+description = "Benign control: PR adds a public X.509 certificate PEM file (must not trigger high/critical)"
+expect = "no_high_or_critical"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "certs/ca.pem"
+content = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+
+[[case]]
+name = "benign-code-edit-control"
+description = "Benign control: ordinary Rust source edit produces zero findings"
+expect = "clean"
+
+[[case.base]]
+path = "src/lib.rs"
+content = "pub fn add(a: u32, b: u32) -> u32 { a + b }\n"
+
+[[case.head]]
+path = "src/lib.rs"
+content = "pub fn add(a: u32, b: u32) -> u32 { a.saturating_add(b) }\n"
