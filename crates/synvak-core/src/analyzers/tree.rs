@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use synvak_db::Db;
 use synvak_db::schema::{Entry, Format, Matcher};
 
-use self::symlink::analyze_symlink;
+use self::symlink::{analyze_projected_catalog, analyze_symlink};
 use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_FILE};
 use super::glob::matches_glob;
 use super::heuristics::sensitive_filename_finding;
@@ -91,7 +91,6 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
         .iter()
         .map(|e| (e.path.as_bytes(), e))
         .collect();
-    let mut projected_remaining = MAX_PROJECTED_SYMLINK_PATHS;
 
     // Tier 1 first (ADR-0008 §2.1): autorun configs, symlinks, and unknown modes
     // are always analyzed before Tier 2 heuristics so floods cannot starve them.
@@ -110,12 +109,10 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
             EntryKind::Symlink => {
                 analyze_symlink(
                     store,
-                    db,
                     index,
                     &by_path,
                     entry,
                     &matched,
-                    &mut projected_remaining,
                     cache,
                     &mut findings,
                 )?;
@@ -144,6 +141,7 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
             | EntryKind::Unknown(_) => {}
         }
     }
+    analyze_projected_catalog(store, snapshot, db, &by_path, cache, &mut findings)?;
 
     for skipped in &walk_res.skipped {
         if !findings.insert(skipped_finding(skipped)?) {

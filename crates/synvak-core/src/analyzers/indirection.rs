@@ -154,8 +154,22 @@ fn collect_refs<'db, S: TreeStore>(
     let mut out = ScriptRefs::default();
     let mut tokens_left = MAX_REF_TOKENS;
     let mut work_bytes_left = MAX_REF_WORK_BYTES;
-    for walked in &snap.walk.entries {
-        let entries: Vec<&Entry> = matching_entries(db, &walked.path)
+
+    let projected = snap.project_catalog_paths(db);
+    out.overflow.extend(projected.budget_exceeded);
+
+    let physical = snap
+        .walk
+        .entries
+        .iter()
+        .map(|w| (w.path.clone(), matching_entries(db, &w.path)));
+    let virtual_entries = projected
+        .paths
+        .into_iter()
+        .map(|p| (p.virtual_path, p.matched));
+
+    for (config_path, matched) in physical.chain(virtual_entries) {
+        let entries: Vec<&Entry> = matched
             .into_iter()
             .filter(|e| {
                 !e.script_ref_fields.is_empty() && matches!(e.format, Format::Json | Format::Jsonc)
@@ -164,9 +178,7 @@ fn collect_refs<'db, S: TreeStore>(
         if entries.is_empty() {
             continue;
         }
-        // Unreadable, oversized, or unparsable configs are already reported
-        // fail-closed by `analyze_tree`; nothing more can be extracted here.
-        let Some(file) = snap.resolve_file(&walked.path) else {
+        let Some(file) = snap.resolve_file(&config_path) else {
             continue;
         };
         let mode = if entries.iter().any(|e| e.format == Format::Jsonc) {
@@ -177,7 +189,7 @@ fn collect_refs<'db, S: TreeStore>(
         // Never delegate fail-closed to `analyze_tree`: if a trigger-capable
         // config cannot be parsed, X25 must record overflow directly.
         let CachedJson::Parsed(doc) = cache.get_or_parse(store, &file.id, mode)? else {
-            out.overflow.insert(walked.path.clone());
+            out.overflow.insert(config_path);
             continue;
         };
         'entries: for entry in entries {
@@ -192,13 +204,13 @@ fn collect_refs<'db, S: TreeStore>(
             }
             for token in strings.iter().flat_map(|s| tokenize(s)) {
                 if tokens_left == 0 {
-                    out.overflow.insert(walked.path.clone());
+                    out.overflow.insert(config_path.clone());
                     break 'entries;
                 }
                 tokens_left -= 1;
-                let Ok(scripts) = resolve_token(snap, &walked.path, &token, &mut work_bytes_left)
+                let Ok(scripts) = resolve_token(snap, &config_path, &token, &mut work_bytes_left)
                 else {
-                    out.overflow.insert(walked.path.clone());
+                    out.overflow.insert(config_path.clone());
                     break 'entries;
                 };
                 for script in scripts {
@@ -207,10 +219,10 @@ fn collect_refs<'db, S: TreeStore>(
                         continue;
                     }
                     if out.refs.len() >= MAX_REF_NODES {
-                        out.overflow.insert(walked.path.clone());
+                        out.overflow.insert(config_path.clone());
                         break 'entries;
                     }
-                    out.refs.insert(key, (walked.path.clone(), entry));
+                    out.refs.insert(key, (config_path.clone(), entry));
                 }
             }
         }
