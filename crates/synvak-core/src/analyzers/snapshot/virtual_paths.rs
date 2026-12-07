@@ -1,0 +1,183 @@
+//! Bounded recursive virtual-path projection for directory symlinks (X6).
+//!
+//! Shared by both `analyze_tree` and `X25` indirection so every analyzer sees
+//! the exact same set of catalog-matching paths reachable through directory
+//! symlinks (including nested directory symlinks such as
+//! `.devcontainer -> stage`, `stage/app -> ../payload`).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use synvak_db::Db;
+use synvak_db::schema::Entry;
+
+use super::TreeSnapshot;
+use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
+use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, WalkEntry};
+use crate::path::RepoPath;
+
+/// One catalog-matching virtual path projected through one or more directory symlinks.
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectedCatalogPath<'db> {
+    /// Virtual repository path as seen through the symlink chain.
+    pub(crate) virtual_path: RepoPath,
+    /// Database entries whose globs match `virtual_path`.
+    pub(crate) matched: Vec<&'db Entry>,
+}
+
+/// Deterministic projection of all directory symlinks in a [`TreeSnapshot`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProjectedCatalog<'db> {
+    /// Catalog-matching virtual paths, deduplicated and ordered by `RepoPath`.
+    pub(crate) paths: Vec<ProjectedCatalogPath<'db>>,
+    /// Root directory symlink paths where projection hit a hop or path budget.
+    pub(crate) budget_exceeded: BTreeSet<RepoPath>,
+}
+
+impl<Id: Clone + Ord> TreeSnapshot<Id> {
+    /// Projects all directory symlinks in this snapshot using a bounded BFS
+    /// worklist and returns every catalog-matching virtual path plus any link
+    /// paths that exhausted the projection or hop budget.
+    pub(crate) fn project_catalog_paths<'db>(&self, db: &'db Db) -> ProjectedCatalog<'db> {
+        let mut out = ProjectedCatalog::default();
+        let has_symlinks = self
+            .walk
+            .entries
+            .iter()
+            .any(|e| e.kind == EntryKind::Symlink);
+        if !has_symlinks {
+            return out;
+        }
+
+        let by_path: BTreeMap<&[u8], &WalkEntry<Id>> = self
+            .walk
+            .entries
+            .iter()
+            .map(|e| (e.path.as_bytes(), e))
+            .collect();
+
+        let mut projected_remaining = MAX_PROJECTED_SYMLINK_PATHS;
+        let mut collected: BTreeMap<RepoPath, Vec<&'db Entry>> = BTreeMap::new();
+
+        for entry in &self.walk.entries {
+            if entry.kind != EntryKind::Symlink {
+                continue;
+            }
+            // Symlinks whose own path matches the catalog are handled directly
+            // (or flagged as non-file targets, including `Resolution::Root`).
+            if !matching_entries(db, &entry.path).is_empty() {
+                continue;
+            }
+            let initial_prefix = match self.index.resolve(&entry.path) {
+                Resolution::Root => Vec::new(),
+                Resolution::Path(target_dir) if !by_path.contains_key(target_dir.as_bytes()) => {
+                    let mut prefix = target_dir.as_bytes().to_vec();
+                    prefix.push(b'/');
+                    prefix
+                }
+                _ => continue,
+            };
+            self.project_from_link(
+                db,
+                &by_path,
+                &entry.path,
+                initial_prefix,
+                &mut projected_remaining,
+                &mut collected,
+                &mut out.budget_exceeded,
+            );
+        }
+
+        out.paths = collected
+            .into_iter()
+            .map(|(virtual_path, matched)| ProjectedCatalogPath {
+                virtual_path,
+                matched,
+            })
+            .collect();
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_from_link<'db>(
+        &self,
+        db: &'db Db,
+        by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
+        root_link: &RepoPath,
+        initial_prefix: Vec<u8>,
+        projected_remaining: &mut usize,
+        collected: &mut BTreeMap<RepoPath, Vec<&'db Entry>>,
+        budget_exceeded: &mut BTreeSet<RepoPath>,
+    ) {
+        let mut queue: VecDeque<(RepoPath, Vec<u8>, usize)> = VecDeque::new();
+        let mut visited_virtual: BTreeSet<Vec<u8>> = BTreeSet::new();
+        visited_virtual.insert(root_link.as_bytes().to_vec());
+        queue.push_back((root_link.clone(), initial_prefix, 1));
+
+        while let Some((virtual_prefix, target_prefix, depth)) = queue.pop_front() {
+            let mut subtree = by_path
+                .range(target_prefix.as_slice()..)
+                .take_while(|(k, _)| k.starts_with(target_prefix.as_slice()))
+                .peekable();
+
+            if subtree.peek().is_none() {
+                continue;
+            }
+            if *projected_remaining == 0 {
+                budget_exceeded.insert(root_link.clone());
+                return;
+            }
+
+            for (&sub_path, &sub_entry) in subtree {
+                if *projected_remaining == 0 {
+                    budget_exceeded.insert(root_link.clone());
+                    return;
+                }
+                *projected_remaining -= 1;
+
+                let rest = &sub_path[target_prefix.len()..];
+                let mut vbytes =
+                    Vec::with_capacity(virtual_prefix.as_bytes().len() + 1 + rest.len());
+                vbytes.extend_from_slice(virtual_prefix.as_bytes());
+                vbytes.push(b'/');
+                vbytes.extend_from_slice(rest);
+                let Ok(vpath) = RepoPath::new(vbytes) else {
+                    continue;
+                };
+
+                let matched = matching_entries(db, &vpath);
+                if !matched.is_empty() {
+                    collected.entry(vpath.clone()).or_insert(matched);
+                    continue;
+                }
+
+                // Descend into nested directory symlinks up to MAX_SYMLINK_HOPS.
+                if sub_entry.kind == EntryKind::Symlink {
+                    let next_prefix = match self.index.resolve(&vpath) {
+                        Resolution::Root => Some(Vec::new()),
+                        Resolution::Path(next_dir)
+                            if !by_path.contains_key(next_dir.as_bytes()) =>
+                        {
+                            let mut p = next_dir.as_bytes().to_vec();
+                            p.push(b'/');
+                            Some(p)
+                        }
+                        Resolution::TooManyHops | Resolution::Unanalyzed => {
+                            budget_exceeded.insert(root_link.clone());
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(next_prefix) = next_prefix {
+                        if depth >= MAX_SYMLINK_HOPS {
+                            budget_exceeded.insert(root_link.clone());
+                            continue;
+                        }
+                        if visited_virtual.insert(vpath.as_bytes().to_vec()) {
+                            queue.push_back((vpath, next_prefix, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

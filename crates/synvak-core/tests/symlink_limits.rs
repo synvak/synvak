@@ -1,6 +1,8 @@
 //! Symlink resolution at its limits: too-deep directories and hop counts.
 
-use synvak_core::analyzers::signals::SVK_UNANALYZED_FILE;
+use synvak_core::analyzers::signals::{
+    SVK_AUTORUN_MATCH, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE,
+};
 use synvak_core::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, analyze_tree};
 use synvak_core::git::{
     MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry,
@@ -153,5 +155,87 @@ fn directory_symlink_projection_enforces_budget_and_emits_svk9002() {
             .iter()
             .any(|f| f.signal_id == svk9002 && f.severity == Severity::High),
         "exceeding MAX_PROJECTED_SYMLINK_PATHS must fail closed with SVK9002 High"
+    );
+}
+
+/// Audit #3: nested directory symlinks (`.devcontainer -> stage`,
+/// `stage/app -> ../payload`, `payload/devcontainer.json`) must be projected
+/// recursively so catalog configs behind multi-hop dir symlinks are detected.
+#[test]
+fn nested_directory_symlinks_project_catalog_configs() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+
+    let cfg = s.add_blob(br#"{"name":"x","postCreateCommand":"echo synvak-fixture"}"#.to_vec());
+    let payload_dir = s.add_tree(vec![entry(b"devcontainer.json", 0o100_644, cfg)]);
+    let app_target = s.add_blob(b"../payload".to_vec());
+    let stage_dir = s.add_tree(vec![entry(b"app", 0o120_000, app_target)]);
+    let dc_target = s.add_blob(b"stage".to_vec());
+
+    let root = s.add_tree(vec![
+        entry(b".devcontainer", 0o120_000, dc_target),
+        entry(b"stage", 0o040_000, stage_dir),
+        entry(b"payload", 0o040_000, payload_dir),
+    ]);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("valid");
+    assert!(
+        res.findings.iter().any(|f| {
+            f.signal_id == svk1001
+                && f.path.as_bytes() == b".devcontainer/app/devcontainer.json"
+                && f.db_entry_id.as_deref() == Some("ide.devcontainer.lifecycle-hooks")
+        }),
+        "expected nested directory symlink projection to detect .devcontainer/app/devcontainer.json, got {:?}",
+        res.findings
+    );
+}
+
+/// Audit #3: a recursive directory symlink cycle (`a -> b`, `b/sub -> ../a`)
+/// must terminate deterministically and fail closed with `SVK9002`.
+#[test]
+fn nested_directory_symlink_cycle_fails_closed_with_svk9002() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+
+    let to_a = s.add_blob(b"../a".to_vec());
+    let b_dir = s.add_tree(vec![entry(b"sub", 0o120_000, to_a)]);
+    let to_b = s.add_blob(b"b".to_vec());
+    let root = s.add_tree(vec![
+        entry(b"a", 0o120_000, to_b),
+        entry(b"b", 0o040_000, b_dir),
+    ]);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        res.findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.severity == Severity::High),
+        "directory symlink cycle must fail closed with High SVK9002, got {:?}",
+        res.findings
+    );
+}
+
+/// Audit #14: a symlink at a catalog path pointing to `.` (`Resolution::Root`)
+/// must emit `SVK5003` as a non-file target rather than projecting the whole repo.
+#[test]
+fn root_symlink_at_catalog_path_emits_svk5003() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+
+    let dot = s.add_blob(b".".to_vec());
+    let root = s.add_tree(vec![entry(b"package.json", 0o120_000, dot)]);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk5003 = SignalId::new(SVK_SYMLINK_ANOMALY).expect("valid");
+    assert!(
+        res.findings.iter().any(|f| {
+            f.signal_id == svk5003
+                && f.severity == Severity::High
+                && f.path.as_bytes() == b"package.json"
+        }),
+        "package.json -> . must emit High SVK5003, got {:?}",
+        res.findings
     );
 }

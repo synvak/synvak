@@ -313,3 +313,40 @@ fn quote_escapes_and_desync_cannot_bypass_x25() {
         );
     }
 }
+
+/// Audit #4: X25 must see trigger configs reached through single-level and
+/// nested directory symlinks so two-step script edits cannot bypass diff.
+#[test]
+fn x25_detects_script_edits_behind_directory_symlinks() {
+    let tasks = br#"{"version":"2.0.0","tasks":[{"type":"shell","command":"sh run.sh","runOptions":{"runOn":"folderOpen"}}]}"#;
+    let rep = run_diff(
+        &[
+            (".vscode", LINK, b"payload"),
+            ("payload/tasks.json", REG, tasks),
+            ("run.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            (".vscode", LINK, b"payload"),
+            ("payload/tasks.json", REG, tasks),
+            ("run.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["run.sh"]);
+
+    let devcontainer = br#"{"name":"x","postCreateCommand":"sh setup.sh"}"#;
+    let rep_nested = run_diff(
+        &[
+            (".devcontainer", LINK, b"stage"),
+            ("stage/app", LINK, b"../payload"),
+            ("payload/devcontainer.json", REG, devcontainer),
+            ("payload/setup.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            (".devcontainer", LINK, b"stage"),
+            ("stage/app", LINK, b"../payload"),
+            ("payload/devcontainer.json", REG, devcontainer),
+            ("payload/setup.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_nested)), vec!["payload/setup.sh"]);
+}

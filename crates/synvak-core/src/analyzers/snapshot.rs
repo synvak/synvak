@@ -1,6 +1,8 @@
 //! One walked and symlink-indexed git tree, shared by every analyzer so a
 //! tree is walked once per analysis.
 
+mod virtual_paths;
+
 use crate::error::EngineError;
 use crate::git::{EntryKind, Resolution, TreeIndex, TreeStore, Walk, WalkEntry, walk};
 use crate::path::RepoPath;
