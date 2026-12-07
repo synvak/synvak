@@ -142,3 +142,46 @@ jobs:
             echo "ERROR: private key header detected in tracked file" >&2
             exit 1
           fi
+
+  synvak-dogfood:
+    name: synvak-dogfood
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Download and verify pinned synvak v0.1.1 binary
+        shell: bash
+        env:
+          SYNVAK_VERSION: v0.1.1
+          SYNVAK_ARCHIVE: synvak-v0.1.1-x86_64-unknown-linux-musl.tar.gz
+          SYNVAK_SHA256: d194912ba759cc598b46fae401575ce7c96ab2cc1c430e7d8ddf15ffbad8e568
+        run: |
+          set -euo pipefail
+          # Always run a pinned, verified release binary — never a binary built from the PR under review.
+          bin_dir="${RUNNER_TEMP}/synvak-dogfood"
+          mkdir -p "$bin_dir"
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            "https://github.com/synvak/synvak/releases/download/${SYNVAK_VERSION}/${SYNVAK_ARCHIVE}" \
+            -o "${bin_dir}/${SYNVAK_ARCHIVE}"
+          printf '%s  %s\n' "${SYNVAK_SHA256}" "${bin_dir}/${SYNVAK_ARCHIVE}" | sha256sum -c -
+          tar -xzf "${bin_dir}/${SYNVAK_ARCHIVE}" -C "$bin_dir" synvak
+          chmod +x "${bin_dir}/synvak"
+          "${bin_dir}/synvak" --version
+      - name: Run synvak diff on pull request
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/synvak-dogfood/synvak" diff "$BASE_SHA" "$HEAD_SHA" --fail-on high --color never
+      - name: Run synvak audit on push
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/synvak-dogfood/synvak" audit "$HEAD_SHA" --fail-on high --color never
