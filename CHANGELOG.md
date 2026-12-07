@@ -6,12 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-07
 
 ### Security
 
-- Isolated git object reading via `gix` without executing analyzed code, following host symlinks outside the repository tree, or reading untrusted git configuration (ADR-0007).
-- Fail-closed rejection of SHA-256 repositories and git alternates (`exit 2`), plus bounded parsing depth, file size, and symlink hop limits emitting explicit `UNANALYZED` findings.
+- Isolated git object reading via `gix` without executing analyzed code, following host symlinks outside the repository tree, or reading untrusted git configuration (ADR-0007), with explicit API overrides disabling `refs/replace/` (`core.useReplaceRefs=false`) and capping delta-base and object-cache allocations (`gitoxide.objects.allocLimit`, `gitoxide.objects.cacheLimit`) even under `Trust::Full`.
+- Fail-closed rejection of SHA-256 repositories and git alternates (`exit 2`), sticky fail-closed `SVK9002`/`SVK9003` findings in `diff()`, decoupled `base`/`head` JSON parse budgets, and bounded depth, segment/path bytes, symlink target bytes, JSON AST node count, and duplicate-key retention.
+- Unified bounded recursive directory-symlink projection shared across tree analysis and X25 indirection, plus a union POSIX-escape + naive tokenizer resisting quote-desync bypasses.
+- Header-only `blob_size()` checks for `FilePresence` and `JsonCache` pre-inflation budgeting, negative `BudgetExceeded` memoization, and object-id deduplication for symlink targets and Tier 2 `*.pem` inspection.
 - Output escaping (`EscapedText`) for ANSI sequences, bidirectional/invisible Unicode controls, GitHub Actions workflow commands, active Markdown links/images, and URL defanging, with structural separation of untrusted fields in JSON output.
 - Hardened release workflow with SHA-pinned GitHub Actions, isolated write permissions in the `release` environment, `SHA256SUMS`, CycloneDX SBOM, and GitHub Artifact Attestations (SLSA provenance).
 
