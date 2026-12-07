@@ -10,7 +10,7 @@ authors.workspace = true
 description = "Deterministic analysis engine for synvak"
 
 [dependencies]
-synvak-db = { version = "0.1.1", path = "../synvak-db" }
+synvak-db = { version = "0.1.2", path = "../synvak-db" }
 # Isolated, read-only object access (ADR-0007). `sha256` is enabled only so
 # SHA-256 repositories open and can be rejected with a typed error.
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }

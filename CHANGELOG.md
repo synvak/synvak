@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [0.1.2] - 2026-12-07
+
+### Security
+
+- Kept `Resolution::TooManyHops` and `Resolution::Unanalyzed` symlinks strictly fail-closed and sticky in `diff()`, and recorded `TooManyHops`/`Unanalyzed` initial directory symlinks in `virtual_paths` `budget_exceeded` (`SVK9002`) so long symlink chains cannot mask newly added autorun payloads (#66).
+- Added deterministic ASCII case-folding fallback for `Dangling` symlinks (`Resolution::CaseFolded` emits `SVK5003` and projects/analyzes the target; `Resolution::CaseAmbiguous` fails closed with sticky `SVK9002`), closing macOS/Windows case-insensitive symlink fail-open bypasses (#67).
+- Bounded X25 command tokenization and JSON matcher evaluation under git blob deduplication by memoizing `matches_entry` and token extraction per `(blob_id, mode, entry_id)`, capping `tokenize()` passes and union, short-circuiting on budget exhaustion, and capping X25 overflow with a sticky `<repository>` `SVK9002` sentinel (#68).
+- Emitted sticky `SVK9003` when a gitlink (submodule) or symlink into a gitlink occupies a literal catalog directory prefix (`.vscode`, `.devcontainer`, `.claude`, etc.) while keeping ordinary submodules silent (#69).
+
+### Changed
+
+- Rewrote `README.md` with verified CLI outputs, `SHA256SUMS` + `gh attestation verify` instructions, and the 18-entry `db/` table (#61).
+- Added CI dogfooding (`synvak-dogfood`) using a pinned, SHA-256 verified release binary (#62), a read-only `release-dry-run.yml` workflow for release/packaging PRs, and upgraded SHA-pinned GitHub Actions to Node 24 releases (#64).
+- Added a pinned 20-repository OSS calibration manifest (`docs/calibration/v0.1.1-oss-manifest.json`), independent inert incident corpus (`docs/calibration/incidents.toml`), and reproducible calibration report (`docs/calibration/v0.1.1-report.md`) (#63).
+- Amended ADR-0014 (CI-first `v0.2.0`), ADR-0009 (Tier 1 `UNANALYZED` must not downgrade `Critical`), and ADR-0007 §1.5 (`gix` overrides and `stderr`-only `.git/config` diagnostic wording) (#65).
+
 ## [0.1.1] - 2026-12-07
 
 ### Fixed

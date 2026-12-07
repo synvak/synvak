@@ -14,7 +14,7 @@ name = "synvak"
 path = "src/main.rs"
 
 [dependencies]
-synvak-core = { version = "0.1.1", path = "../synvak-core" }
+synvak-core = { version = "0.1.2", path = "../synvak-core" }
 
 [dev-dependencies]
 # Same pin and features as synvak-core, so no new crate enters the lockfile;
