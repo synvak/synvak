@@ -1,6 +1,6 @@
 # ADR-0007: Self-Security, Threat Model, and Supply Chain Policy
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-07)
 - **Date:** 2026-12-04
 
 ## Context
@@ -16,7 +16,7 @@ Because `synvak` inspects untrusted repositories and PRs (potentially crafted by
   2. Offline by default (no ambient network calls).
   3. Read git objects directly — never follow filesystem symlinks outside the git tree.
   4. Apply config/suppressions exclusively from `BaseConfig` (never from PR `head`, never from the target repo during `audit`).
-  5. **Hardened git access:** Open repositories in `gix` with `Options::isolated()`. If a `git` CLI fallback is ever introduced (deferred, ADR-0002), this is the project's **single canonical invocation**: read-only plumbing only (`rev-parse`, `ls-tree -z`, `cat-file --batch`) with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null|NUL`, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c diff.external= -c core.attributesFile=/dev/null -c protocol.ext.allow=never -c diff.renames=false -c core.quotepath=false -c core.autocrlf=false`. If local `.git/config` defines `fsmonitor`, `hooksPath`, or `sshCommand`, print a host diagnostic on `stderr` only (not a finding: `.git/config` is not an input of the determinism contract, ADR-0006).
+  5. **Hardened git access:** Open repositories in `gix` with `Options::isolated()` plus explicit API overrides disabling `refs/replace/` (`core.useReplaceRefs=false`) and capping object/delta allocations (`gitoxide.objects.allocLimit`, `gitoxide.objects.cacheLimit`) even under `Trust::Full`. `gix` reads local `.git/config` only for repository format metadata and never executes hooks, `fsmonitor`, filters, or `sshCommand`. If a `git` CLI fallback is ever introduced (deferred, ADR-0002), this is the project's **single canonical invocation**: read-only plumbing only (`rev-parse`, `ls-tree -z`, `cat-file --batch`) with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null|NUL`, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c diff.external= -c core.attributesFile=/dev/null -c protocol.ext.allow=never -c diff.renames=false -c core.quotepath=false -c core.autocrlf=false`. Any optional host-environment diagnostic warning about suspicious `.git/config` keys (`fsmonitor`, `hooksPath`, `sshCommand`) must be written to `stderr` only — never emitted as a finding or into `warnings[]`, because `.git/config` is not an input of the determinism contract (ADR-0006).
 
 ### 2. Hostile Input, Output Escaping & Prompt-Injection Defenses
 - **Fail-closed budgets:** Deterministic limits on per-file bytes, total bytes, nesting depth (≤ 64), symlink hops (≤ 16), and YAML alias expansion; exceeding any budget emits an explicit `UNANALYZED` finding.
