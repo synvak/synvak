@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [0.1.1] - 2026-12-07
+
+### Fixed
+
+- Fixed the CycloneDX SBOM step in `.github/workflows/release.yml` by passing a directory containing `Cargo.lock` to `anchore/sbom-action` and disabling its automatic release-asset upload (`v0.1.0` tag remained unpublished due to this CI failure; tags are immutable per ADR-0011).
+
 ## [0.1.0] - 2026-12-07
 
 ### Security
