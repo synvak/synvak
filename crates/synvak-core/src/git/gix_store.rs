@@ -1,8 +1,9 @@
 //! [`TreeStore`] over a real repository, read through gix in isolated mode.
 //!
 //! Every object is sized from its header before it is read, and gix rejects a
-//! loose object whose body is longer than its header declares. Known gap: a
-//! packed delta is sized by its result, but its base is inflated in full.
+//! loose object whose body is longer than its header declares. Explicit API
+//! config overrides disable `refs/replace/` object spoofing and cap delta-base
+//! and object-cache allocations regardless of directory ownership (`Trust::Full`).
 
 use std::fmt;
 use std::path::Path;
@@ -18,6 +19,9 @@ use crate::error::EngineError;
 
 /// Largest tree, commit, or tag object read, in bytes (blobs use the caller's budget).
 pub const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum object cache size permitted for gix regardless of `.git/config` (16 MiB).
+const MAX_OBJECT_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Most annotated tags peeled in a chain before giving up; git creates one
 /// level, so a longer chain is hostile input rather than real history.
@@ -70,8 +74,16 @@ impl GixTreeStore {
     /// # }
     /// ```
     pub fn open(path: &Path) -> Result<Self, EngineError> {
-        let repo = gix::open_opts(path, gix::open::Options::isolated())
-            .map_err(|_| EngineError::IoFailure)?;
+        // `Options::isolated()` leaves `core.useReplaceRefs=true` and omits
+        // `allocLimit` under `Trust::Full` (e.g. CI checkouts). Override both
+        // explicitly so hostile `.git/config` or `refs/replace/` cannot spoof
+        // objects or trigger unbounded delta-base / cache allocations.
+        let opts = gix::open::Options::isolated().config_overrides([
+            String::from("core.useReplaceRefs=false"),
+            format!("gitoxide.objects.allocLimit={MAX_OBJECT_BYTES}"),
+            format!("gitoxide.objects.cacheLimit={MAX_OBJECT_CACHE_BYTES}"),
+        ]);
+        let repo = gix::open_opts(path, opts).map_err(|_| EngineError::IoFailure)?;
         if repo.object_hash() != HashKind::Sha1 {
             return Err(EngineError::Sha256RepoUnsupported);
         }
@@ -246,7 +258,7 @@ impl TreeStore for GixTreeStore {
 mod tests {
     use std::path::Path;
 
-    use super::check_no_alternates;
+    use super::{GixTreeStore, MAX_OBJECT_BYTES, MAX_OBJECT_CACHE_BYTES, check_no_alternates};
     use crate::error::EngineError;
 
     #[test]
@@ -265,5 +277,21 @@ mod tests {
                 Err(EngineError::IoFailure)
             );
         }
+    }
+
+    #[test]
+    fn open_enforces_hardened_gix_config_overrides() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let store = GixTreeStore::open(&repo_root).expect("open workspace repo");
+        let cfg = store.repo.config_snapshot();
+        assert_eq!(cfg.boolean("core.useReplaceRefs"), Some(false));
+        assert_eq!(
+            cfg.integer("gitoxide.objects.allocLimit"),
+            Some(i64::try_from(MAX_OBJECT_BYTES).expect("i64"))
+        );
+        assert_eq!(
+            cfg.integer("gitoxide.objects.cacheLimit"),
+            Some(i64::try_from(MAX_OBJECT_CACHE_BYTES).expect("i64"))
+        );
     }
 }
