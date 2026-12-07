@@ -55,6 +55,14 @@ pub trait TreeStore {
         max_entries: usize,
     ) -> Result<Vec<RawEntry<Self::Id>>, EngineError>;
 
+    /// Returns the declared byte size of a blob without inflating its body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::MissingGitObject`] if `id` does not exist and
+    /// [`EngineError::InvalidGitObject`] if it is not a blob.
+    fn blob_size(&self, id: &Self::Id) -> Result<u64, EngineError>;
+
     /// Returns a blob, or its size if it is larger than `max_bytes`.
     ///
     /// # Errors

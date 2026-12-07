@@ -10,7 +10,7 @@ use synvak_db::schema::{Entry, Format, Matcher};
 use self::symlink::{analyze_projected_catalog, analyze_symlink};
 use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_FILE};
 use super::glob::matches_glob;
-use super::heuristics::sensitive_filename_finding;
+use super::heuristics::{PemCache, sensitive_filename_finding_cached};
 use super::matcher::matches_json;
 use super::signals::{
     SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_UNANALYZED_FILE,
@@ -20,7 +20,7 @@ use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity};
-use crate::git::{Blob, EntryKind, Skipped, TreeStore, WalkEntry};
+use crate::git::{EntryKind, Skipped, TreeStore, WalkEntry};
 use crate::parsers::JsonMode;
 use crate::path::RepoPath;
 
@@ -95,6 +95,9 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
     // Tier 1 first (ADR-0008 §2.1): autorun configs, symlinks, and unknown modes
     // are always analyzed before Tier 2 heuristics so floods cannot starve them.
     for entry in &walk_res.entries {
+        if findings.is_truncated() {
+            break;
+        }
         if let EntryKind::Unknown(_) = entry.kind {
             findings.insert(simple_finding(
                 Severity::High,
@@ -148,11 +151,12 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
             break;
         }
     }
+    let mut pem_cache = PemCache::new();
     for entry in &walk_res.entries {
         if findings.is_truncated() {
             break;
         }
-        if let Some(finding) = sensitive_filename_finding(store, entry)?
+        if let Some(finding) = sensitive_filename_finding_cached(store, entry, &mut pem_cache)?
             && !findings.insert(finding)
         {
             break;
@@ -259,7 +263,7 @@ fn analyze_blob<S: TreeStore>(
         })
         .collect();
     if !presence_entries.is_empty() {
-        let Blob::Full(_) = store.read_blob(id, MAX_CONFIG_BYTES)? else {
+        if store.blob_size(id)? > MAX_CONFIG_BYTES {
             findings.insert(simple_finding(
                 Severity::High,
                 SVK_UNANALYZED_FILE,
@@ -267,7 +271,7 @@ fn analyze_blob<S: TreeStore>(
                 "tier-1 file exceeds size budget",
             ));
             return Ok(());
-        };
+        }
         for db_entry in presence_entries {
             findings.insert(entry_finding(db_entry, report_path.clone()));
         }
