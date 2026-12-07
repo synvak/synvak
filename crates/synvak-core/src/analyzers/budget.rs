@@ -3,12 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use synvak_db::schema::Entry;
+
+use super::matcher::matches_json;
 use super::signals::{SVK_UNANALYZED_FILE, simple_finding};
 use super::tree::MAX_CONFIG_BYTES;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
 use crate::git::{Blob, TreeStore};
-use crate::parsers::{JsonDocument, JsonMode, parse_json};
+use crate::parsers::{JsonDocument, JsonMode, JsonNode, parse_json};
 use crate::path::RepoPath;
 
 /// Maximum `SVK5001` duplicate-key findings emitted per file before failing
@@ -107,11 +110,15 @@ pub enum CachedJson {
 ///
 /// Prevents O(paths * blob_size) parse amplification when git deduplicates the
 /// same config blob across many paths and avoids parsing each config twice
-/// (once in `analyze_tree` and once in `X25` indirection).
+/// (once in `analyze_tree` and once in `X25` indirection). Matcher outcomes
+/// are memoized per `(blob, mode, entry)` too, so one large blob deduplicated
+/// across many catalog paths is walked once, not once per path.
 #[derive(Clone, Debug)]
 pub struct JsonCache<Id> {
     entries: BTreeMap<(Id, JsonMode), CachedJson>,
     parsed_bytes: u64,
+    matches: BTreeMap<(Id, JsonMode), BTreeMap<String, bool>>,
+    matcher_evaluations: u64,
 }
 
 impl<Id: Ord> Default for JsonCache<Id> {
@@ -127,7 +134,31 @@ impl<Id: Ord> JsonCache<Id> {
         Self {
             entries: BTreeMap::new(),
             parsed_bytes: 0,
+            matches: BTreeMap::new(),
+            matcher_evaluations: 0,
         }
+    }
+
+    /// Returns whether any matcher of `entry` holds in `root`, the document
+    /// parsed from `(id, mode)`, evaluating it at most once per triple.
+    pub fn matches_entry(&mut self, id: &Id, mode: JsonMode, entry: &Entry, root: &JsonNode) -> bool
+    where
+        Id: Clone,
+    {
+        let per_blob = self.matches.entry((id.clone(), mode)).or_default();
+        if let Some(&hit) = per_blob.get(entry.id.as_str()) {
+            return hit;
+        }
+        self.matcher_evaluations = self.matcher_evaluations.saturating_add(1);
+        let hit = entry.matchers.iter().any(|m| matches_json(m, root));
+        per_blob.insert(entry.id.clone(), hit);
+        hit
+    }
+
+    /// Number of uncached matcher evaluations performed by [`Self::matches_entry`].
+    #[must_use]
+    pub const fn matcher_evaluations(&self) -> u64 {
+        self.matcher_evaluations
     }
 
     /// Returns the cached parse result for `(id, mode)`, reading and parsing
@@ -178,5 +209,48 @@ impl<Id: Ord> JsonCache<Id> {
         };
         self.entries.insert(key, outcome.clone());
         Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use synvak_db::Db;
+
+    use super::JsonCache;
+    use crate::analyzers::snapshot::TreeSnapshot;
+    use crate::analyzers::tree::analyze_snapshot_with_cache;
+    use crate::git::{MemTreeStore, RawEntry};
+
+    #[test]
+    fn matcher_runs_once_per_blob_across_deduplicated_paths() {
+        let db = Db::embedded().expect("db");
+        let mut store = MemTreeStore::new();
+        // Many script names, none a Composer lifecycle event: no finding, so
+        // the findings cap never stops the per-path loop early.
+        let names: Vec<String> = (0..2_000).map(|i| format!(r#""s{i}":"x""#)).collect();
+        let doc = format!(r#"{{"scripts":{{{}}}}}"#, names.join(","));
+        let blob = store.add_blob(doc.into_bytes());
+        let leaf = store.add_tree(vec![RawEntry {
+            name: b"composer.json".to_vec(),
+            mode: 0o100_644,
+            id: blob,
+        }]);
+        let root = store.add_tree(
+            (0..500)
+                .map(|i| RawEntry {
+                    name: format!("d{i:03}").into_bytes(),
+                    mode: 0o040_000,
+                    id: leaf,
+                })
+                .collect(),
+        );
+        let snap = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
+        let mut cache = JsonCache::new();
+
+        let analysis =
+            analyze_snapshot_with_cache(&store, &snap, db, &mut cache).expect("analysis");
+
+        assert!(analysis.findings.is_empty());
+        assert_eq!(cache.matcher_evaluations(), 1);
     }
 }

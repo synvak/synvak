@@ -36,19 +36,30 @@ const ROOT_PREFIXES: &[&[u8]] = &[
 /// 2. A naive pass that treats quotes as separators so quote desynchronization
 ///    (unclosed quotes, `cmd.exe` `^"` escapes, or unquoted Windows backslash
 ///    paths) can never swallow subsequent script tokens.
-pub(super) fn tokenize(s: &str) -> Vec<Vec<u8>> {
+///
+/// Returns `None` as soon as either pass, or their union, exceeds `limit`
+/// tokens, so a hostile 1 MiB command never materializes ~500k tokens.
+pub(super) fn tokenize(s: &str, limit: usize) -> Option<Vec<Vec<u8>>> {
     let bytes = s.as_bytes();
-    let mut out = tokenize_posix(bytes);
+    let mut out = tokenize_posix(bytes, limit)?;
     let mut seen: BTreeSet<Vec<u8>> = out.iter().cloned().collect();
-    for tok in tokenize_naive(bytes) {
+    for tok in tokenize_naive(bytes, limit)? {
         if seen.insert(tok.clone()) {
-            out.push(tok);
+            push_capped(&mut out, tok, limit)?;
         }
     }
-    out
+    Some(out)
 }
 
-fn tokenize_posix(bytes: &[u8]) -> Vec<Vec<u8>> {
+fn push_capped(out: &mut Vec<Vec<u8>>, tok: Vec<u8>, limit: usize) -> Option<()> {
+    if out.len() >= limit {
+        return None;
+    }
+    out.push(tok);
+    Some(())
+}
+
+fn tokenize_posix(bytes: &[u8], limit: usize) -> Option<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     let mut cur = Vec::new();
     let mut quote: Option<u8> = None;
@@ -94,7 +105,7 @@ fn tokenize_posix(bytes: &[u8]) -> Vec<Vec<u8>> {
             }
             None if SEPARATORS.contains(&b) => {
                 if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                    push_capped(&mut out, std::mem::take(&mut cur), limit)?;
                 }
             }
             None => {
@@ -104,27 +115,27 @@ fn tokenize_posix(bytes: &[u8]) -> Vec<Vec<u8>> {
         i += 1;
     }
     if !cur.is_empty() {
-        out.push(cur);
+        push_capped(&mut out, cur, limit)?;
     }
-    out
+    Some(out)
 }
 
-fn tokenize_naive(bytes: &[u8]) -> Vec<Vec<u8>> {
+fn tokenize_naive(bytes: &[u8], limit: usize) -> Option<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     let mut cur = Vec::new();
     for &b in bytes {
         if SEPARATORS.contains(&b) || b == b'"' || b == b'\'' {
             if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+                push_capped(&mut out, std::mem::take(&mut cur), limit)?;
             }
         } else {
             cur.push(b);
         }
     }
     if !cur.is_empty() {
-        out.push(cur);
+        push_capped(&mut out, cur, limit)?;
     }
-    out
+    Some(out)
 }
 
 /// Strips a recognized project-root variable prefix (e.g. `$CLAUDE_PROJECT_DIR/`
@@ -144,7 +155,7 @@ mod tests {
 
     #[test]
     fn tokenize_splits_operators_and_preserves_quoted_paths() {
-        let got = tokenize("node ./a.js;sh 'b.sh'&&x --c=d.sh");
+        let got = tokenize("node ./a.js;sh 'b.sh'&&x --c=d.sh", usize::MAX).expect("within limit");
         let want: Vec<Vec<u8>> = [
             &b"node"[..],
             b"./a.js",
@@ -162,26 +173,32 @@ mod tests {
 
     #[test]
     fn tokenize_handles_quoted_spaces_and_claude_project_dir() {
-        let got = tokenize(r#"sh "./scripts/my hook.sh" && sh "$CLAUDE_PROJECT_DIR"/scripts/x.sh"#);
+        let got = tokenize(
+            r#"sh "./scripts/my hook.sh" && sh "$CLAUDE_PROJECT_DIR"/scripts/x.sh"#,
+            usize::MAX,
+        )
+        .expect("within limit");
         assert!(got.contains(&b"./scripts/my hook.sh".to_vec()));
         assert!(got.contains(&b"$CLAUDE_PROJECT_DIR/scripts/x.sh".to_vec()));
     }
 
     #[test]
     fn tokenize_resists_backslash_escapes_and_quote_desync() {
-        let escaped_unquoted = tokenize(r#"echo \"; sh evil.sh"#);
+        let escaped_unquoted =
+            tokenize(r#"echo \"; sh evil.sh"#, usize::MAX).expect("within limit");
         assert!(escaped_unquoted.contains(&b"evil.sh".to_vec()));
 
-        let escaped_in_double = tokenize(r#"echo "a\"b" && sh evil.sh"#);
+        let escaped_in_double =
+            tokenize(r#"echo "a\"b" && sh evil.sh"#, usize::MAX).expect("within limit");
         assert!(escaped_in_double.contains(&b"evil.sh".to_vec()));
 
-        let cmd_caret = tokenize(r#"echo ^" & evil.cmd"#);
+        let cmd_caret = tokenize(r#"echo ^" & evil.cmd"#, usize::MAX).expect("within limit");
         assert!(cmd_caret.contains(&b"evil.cmd".to_vec()));
 
-        let unclosed = tokenize(r#"echo "unclosed; sh evil.sh"#);
+        let unclosed = tokenize(r#"echo "unclosed; sh evil.sh"#, usize::MAX).expect("within limit");
         assert!(unclosed.contains(&b"evil.sh".to_vec()));
 
-        let win_path = tokenize(r#"cmd /c scripts\evil.cmd"#);
+        let win_path = tokenize(r#"cmd /c scripts\evil.cmd"#, usize::MAX).expect("within limit");
         assert!(win_path.contains(&br"scripts\evil.cmd".to_vec()));
     }
 
@@ -203,5 +220,20 @@ mod tests {
             strip_root_prefix(b"scripts/x.sh"),
             (&b"scripts/x.sh"[..], false)
         );
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::tokenize;
+
+    #[test]
+    fn tokenize_stops_at_the_token_limit() {
+        let many = "a ".repeat(1000);
+        assert!(tokenize(&many, 999).is_none());
+        assert_eq!(tokenize(&many, 1000).map(|t| t.len()), Some(1000));
+        // The union of both passes is capped too.
+        assert!(tokenize(r#"'x y'"#, 2).is_none());
+        assert_eq!(tokenize(r#"'x y'"#, 3).map(|t| t.len()), Some(3));
     }
 }

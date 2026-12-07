@@ -4,10 +4,12 @@ use synvak_core::analyzers::budget::{
     MAX_DUPLICATE_KEYS_PER_FILE, MAX_FINDINGS, MAX_TOTAL_PARSED_BYTES,
 };
 use synvak_core::analyzers::heuristics::MAX_TIER2_READ_BYTES;
+use synvak_core::analyzers::indirection::indirection_findings;
 use synvak_core::analyzers::signals::{
     SVK_AUTORUN_MATCH, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_UNANALYZED_FILE,
     SVK_UNANALYZED_TREE_ENTRY,
 };
+use synvak_core::analyzers::snapshot::TreeSnapshot;
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
 use synvak_core::git::{
     MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MemTreeStore, RawEntry, SkipReason, TreeIndex, walk,
@@ -389,4 +391,54 @@ fn json_parser_bounds_ast_nodes_and_duplicate_key_retention() {
     dups.push('}');
     let doc = parse_json(dups.as_bytes(), JsonMode::Json).expect("parse");
     assert_eq!(doc.duplicates.len(), MAX_RECORDED_DUPLICATES);
+}
+
+/// Audit #2 H3: one hostile `composer.json` blob deduplicated across more
+/// `**/composer.json` paths than `MAX_FINDINGS`, with a ~1 MiB command string.
+/// X25 must read and tokenize it once, fail closed with `SVK9002`, and keep
+/// its overflow output bounded instead of one finding per path.
+#[test]
+fn x25_shared_hostile_blob_is_bounded_and_fails_closed() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let tokens = "a ".repeat(500_000);
+    let doc = format!(r#"{{"scripts":{{"post-install-cmd":"{tokens}"}}}}"#);
+    assert!(u64::try_from(doc.len()).expect("len") <= MAX_CONFIG_BYTES);
+    let blob = store.add_blob(doc.into_bytes());
+    let leaf = store.add_tree(vec![RawEntry {
+        name: b"composer.json".to_vec(),
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    let root = store.add_tree(
+        (0..(2 * MAX_FINDINGS))
+            .map(|i| RawEntry {
+                name: format!("d{i:05}").into_bytes(),
+                mode: 0o040_000,
+                id: leaf,
+            })
+            .collect(),
+    );
+    let head = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
+    store.reset_stats();
+
+    let found = indirection_findings(&store, None, &head, db).expect("x25");
+
+    assert_eq!(store.blob_reads(), 1, "shared blob must be read once");
+    assert!(
+        found.len() <= MAX_FINDINGS + 1,
+        "X25 output must stay bounded"
+    );
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    assert!(found.iter().any(|f| {
+        f.signal_id == svk9002
+            && f.severity == Severity::High
+            && f.path.as_bytes() == b"<repository>"
+    }));
+    assert!(
+        found
+            .iter()
+            .filter(|f| f.signal_id == svk9002)
+            .all(|f| f.severity == Severity::High)
+    );
 }
