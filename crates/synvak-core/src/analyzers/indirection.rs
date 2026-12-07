@@ -10,11 +10,14 @@
 //! reference when it names a file of the tree relative to the config's
 //! directory or any ancestor of it. This over-approximates on purpose.
 
+mod tokens;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use synvak_db::Db;
 use synvak_db::schema::{Entry, Format};
 
+use self::tokens::{strip_root_prefix, tokenize};
 use super::budget::{CachedJson, JsonCache};
 use super::matcher::{matches_json, selected_strings};
 use super::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, entry_severity, signal_id};
@@ -22,7 +25,7 @@ use super::snapshot::TreeSnapshot;
 use super::tree::matching_entries;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
-use crate::git::{MAX_TARGET_BYTES, TreeStore};
+use crate::git::{MAX_NESTING_DEPTH, MAX_TARGET_BYTES, TreeStore};
 use crate::parsers::JsonMode;
 use crate::path::RepoPath;
 
@@ -33,12 +36,9 @@ pub const MAX_REF_NODES: usize = 1024;
 /// lookups into a CPU sink.
 pub const MAX_REF_TOKENS: usize = 16_384;
 
-/// Bytes that end a token. Splitting on shell operators and quotes keeps
-/// `./a.sh;` or `--config=./x.js` from hiding a path.
-const SEPARATORS: &[u8] = b" \t\r\n;|&()<>\"'`=";
-
-/// VS Code task variable for the workspace folder root.
-const WORKSPACE_FOLDER: &str = "${workspaceFolder}/";
+/// Maximum cumulative path-resolution bytes processed across X25 token lookups
+/// per tree before failing closed with `SVK9002` (ADR-0008 §2).
+pub const MAX_REF_WORK_BYTES: usize = 262_144;
 
 type RefKey<'db> = (RepoPath, &'db str);
 
@@ -109,14 +109,24 @@ pub(crate) fn indirection_findings_with_cache<S: TreeStore>(
 
     let mut findings = BTreeSet::new();
     for config in &head_refs.overflow {
-        findings.insert(finding(
-            Severity::High,
-            SVK_UNANALYZED_FILE,
-            config.clone(),
-            None,
-            "local script references exceed analysis budget",
-            None,
-        ));
+        let unchanged_overflow = match (base, &base_refs) {
+            (Some(b), Some(br)) => {
+                br.overflow.contains(config)
+                    && b.resolve_file(config).map(|e| &e.id)
+                        == head.resolve_file(config).map(|e| &e.id)
+            }
+            _ => false,
+        };
+        if !unchanged_overflow {
+            findings.insert(finding(
+                Severity::High,
+                SVK_UNANALYZED_FILE,
+                config.clone(),
+                None,
+                "local script references exceed analysis budget",
+                None,
+            ));
+        }
     }
     for (key, (config, entry)) in &head_refs.refs {
         let unchanged = match (base, &base_refs) {
@@ -149,6 +159,7 @@ fn collect_refs<'db, S: TreeStore>(
 ) -> Result<ScriptRefs<'db>, EngineError> {
     let mut out = ScriptRefs::default();
     let mut tokens_left = MAX_REF_TOKENS;
+    let mut work_bytes_left = MAX_REF_WORK_BYTES;
     for walked in &snap.walk.entries {
         let entries: Vec<&Entry> = matching_entries(db, &walked.path)
             .into_iter()
@@ -182,13 +193,18 @@ fn collect_refs<'db, S: TreeStore>(
             for selector in &entry.script_ref_fields {
                 selected_strings(&doc.root, selector, &mut strings);
             }
-            for token in strings.iter().flat_map(|s| tokens(s)) {
+            for token in strings.iter().flat_map(|s| tokenize(s)) {
                 if tokens_left == 0 {
                     out.overflow.insert(walked.path.clone());
                     break 'entries;
                 }
                 tokens_left -= 1;
-                for script in resolve_token(snap, &walked.path, token) {
+                let Ok(scripts) = resolve_token(snap, &walked.path, &token, &mut work_bytes_left)
+                else {
+                    out.overflow.insert(walked.path.clone());
+                    break 'entries;
+                };
+                for script in scripts {
                     let key = (script, entry.id.as_str());
                     if out.refs.contains_key(&key) {
                         continue;
@@ -205,24 +221,25 @@ fn collect_refs<'db, S: TreeStore>(
     Ok(out)
 }
 
-fn tokens(s: &str) -> impl Iterator<Item = &[u8]> {
-    s.as_bytes()
-        .split(|b| SEPARATORS.contains(b))
-        .filter(|t| !t.is_empty())
-}
-
 /// Returns the real paths of the files `token` names, relative to the
-/// config's directory and each of its ancestors.
+/// config's directory and each of its ancestors (or repository root when a
+/// project-root variable prefix was stripped). Returns `Err(())` if the
+/// cumulative byte work budget is exhausted.
 fn resolve_token<Id: Clone + Ord>(
     snap: &TreeSnapshot<Id>,
     config: &RepoPath,
     token: &[u8],
-) -> Vec<RepoPath> {
-    let token = token
-        .strip_prefix(WORKSPACE_FOLDER.as_bytes())
-        .unwrap_or(token);
-    if token.len() > MAX_TARGET_BYTES || token.starts_with(b"/") {
-        return Vec::new();
+    work_bytes_left: &mut usize,
+) -> Result<Vec<RepoPath>, ()> {
+    let (token, root_prefixed) = strip_root_prefix(token);
+    let base_cost = token.len().max(1);
+    if base_cost > *work_bytes_left {
+        *work_bytes_left = 0;
+        return Err(());
+    }
+    *work_bytes_left -= base_cost;
+    if token.is_empty() || token.len() > MAX_TARGET_BYTES || token.starts_with(b"/") {
+        return Ok(Vec::new());
     }
     // `\` is a separator for cmd.exe; treating it as `/` over-approximates.
     let token: Vec<u8> = token
@@ -231,10 +248,22 @@ fn resolve_token<Id: Clone + Ord>(
         .collect();
 
     let mut found = Vec::new();
-    let mut dir: &[u8] = config.as_bytes();
+    let mut dir: &[u8] = if root_prefixed {
+        b""
+    } else {
+        config.as_bytes()
+    };
     loop {
-        let parent = dir.iter().rposition(|&b| b == b'/');
-        dir = parent.map_or(&[][..], |i| &dir[..i]);
+        if !root_prefixed {
+            let parent = dir.iter().rposition(|&b| b == b'/');
+            dir = parent.map_or(&[][..], |i| &dir[..i]);
+        }
+        let step_cost = dir.len().saturating_add(token.len()).max(1);
+        if step_cost > *work_bytes_left {
+            *work_bytes_left = 0;
+            return Err(());
+        }
+        *work_bytes_left -= step_cost;
         if let Some(candidate) = join_normalized(dir, &token)
             && let Some(file) = snap.resolve_file(&candidate)
             && !found.contains(&file.path)
@@ -242,12 +271,13 @@ fn resolve_token<Id: Clone + Ord>(
             found.push(file.path.clone());
         }
         if dir.is_empty() {
-            return found;
+            return Ok(found);
         }
     }
 }
 
-/// Joins `rel` onto `dir`, folding `.` and `..` lexically; `None` above the root.
+/// Joins `rel` onto `dir`, folding `.` and `..` lexically; `None` above the root
+/// or beyond [`MAX_NESTING_DEPTH`].
 fn join_normalized(dir: &[u8], rel: &[u8]) -> Option<RepoPath> {
     let mut segments: Vec<&[u8]> = dir
         .split(|&b| b == b'/')
@@ -259,7 +289,12 @@ fn join_normalized(dir: &[u8], rel: &[u8]) -> Option<RepoPath> {
             b".." => {
                 segments.pop()?;
             }
-            s => segments.push(s),
+            s => {
+                segments.push(s);
+                if segments.len() > MAX_NESTING_DEPTH + 1 {
+                    return None;
+                }
+            }
         }
     }
     RepoPath::new(segments.join(&b'/')).ok()
@@ -287,14 +322,7 @@ fn finding(
 
 #[cfg(test)]
 mod tests {
-    use super::{join_normalized, tokens};
-
-    #[test]
-    fn tokens_split_on_shell_operators_and_quotes() {
-        let got: Vec<&[u8]> = tokens("node ./a.js;sh 'b.sh'&&x --c=d.sh").collect();
-        let want: Vec<&[u8]> = vec![b"node", b"./a.js", b"sh", b"b.sh", b"x", b"--c", b"d.sh"];
-        assert_eq!(got, want);
-    }
+    use super::join_normalized;
 
     #[test]
     fn join_normalized_folds_dots_and_rejects_escapes() {

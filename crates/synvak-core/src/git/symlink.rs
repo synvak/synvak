@@ -135,27 +135,33 @@ impl TreeIndex {
     #[must_use]
     pub fn resolve(&self, path: &RepoPath) -> Resolution {
         // Iterative (ADR-0006): segments still to visit, and the physical path
-        // resolved so far. Work is bounded by hops x target length.
+        // resolved so far maintained incrementally in `key` (O(total bytes)).
         let mut pending: VecDeque<Vec<u8>> = split(path.as_bytes()).collect();
-        let mut resolved: Vec<Vec<u8>> = Vec::new();
+        let mut key: Vec<u8> = Vec::with_capacity(path.as_bytes().len());
+        let mut seg_starts: Vec<usize> = Vec::new();
         let mut hops = 0;
         while let Some(segment) = pending.pop_front() {
             match segment.as_slice() {
                 b"" | b"." => continue,
                 b".." => {
-                    if resolved.pop().is_none() {
+                    let Some(start) = seg_starts.pop() else {
                         return Resolution::Outside;
-                    }
+                    };
+                    key.truncate(start);
                     continue;
                 }
                 // `.git` is the checkout's metadata, never part of the walked tree.
                 s if s.eq_ignore_ascii_case(b".git") => return Resolution::Outside,
-                _ => resolved.push(segment),
+                _ => {
+                    seg_starts.push(key.len());
+                    if !key.is_empty() {
+                        key.push(b'/');
+                    }
+                    key.extend_from_slice(&segment);
+                }
             }
-            let key = resolved.join(&b'/');
-            // `resolved` grows one segment at a time, even after a link jump, so
-            // any path at or below a too-deep directory passes through its key
-            // first. Stopping here, even before a `..`, keeps it fail-closed.
+            // `key` grows one segment at a time, even after a link jump, so any
+            // path at or below a too-deep directory passes through its key first.
             if self.too_deep.contains(&key) {
                 return Resolution::Unanalyzed;
             }
@@ -175,7 +181,9 @@ impl TreeIndex {
                         return Resolution::InvalidTarget;
                     }
                     // The target is relative to the directory holding the link.
-                    resolved.pop();
+                    if let Some(start) = seg_starts.pop() {
+                        key.truncate(start);
+                    }
                     for part in split(target).rev() {
                         pending.push_front(part);
                     }
@@ -194,10 +202,10 @@ impl TreeIndex {
                 None => return Resolution::Dangling,
             }
         }
-        if resolved.is_empty() {
+        if key.is_empty() {
             return Resolution::Root;
         }
-        RepoPath::new(resolved.join(&b'/')).map_or(Resolution::Dangling, Resolution::Path)
+        RepoPath::new(key).map_or(Resolution::Dangling, Resolution::Path)
     }
 }
 
