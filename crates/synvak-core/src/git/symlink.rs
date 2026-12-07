@@ -122,6 +122,15 @@ impl TreeIndex {
         index
     }
 
+    /// Returns the raw target bytes of the symlink walked at `path`, if any.
+    #[must_use]
+    pub fn link_target(&self, path: &RepoPath) -> Option<&[u8]> {
+        match self.nodes.get(path.as_bytes()) {
+            Some(StoredNode::Symlink(target)) => Some(target),
+            _ => None,
+        }
+    }
+
     fn add_parents(&mut self, path: &[u8]) {
         for (i, &b) in path.iter().enumerate() {
             if b == b'/' && !self.dirs.contains(&path[..i]) {

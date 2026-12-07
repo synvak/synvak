@@ -1,5 +1,6 @@
 //! Single-tree deterministic analyzer connecting git walks, symlinks, parsers, and `synvak-db`.
 
+mod gitlink;
 mod symlink;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +145,7 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
         }
     }
     analyze_projected_catalog(store, snapshot, db, &by_path, cache, &mut findings)?;
+    gitlink::flag_catalog_gitlinks(snapshot, db, &by_path, &mut findings);
 
     for skipped in &walk_res.skipped {
         if !findings.insert(skipped_finding(skipped)?) {
