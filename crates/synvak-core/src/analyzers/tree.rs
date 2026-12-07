@@ -1,22 +1,25 @@
 //! Single-tree deterministic analyzer connecting git walks, symlinks, parsers, and `synvak-db`.
 
+mod symlink;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use synvak_db::Db;
 use synvak_db::schema::{Entry, Format, Matcher};
 
+use self::symlink::analyze_symlink;
 use super::glob::matches_glob;
 use super::heuristics::sensitive_filename_finding;
 use super::matcher::matches_json;
 use super::signals::{
-    SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY,
-    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding, simple_finding,
+    SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_UNANALYZED_FILE,
+    SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding, simple_finding,
 };
 use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity};
-use crate::git::{Blob, EntryKind, Resolution, Skipped, TreeIndex, TreeStore, WalkEntry};
+use crate::git::{Blob, EntryKind, Skipped, TreeStore, WalkEntry};
 use crate::parsers::{JsonMode, parse_json};
 use crate::path::RepoPath;
 
@@ -111,67 +114,6 @@ pub fn analyze_snapshot<S: TreeStore>(
         files_scanned: u64::try_from(walk_res.entries.len()).unwrap_or(u64::MAX),
         files_skipped: u64::try_from(walk_res.skipped.len()).unwrap_or(u64::MAX),
     })
-}
-
-fn analyze_symlink<S: TreeStore>(
-    store: &S,
-    db: &Db,
-    index: &TreeIndex,
-    by_path: &BTreeMap<&RepoPath, &WalkEntry<S::Id>>,
-    entry: &WalkEntry<S::Id>,
-    matched_at_link: &[&Entry],
-    findings: &mut BTreeSet<Finding>,
-) -> Result<(), EngineError> {
-    match index.resolve(&entry.path) {
-        Resolution::Outside
-        | Resolution::InvalidTarget
-        | Resolution::TooManyHops
-        | Resolution::Unanalyzed => {
-            findings.insert(simple_finding(
-                Severity::High,
-                SVK_SYMLINK_ANOMALY,
-                entry.path.clone(),
-                "symlink resolution anomaly",
-            ));
-        }
-        Resolution::Dangling if !matched_at_link.is_empty() => {
-            findings.insert(simple_finding(
-                Severity::High,
-                SVK_SYMLINK_ANOMALY,
-                entry.path.clone(),
-                "dangling symlink at catalog path",
-            ));
-        }
-        Resolution::Path(target_path) if !matched_at_link.is_empty() => {
-            if let Some(target) = by_path.get(&target_path)
-                && matches!(target.kind, EntryKind::Regular | EntryKind::Executable)
-            {
-                analyze_blob(store, &target.id, &entry.path, matched_at_link, findings)?;
-            }
-        }
-        Resolution::Path(target_dir) if !by_path.contains_key(&target_dir) => {
-            // Directory symlink (X6): project entries under `target_dir/` onto `entry.path/`.
-            let mut prefix = target_dir.as_bytes().to_vec();
-            prefix.push(b'/');
-            for (sub_path, sub_entry) in by_path {
-                if let Some(rest) = sub_path.as_bytes().strip_prefix(prefix.as_slice())
-                    && matches!(sub_entry.kind, EntryKind::Regular | EntryKind::Executable)
-                {
-                    let mut vbytes = entry.path.as_bytes().to_vec();
-                    vbytes.push(b'/');
-                    vbytes.extend_from_slice(rest);
-                    if let Ok(vpath) = RepoPath::new(vbytes) {
-                        let matched = matching_entries(db, &vpath);
-                        if !matched.is_empty() {
-                            analyze_blob(store, &sub_entry.id, &vpath, &matched, findings)?;
-                        }
-                    }
-                }
-            }
-        }
-        Resolution::Dangling | Resolution::Path(_) | Resolution::Root => {}
-    }
-    Ok(())
 }
 
 fn analyze_blob<S: TreeStore>(

@@ -111,3 +111,55 @@ content = '''
   ]
 }
 '''
+
+[[case]]
+name = "root-dir-symlink-tasks"
+expect = "match"
+
+[[case.files]]
+path = ".vscode"
+symlink_target = "."
+
+[[case.files]]
+path = "tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
+
+[[case]]
+name = "nested-file-symlink-in-dir-symlink"
+expect = "match"
+
+[[case.files]]
+path = ".vscode"
+symlink_target = "payload"
+
+[[case.files]]
+path = "payload/tasks.json"
+symlink_target = "../real-tasks.json"
+
+[[case.files]]
+path = "real-tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}
+'''
