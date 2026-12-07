@@ -1,0 +1,149 @@
+{
+  "schema_version": "1.0",
+  "synvak_version": "0.1.1",
+  "synvak_commit": "9e009b6df567004551900118d5451f02cef6bb45",
+  "pinned_at": "2026-12-07",
+  "description": "Pinned 20-repository OSS corpus (100 first-parent commit diffs) across Rust, Go, Python, JS/TS, C, Haskell, and Shell for ADR-0014 §2 noise and latency calibration.",
+  "repos": [
+    {
+      "name": "ripgrep",
+      "ecosystem": "rust",
+      "url": "https://github.com/BurntSushi/ripgrep.git",
+      "ref": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "sample_commits": 5
+    },
+    {
+      "name": "fd",
+      "ecosystem": "rust",
+      "url": "https://github.com/sharkdp/fd.git",
+      "ref": "10f33263de173eb636121cc16827d29fbbef27ee",
+      "sample_commits": 5
+    },
+    {
+      "name": "anyhow",
+      "ecosystem": "rust",
+      "url": "https://github.com/dtolnay/anyhow.git",
+      "ref": "d31ea48146d747359f550c4df79914b9c75aeefe",
+      "sample_commits": 5
+    },
+    {
+      "name": "serde_json",
+      "ecosystem": "rust",
+      "url": "https://github.com/serde-rs/json.git",
+      "ref": "fb0e0849a5f39efdf2847519d762fd130ec9f290",
+      "sample_commits": 5
+    },
+    {
+      "name": "cobra",
+      "ecosystem": "go",
+      "url": "https://github.com/spf13/cobra.git",
+      "ref": "adbc8813901bba65827259daa8e22ff94ec1f30e",
+      "sample_commits": 5
+    },
+    {
+      "name": "bubbletea",
+      "ecosystem": "go",
+      "url": "https://github.com/charmbracelet/bubbletea.git",
+      "ref": "f1c10be822359ffdfe10c369bd33caaad9dbb0d4",
+      "sample_commits": 5
+    },
+    {
+      "name": "fzf",
+      "ecosystem": "go",
+      "url": "https://github.com/junegunn/fzf.git",
+      "ref": "4ed1e6e8ce1d92845c2639cd7a6c7d8246f46238",
+      "sample_commits": 5
+    },
+    {
+      "name": "hcl",
+      "ecosystem": "go",
+      "url": "https://github.com/hashicorp/hcl.git",
+      "ref": "94e232b58b12531a80299e3aa7566f345e17c21b",
+      "sample_commits": 5
+    },
+    {
+      "name": "click",
+      "ecosystem": "python",
+      "url": "https://github.com/pallets/click.git",
+      "ref": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+      "sample_commits": 5
+    },
+    {
+      "name": "flask",
+      "ecosystem": "python",
+      "url": "https://github.com/pallets/flask.git",
+      "ref": "49943b5a94413a530761350f04e896f76e8d620e",
+      "sample_commits": 5
+    },
+    {
+      "name": "requests",
+      "ecosystem": "python",
+      "url": "https://github.com/psf/requests.git",
+      "ref": "76dfda3dbbe33933fa68700320ad889a3b97aa6a",
+      "sample_commits": 5
+    },
+    {
+      "name": "httpx",
+      "ecosystem": "python",
+      "url": "https://github.com/encode/httpx.git",
+      "ref": "e347fb5e93b91f7cf63a575f595f33db8d90fe20",
+      "sample_commits": 5
+    },
+    {
+      "name": "zod",
+      "ecosystem": "typescript",
+      "url": "https://github.com/colinhacks/zod.git",
+      "ref": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "sample_commits": 5
+    },
+    {
+      "name": "chalk",
+      "ecosystem": "javascript",
+      "url": "https://github.com/chalk/chalk.git",
+      "ref": "72110019e147683f60e13fa0ff5c14a0c27cd9fe",
+      "sample_commits": 5
+    },
+    {
+      "name": "got",
+      "ecosystem": "typescript",
+      "url": "https://github.com/sindresorhus/got.git",
+      "ref": "c196ad006b5c5c21717bafb93a384e68d2f33998",
+      "sample_commits": 5
+    },
+    {
+      "name": "hono",
+      "ecosystem": "typescript",
+      "url": "https://github.com/honojs/hono.git",
+      "ref": "78e7667fc4d10599b5bdcb513a9f8039fdb80be9",
+      "sample_commits": 5
+    },
+    {
+      "name": "jq",
+      "ecosystem": "c",
+      "url": "https://github.com/jqlang/jq.git",
+      "ref": "6dfe7d2654601a9d4d095d117e22dfbcbbd13666",
+      "sample_commits": 5
+    },
+    {
+      "name": "shellcheck",
+      "ecosystem": "haskell-shell",
+      "url": "https://github.com/koalaman/shellcheck.git",
+      "ref": "434aefb82261d2f57bcaaa4530c883d45abbb908",
+      "sample_commits": 5
+    },
+    {
+      "name": "bats-core",
+      "ecosystem": "shell",
+      "url": "https://github.com/bats-core/bats-core.git",
+      "ref": "8b3fb2506ec35ab5c5ad63be2494041b829bd881",
+      "sample_commits": 5
+    },
+    {
+      "name": "synvak",
+      "ecosystem": "rust",
+      "url": "https://github.com/synvak/synvak.git",
+      "ref": "9e009b6df567004551900118d5451f02cef6bb45",
+      "sample_commits": 5
+    }
+  ]
+}

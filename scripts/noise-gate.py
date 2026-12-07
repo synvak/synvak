@@ -194,6 +194,84 @@ def run_recall_gate(binary: Path, fixtures_dir: Path) -> dict[str, Any]:
     }
 
 
+SEVERITY_RANK = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
+
+
+def run_incident_corpus(binary: Path, corpus_path: Path) -> dict[str, Any]:
+    """Evaluate independent inert incident cases (multi-vector recalls + benign controls)."""
+    doc = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
+    cases = doc.get("case", [])
+    if not cases:
+        sys.exit(f"ERROR: no [[case]] entries found in {corpus_path}")
+
+    pos_total = pos_ok = ctrl_total = ctrl_ok = 0
+    failures: list[dict[str, Any]] = []
+    latencies_ms: list[float] = []
+
+    with tempfile.TemporaryDirectory(prefix="synvak-incidents-") as tmp:
+        bare_repo = Path(tmp) / "repo.git"
+        git_checked(["git", "init", "--bare", "--quiet", str(bare_repo)], env=DETERMINISTIC_GIT_ENV)
+
+        for case in cases:
+            name, expect = case["name"], case["expect"]
+            if "files" in case:
+                head = build_commit_in_bare_repo(bare_repo, case["files"], corpus_path.parent)
+                cmd = [str(binary), "audit", head, "--repo", str(bare_repo), "--format", "json"]
+            else:
+                base = build_commit_in_bare_repo(bare_repo, case.get("base", []), corpus_path.parent)
+                head = build_commit_in_bare_repo(bare_repo, case.get("head", []), corpus_path.parent, parent=base)
+                cmd = [str(binary), "diff", base, head, "--repo", str(bare_repo), "--format", "json"]
+
+            rc, out, err, elapsed_ms = run_cmd(cmd)
+            latencies_ms.append(elapsed_ms)
+            if rc != 0:
+                failures.append({"case": name, "expect": expect, "reason": f"exit {rc}: {err.decode(errors='replace').strip()}"})
+                pos_total += expect == "match"
+                ctrl_total += expect != "match"
+                continue
+
+            findings = json.loads(out.decode("utf-8")).get("findings", [])
+            if expect == "match":
+                pos_total += 1
+                got_signals = {f.get("signal_id") for f in findings}
+                got_entries = {f.get("db_entry_id") for f in findings if f.get("db_entry_id")}
+                missing_sig = [s for s in case.get("expected_signals", []) if s not in got_signals]
+                missing_ent = [e for e in case.get("expected_db_entries", []) if e not in got_entries]
+                min_sev = case.get("min_severity")
+                max_rank = max((SEVERITY_RANK.get(f.get("severity", ""), 0) for f in findings), default=0)
+                sev_ok = not min_sev or max_rank >= SEVERITY_RANK[min_sev]
+                if not missing_sig and not missing_ent and sev_ok:
+                    pos_ok += 1
+                else:
+                    failures.append({
+                        "case": name, "expect": expect,
+                        "reason": f"missing_signals={missing_sig}, missing_entries={missing_ent}, sev_ok={sev_ok}",
+                    })
+            elif expect == "clean":
+                ctrl_total += 1
+                if not findings:
+                    ctrl_ok += 1
+                else:
+                    failures.append({"case": name, "expect": expect, "reason": f"unexpected findings: {len(findings)}"})
+            elif expect == "no_high_or_critical":
+                ctrl_total += 1
+                hc = [f for f in findings if f.get("severity") in ("high", "critical")]
+                if not hc:
+                    ctrl_ok += 1
+                else:
+                    failures.append({"case": name, "expect": expect, "reason": f"unexpected high/critical: {len(hc)}"})
+            else:
+                sys.exit(f"ERROR: unknown incident expect '{expect}' in case '{name}'")
+
+    recall = (pos_ok / pos_total) if pos_total else 0.0
+    passed = pos_total > 0 and pos_ok == pos_total and ctrl_ok == ctrl_total and not failures
+    return {
+        "corpus": str(corpus_path), "positives_total": pos_total, "positives_matched": pos_ok,
+        "recall": recall, "controls_total": ctrl_total, "controls_clean": ctrl_ok,
+        "failures": failures, "latency_ms": summarize_latencies(latencies_ms), "passed": passed,
+    }
+
+
 def is_git_repo(path: Path) -> bool:
     return run_cmd(["git", "-C", str(path), "rev-parse", "--git-dir"])[0] == 0
 
@@ -332,6 +410,17 @@ def print_summary(result: dict[str, Any]) -> None:
         for fail in r["failures"]:
             print(f"  FAIL {fail['entry_id']}::{fail['case']} ({fail['expect']}): {fail['reason']}")
 
+    if "incidents" in result:
+        inc = result["incidents"]
+        print(
+            f"\n[Incident Corpus: {'PASS' if inc['passed'] else 'FAIL'}] "
+            f"{inc['positives_matched']}/{inc['positives_total']} incidents detected ({inc['recall'] * 100:.1f}%), "
+            f"{inc['controls_clean']}/{inc['controls_total']} benign controls clean "
+            f"(p50={inc['latency_ms']['p50']}ms, max={inc['latency_ms']['max']}ms)"
+        )
+        for fail in inc["failures"]:
+            print(f"  FAIL {fail['case']} ({fail['expect']}): {fail['reason']}")
+
     if "noise" in result:
         n = result["noise"]
         lat = n["latency_ms"]
@@ -366,6 +455,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="ADR-0014 §2 Recall & Noise Calibration Gate")
     p.add_argument("--binary", help="Path to compiled synvak binary")
     p.add_argument("--fixtures-dir", default="db/fixtures", help="Inert fixtures dir (default: db/fixtures)")
+    p.add_argument("--incident-corpus", help="TOML file with independent inert incident cases")
     p.add_argument("--skip-recall", action="store_true", help="Skip fixture recall gate")
     p.add_argument("--repo", action="append", default=[], help="Local git repo to sample (repeatable)")
     p.add_argument("--repos-dir", help="Directory containing local git repository clones")
@@ -390,6 +480,10 @@ def main() -> int:
         recall = run_recall_gate(binary, Path(args.fixtures_dir).resolve())
         result["recall"] = recall
         passed = passed and recall["passed"]
+    if args.incident_corpus:
+        incidents = run_incident_corpus(binary, Path(args.incident_corpus).resolve())
+        result["incidents"] = incidents
+        passed = passed and incidents["passed"]
     targets = collect_pr_targets(args)
     if targets:
         noise = run_noise_gate(
