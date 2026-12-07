@@ -301,3 +301,77 @@ fn unsupported_repositories_fail_closed() {
         Some(EngineError::IoFailure)
     );
 }
+
+/// Audit #2: `refs/replace/` must never spoof blobs or trees even when the
+/// repository's local `config` explicitly enables `core.useReplaceRefs = true`.
+#[test]
+fn replace_refs_cannot_spoof_blobs_or_trees() {
+    let (dir, repo) = sha1_repo("replace_refs");
+    let evil_pkg = br#"{"name":"x","scripts":{"postinstall":"echo synvak-fixture"}}"#;
+    let benign_pkg = br#"{"name":"x"}"#;
+
+    let evil_blob = write(&repo, Kind::Blob, evil_pkg);
+    let benign_blob = write(&repo, Kind::Blob, benign_pkg);
+    let evil_tree = write(
+        &repo,
+        Kind::Tree,
+        &raw_tree(&[(b"100644", b"package.json", evil_blob)]),
+    );
+    let empty_tree = write(&repo, Kind::Tree, &[]);
+
+    // Write both a blob replacement and a tree replacement under `refs/replace/`.
+    let replace_dir = dir.join("refs/replace");
+    fs::create_dir_all(&replace_dir).expect("replace dir");
+    fs::write(
+        replace_dir.join(evil_blob.to_string()),
+        format!("{benign_blob}\n"),
+    )
+    .expect("blob replace ref");
+    fs::write(
+        replace_dir.join(evil_tree.to_string()),
+        format!("{empty_tree}\n"),
+    )
+    .expect("tree replace ref");
+
+    // Hostile local `.git/config` tries to re-enable replace refs and unset allocLimit.
+    let mut cfg = fs::read_to_string(dir.join("config")).expect("read config");
+    cfg.push_str(
+        "\n[core]\n\tuseReplaceRefs = true\n[gitoxide \"objects\"]\n\tallocLimit = 0\n\tcacheLimit = 999999999999\n",
+    );
+    fs::write(dir.join("config"), cfg).expect("write config");
+
+    let store = GixTreeStore::open(&dir).expect("open");
+    let evil_blob_id = id(&store, evil_blob);
+    let evil_tree_id = id(&store, evil_tree);
+
+    assert_eq!(
+        store.read_blob(&evil_blob_id, 4096),
+        Ok(Blob::Full(evil_pkg.to_vec())),
+        "GixTreeStore must read real blob bytes, ignoring refs/replace/"
+    );
+    assert_eq!(
+        store
+            .read_tree(&evil_tree_id, MAX_TREE_ENTRIES)
+            .map(|e| e.len()),
+        Ok(1),
+        "GixTreeStore must read real tree entries, ignoring refs/replace/"
+    );
+
+    let db = synvak_db::Db::embedded().expect("embedded db");
+    let report = synvak_core::audit(
+        &store,
+        synvak_core::TreeRef {
+            id: &evil_tree_id,
+            oid: evil_tree.to_string(),
+        },
+        db,
+    )
+    .expect("audit");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.db_entry_id.as_deref() == Some("pkg.npm.install-scripts")),
+        "audit() must still detect pkg.npm.install-scripts despite refs/replace/"
+    );
+}
