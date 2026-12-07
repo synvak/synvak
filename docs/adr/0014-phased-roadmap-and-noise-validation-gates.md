@@ -1,6 +1,6 @@
 # ADR-0014: Phased Delivery Roadmap and Noise Validation Gates
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-07)
 - **Date:** 2026-12-04
 
 ## Context
@@ -15,15 +15,21 @@
   - `db/` v1 (~15–20 highest-impact entries with primary evidence + inert virtual-tree fixtures + build-generated `synvak-db.json`).
   - Unified `diff(base, head)` engine exposing `audit`, `diff` (autorun `db/`, A7 modes, X6 symlinks, X20 `EscapedText`, X22 JSONC/duplicate keys, X25 direct indirection, D2 sensitive filenames), and `explain`, with `text` + `json` outputs.
   - Distribution: GitHub Releases (Linux/macOS/Windows) with `SHA256SUMS` + artifact attestations + `synvak-db.json` + `cargo-binstall`.
-- **Phase 2 (`v0.2.0`) — Daily Workflow (`watch` + `pre-commit`) + Guardrails (Family C) + `BaseConfig`:**
-  - `synvak watch` (local post-merge/post-checkout/post-rewrite hook on Tier 1 < 150 ms directly addressing VS Code #342836 trust drift).
-  - `pre-commit` mode (staged index), `synvak.toml` (`BaseConfig` fail-closed + High alert `SVK9xxx` when modified), Family C (C1 net suppressions, C2 skipped/deleted tests, C5 semantic `CODEOWNERS`, C6 disabled TLS/signature verification), A9 (`.gitattributes` review evasion), `markdown` + `compact` outputs + multi-output `--output`, and dogfooding `synvak diff` in our own CI.
-  - Add Homebrew tap / winget packaging once CLI stabilizes (`v0.2.0`–`v0.3.0`).
-- **Phase 3 (`v0.3.0`) — Technical Moat: Semantic Ignores (D1) + Concealment (E1/E2):**
+- **Phase 2 (`v0.2.0`) — CI-First Adoption (`BaseConfig` + Minimal GitHub Action + `db/` Expansion + A9/C5):**
+  - `synvak.toml` (`BaseConfig` read exclusively from `base`, fail-closed on unknown fields + High alert `SVK9xxx` when modified in a PR).
+  - `markdown` + `compact` outputs + multi-output `--output`.
+  - Minimal fork-safe **GitHub Action** (`markdown` -> `$GITHUB_STEP_SUMMARY`, without SARIF; SARIF 2.1.0 remains in Phase 4).
+  - Expand `db/` with high-impact AI coding agent and MCP configs (Cursor, Windsurf, Copilot, Codex, Gemini CLI, etc.) and model **C6** (disabled TLS/signature verification in repository configs) as declarative `db/` entries rather than a bespoke code analyzer.
+  - Add **A9** (`.gitattributes` review evasion) and **C5** (semantic `CODEOWNERS`).
+  - Publish to `crates.io` (activating `cargo binstall synvak`).
+  - **Scope removals (2026-12-07 amendment):** **C1** (net linter/security suppressions) and **C2** (skipped/deleted tests) are removed from the roadmap as noisy, language-specific static-analysis scope creep. Config-level guardrail drift may be revisited post-`v0.2.0` strictly as declarative `db/` data if real users request it.
+- **Phase 2.x / Phase 3 (`v0.2.x`–`v0.3.0`) — Local Workflow (`watch` + `pre-commit`) + Semantic Ignores (D1) + Concealment (E1/E2):**
+  - `synvak watch` (local post-merge/post-checkout/post-rewrite hook on Tier 1 < 150 ms directly addressing VS Code #342836 trust drift) and `pre-commit` mode (staged index), deferred from `v0.2.0` so CI adoption ships first.
   - Semantic D1 (`.gitignore`, `.dockerignore`, `.npmignore`/`files` with differential tests against `git check-ignore`, `moby/patternmatcher`, and `npm pack --dry-run`).
   - E1 (corrected Unicode: bidi controls, valid TR51 emoji flag tags, Indic/Persian `Script` handling, filenames) and E2 (magic bytes + 8000-byte binary detection + bounded polyglot scan).
-- **Phase 4 (`v0.4.0`) — GitHub Action + SARIF + Core Offline Lockfiles (Batch 1):**
-  - Official **SARIF 2.1.0** output (validated against official JSON Schema) + fork-safe **GitHub Action** (SARIF + `$GITHUB_STEP_SUMMARY`).
+  - Add Homebrew tap / winget packaging once CLI stabilizes.
+- **Phase 4 (`v0.4.0`) — SARIF 2.1.0 + Core Offline Lockfiles (Batch 1):**
+  - Official **SARIF 2.1.0** output (validated against official JSON Schema) integrated into the GitHub Action.
   - Core offline lockfiles (B1–B3, B6 submodules, B8 modifier, A4a manager policy): **npm, pnpm, Cargo, Go**.
 - **Phase 5 (`v0.5.0`) — Lockfiles (Batch 2) + Combinations + Agent Hooks:**
   - Remaining lockfiles: **Yarn (Classic/Berry), Bun (`bun.lock`), Python (`uv.lock`, `poetry.lock`)**.

@@ -1,6 +1,6 @@
 # ADR-0009: Output Formats, Exit Codes, and Permanent Signal IDs
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-07)
 - **Date:** 2026-12-04
 
 ## Context
@@ -34,7 +34,7 @@
 ### 4. Exit Codes & Fail-Closed Severity
 - `0`: Run succeeded without findings meeting/exceeding `--fail-on` (default `--fail-on none`: inform-only for frictionless adoption).
 - `1`: One or more findings meet/exceed `--fail-on <info|low|medium|high|critical>`.
-  - `UNANALYZED` on **Tier 1** paths (exec-configs, `synvak.toml`, ignore files, lockfiles) has automatic **`high`** severity so attackers cannot evade `--fail-on high` by corrupting or inflating configs; Tier 2 `UNANALYZED` defaults to `low`.
+  - `UNANALYZED` on **Tier 1** paths (exec-configs, `synvak.toml`, ignore files, lockfiles) has a floor of **`high`** severity so attackers cannot evade `--fail-on high` by corrupting or inflating configs, and **must never downgrade a `critical` entry**: if an unanalyzed Tier 1 path matches a `critical` (`auto` + `none` gate) `db/` entry, its fail-closed severity must be **`critical`** so attackers cannot evade `--fail-on critical` either (mandatory precondition before adding the first `auto` + `none` `db/` entry). Tier 2 `UNANALYZED` defaults to `low`.
 - `2`: CLI usage, configuration (`synvak.toml`), or git range error (e.g., unknown config key, shallow clone missing parent, unsupported SHA-256 repository).
 - `3`: Fatal environment / I/O error.
 - Precedence: fatal errors (`2`, `3`) always override `0`/`1`.
