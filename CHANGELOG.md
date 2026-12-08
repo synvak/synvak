@@ -6,13 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-08
+
+First release published on crates.io (`synvak-db`, `synvak-core`, `synvak`). No analysis or output behavior changes: the embedded `db_sha256` is identical to `0.1.2`.
 
 ### Changed
 
 - The CLI package is renamed `synvak-cli` -> `synvak` (binary name unchanged) so `cargo install synvak` works once published.
 - The open database moved from `db/` to `crates/synvak-db/db/` so the `synvak-db` crate embeds it when packaged; format, schema, and CC0-1.0 dedication are unchanged (ADR-0004, ADR-0005 amendments).
-- All three crates carry crates.io metadata, README, and license files; CI runs `cargo publish --dry-run --workspace` on every change.
+- All three crates carry crates.io metadata, README, and license files; CI runs `cargo publish --dry-run --workspace` on every change (#71).
+- CI dogfooding now runs the pinned, SHA-256 verified `v0.1.2` release binary.
 
 ## [0.1.2] - 2026-12-07
 

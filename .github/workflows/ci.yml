@@ -169,12 +169,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Download and verify pinned synvak v0.1.1 binary
+      - name: Download and verify pinned synvak v0.1.2 binary
         shell: bash
         env:
-          SYNVAK_VERSION: v0.1.1
-          SYNVAK_ARCHIVE: synvak-v0.1.1-x86_64-unknown-linux-musl.tar.gz
-          SYNVAK_SHA256: d194912ba759cc598b46fae401575ce7c96ab2cc1c430e7d8ddf15ffbad8e568
+          SYNVAK_VERSION: v0.1.2
+          SYNVAK_ARCHIVE: synvak-v0.1.2-x86_64-unknown-linux-musl.tar.gz
+          SYNVAK_SHA256: 2d14dd7157784505f64f52ee6b61fa1ffbe39014273f37788e6c5cff16ada1fc
         run: |
           set -euo pipefail
           # Always run a pinned, verified release binary — never a binary built from the PR under review.
