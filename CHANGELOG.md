@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
-## [0.1.3] - 2026-12-08
+## [0.1.4] - 2026-12-08
 
 First release published on crates.io (`synvak-db`, `synvak-core`, `synvak`). No analysis or output behavior changes: the embedded `db_sha256` is identical to `0.1.2`.
+
+> **No `0.1.3` release exists.** The `v0.1.3` tag was pushed by mistake on an unmerged pull-request commit (`4c6b480`), outside `main`. The release workflow's tag guard rejected it, so no artifacts were built or published. Per ADR-0011, release tags are immutable and are never deleted or re-pointed, so the version was skipped instead.
 
 ### Changed
 
