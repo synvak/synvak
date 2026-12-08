@@ -1,6 +1,6 @@
 # ADR-0004: Architecture, Workspace Layout, and File Size Limits
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-08)
 - **Date:** 2026-12-03
 
 ## Context
@@ -19,6 +19,7 @@
      synvak-cli/              # Thin CLI (clap): audit, diff, watch, explain, exit codes
    ```
    - Dependency direction is enforced by the Rust compiler: `synvak-cli -> synvak-core -> synvak-db`.
+   - **Packaging (2026-12-08 amendment):** The open database lives at `crates/synvak-db/db/` instead of the repository root, because a published `.crate` can only embed files inside its own package directory. The CLI package is published as `synvak` (directory `crates/synvak-cli/`, library target `synvak_cli`) so `cargo install synvak` works.
    - Future adapters (e.g., an optional `synvak-mcp` crate) become sibling crates calling `synvak-core` without touching the core engine.
 2. **Core design patterns (minimal, only where justified):**
    - **Pure deterministic pipeline:** `TreeDiff -> Analyzers -> Sorted Report`. `audit` is implemented as `diff(empty_tree, head)` so both modes share a single code path.

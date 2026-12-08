@@ -146,7 +146,7 @@ jobs:
             flags="$flags -C target-feature=+crt-static"
           fi
           export RUSTFLAGS="$flags"
-          cargo build --release --locked -p synvak-cli --target "$TARGET"
+          cargo build --release --locked -p synvak --target "$TARGET"
 
       - name: Post-build smoke test
         shell: bash

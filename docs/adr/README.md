@@ -7,8 +7,8 @@ Lightweight MADR records documenting the architectural, security, determinism, a
 | [0001](0001-adr-format-and-repo-language.md) | ADR Format and Repository Language | Accepted | 2026-12-03 |
 | [0002](0002-implementation-language-rust.md) | Implementation Language — Rust | Accepted | 2026-12-03 |
 | [0003](0003-licensing-code-and-database.md) | Licensing — Code and Open Database | Accepted | 2026-12-03 |
-| [0004](0004-architecture-and-project-layout.md) | Architecture, Workspace Layout, and File Size Limits | Accepted | 2026-12-03 |
-| [0005](0005-open-database-format-and-schema.md) | Open Database Format, Schema, and Verification Rules (`db/`) | Accepted | 2026-12-03 |
+| [0004](0004-architecture-and-project-layout.md) | Architecture, Workspace Layout, and File Size Limits | Accepted (Amended 2026-12-08) | 2026-12-03 |
+| [0005](0005-open-database-format-and-schema.md) | Open Database Format, Schema, and Verification Rules (`db/`) | Accepted (Amended 2026-12-08) | 2026-12-03 |
 | [0006](0006-determinism-contract-and-testing-strategy.md) | Determinism Contract and Testing Strategy | Accepted | 2026-12-03 |
 | [0007](0007-self-security-and-supply-chain.md) | Self-Security, Threat Model, and Supply Chain Policy | Accepted | 2026-12-04 |
 | [0008](0008-performance-budgets-and-benchmarks.md) | Performance Budgets, Tiered Limits, and CI Benchmarks | Accepted | 2026-12-04 |

@@ -5,12 +5,12 @@ Operational rules for `synvak`. Rationale lives in [`docs/adr/`](docs/adr/README
 ## Architecture Map
 
 ```text
-db/                 # Open database (CC0-1.0): schema/, entries/, fixtures/
 docs/adr/           # Architectural Decision Records (English, source of truth)
 crates/
   synvak-db/        # Embedded DB loader, schema types, lookup (zero git/CLI deps)
+    db/             # Open database (CC0-1.0): entries/, fixtures/
   synvak-core/      # Pure deterministic engine: model/, git/, parsers/, analyzers/, output/
-  synvak-cli/       # Thin CLI: commands, exit codes
+  synvak-cli/       # Thin CLI (package `synvak`): commands, exit codes
 ```
 
 - Compiler-enforced dependency direction: `synvak-cli -> synvak-core -> synvak-db` (ADR-0004).
@@ -34,8 +34,8 @@ crates/
    - Zero new crates in `Cargo.toml` without explicit maintainer approval and a green `cargo deny check`.
    - `serde_yaml` is banned. `build.rs` may never access the network or paths outside the repo.
 5. **Inert fixtures only (ADR-0005, ADR-0007):**
-   - All `db/fixtures/` entries use virtual-tree `fixture.toml` definitions with harmless payloads (`echo synvak-fixture`).
-   - Never execute analyzed code or commit live autorun configs in `tests/` or `db/fixtures/`.
+   - All `crates/synvak-db/db/fixtures/` entries use virtual-tree `fixture.toml` definitions with harmless payloads (`echo synvak-fixture`).
+   - Never execute analyzed code or commit live autorun configs in `tests/` or `crates/synvak-db/db/fixtures/`.
 6. **No guessing (ADR-0013):**
    - Never invent APIs, tool behaviors, format specs, or primary evidence URLs. Verify against docs/code or state uncertainty.
 7. **No test or policy weakening (ADR-0006, ADR-0013):**

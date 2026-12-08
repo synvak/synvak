@@ -18,7 +18,7 @@ fn has_signal(findings: &std::collections::BTreeSet<synvak_core::Finding>, svk: 
 #[test]
 fn embedded_db_fixtures_match_expected_outcomes() {
     let db = Db::embedded().expect("embedded db");
-    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db/fixtures");
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../synvak-db/db/fixtures");
 
     let mut tested = 0usize;
     for entry in std::fs::read_dir(&fixtures_dir).expect("read db/fixtures") {

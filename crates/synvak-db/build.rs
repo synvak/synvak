@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 fn main() {
     let manifest =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let entries = manifest.join("../../db/entries");
+    let entries = manifest.join("db/entries");
     println!("cargo:rerun-if-changed={}", entries.display());
 
     // Fail closed: a missing directory must not silently embed an empty DB.

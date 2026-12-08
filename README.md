@@ -35,7 +35,7 @@ Many developer tools run code from files inside a repository with no explicit co
 
 `synvak` treats every audited repository and every pull-request `head` as attacker-controlled. It is built around three ideas:
 
-1. **An open, neutral database** ([`db/`](db/), CC0-1.0) of objective facts backed by primary evidence, reusable by other scanners, editors, and agents ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
+1. **An open, neutral database** ([`crates/synvak-db/db/`](crates/synvak-db/db/), CC0-1.0) of objective facts backed by primary evidence, reusable by other scanners, editors, and agents ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 2. **Change-aware analysis.** One engine answers both "what in this tree runs automatically?" (`audit`) and "what did this change add or modify?" (`diff`), because `audit(head)` is implemented as `diff(empty_tree, head)` ([ADR-0004](docs/adr/0004-architecture-and-project-layout.md)).
 3. **Deterministic verdicts.** For a given version, report bytes are a pure function of the inputs — bit-for-bit identical on Linux, macOS, and Windows regardless of `TZ`, `LC_ALL`, working directory, or thread count ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)).
 
@@ -70,7 +70,7 @@ Requires the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.tom
 ```sh
 git clone https://github.com/synvak/synvak.git
 cd synvak
-cargo build --release --locked -p synvak-cli
+cargo build --release --locked -p synvak
 ```
 
 The compiled binary is written to `target/release/synvak`.
@@ -229,21 +229,21 @@ An entry is included only if it **executes code or expands trust without an expl
 | `shell` | `shell.direnv.envrc`, `shell.mise.config` |
 | `vcs` | `vcs.husky.git-hooks`, `vcs.precommit.config` |
 
-Each entry is a TOML file under `db/entries/<category>/<id>.toml` (see [`ide.vscode.tasks-folder-open.toml`](db/entries/ide/ide.vscode.tasks-folder-open.toml)) paired with inert virtual-tree fixtures in `db/fixtures/<id>/fixture.toml` using harmless payloads (`echo synvak-fixture`), so cloning or opening this repository never triggers autorun.
+Each entry is a TOML file under `crates/synvak-db/db/entries/<category>/<id>.toml` (see [`ide.vscode.tasks-folder-open.toml`](crates/synvak-db/db/entries/ide/ide.vscode.tasks-folder-open.toml)) paired with inert virtual-tree fixtures in `crates/synvak-db/db/fixtures/<id>/fixture.toml` using harmless payloads (`echo synvak-fixture`), so cloning or opening this repository never triggers autorun.
 
 ```mermaid
 flowchart LR
     accTitle: synvak open database build and validation
     accDescr: Entry TOML files are embedded by build.rs without parsing or network access, validated at load time, and compiled to canonical JSON with a SHA-256 digest. In CI, db-validate checks that every entry has inert fixtures with matching and non-matching cases.
-    e["db/entries/*/*.toml"] --> b["build.rs: embed only<br/>no parsing, no network"]
+    e["crates/synvak-db/db/entries/*/*.toml"] --> b["build.rs: embed only<br/>no parsing, no network"]
     b --> v["Load + validate<br/>schema, ADR-0005 rules,<br/>hidden-character check"]
     v --> j["Canonical RFC 8785 JSON<br/>+ SHA-256 (db_sha256)"]
-    x["db/fixtures/*/fixture.toml<br/>inert virtual files"] --> t["db-validate CI check<br/>≥1 match and ≥1 no_match case"]
+    x["crates/synvak-db/db/fixtures/*/fixture.toml<br/>inert virtual files"] --> t["db-validate CI check<br/>≥1 match and ≥1 no_match case"]
     v --> t
     j --> rel["GitHub Release<br/>synvak-db.json"]
 ```
 
-The database is dedicated to the public domain under [CC0-1.0](db/LICENSE).
+The database is dedicated to the public domain under [CC0-1.0](crates/synvak-db/db/LICENSE).
 
 ## How it works
 
@@ -317,6 +317,6 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), then [
 
 ## License
 
-The code is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The database in [`db/`](db/) is licensed under [CC0-1.0](db/LICENSE) ([ADR-0003](docs/adr/0003-licensing-code-and-database.md)).
+The code is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The database in [`crates/synvak-db/db/`](crates/synvak-db/db/) is licensed under [CC0-1.0](crates/synvak-db/db/LICENSE) ([ADR-0003](docs/adr/0003-licensing-code-and-database.md)).
 
-Unless you explicitly state otherwise, any contribution outside `db/` intentionally submitted for inclusion in synvak by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions. Contributions to `db/` are dedicated under CC0-1.0.
+Unless you explicitly state otherwise, any contribution outside `crates/synvak-db/db/` intentionally submitted for inclusion in synvak by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions. Contributions to `db/` are dedicated under CC0-1.0.
