@@ -1,6 +1,6 @@
 # ADR-0011: Release System and Strict Semantic Versioning Policy
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-08)
 - **Date:** 2026-12-04
 
 ## Context
@@ -33,6 +33,7 @@
   4. **Post-build smoke test** before drafting the release: each binary runs `--version == vX.Y.Z` on its native runner and `SHA256SUMS` is verified (cross-OS output identity is already a required PR check, ADR-0006).
   5. Isolate write permissions (`contents: write`, `id-token: write`, `attestations: write`) exclusively to the final human-approved `release` environment job, publishing a **Draft Release** with binaries, `synvak-db.json`, `SHA256SUMS`, CycloneDX SBOM, and GitHub Artifact Attestations (SLSA).
   6. Decouple downstream package manager updates (Homebrew tap, winget, `cargo-binstall`) into post-publish jobs so third-party registry outages never break a GitHub Release.
+  7. **crates.io via Trusted Publishing (2026-12-08 amendment):** `publish-crates.yml` runs on `release: published`, re-checks that the tag is on `main` and matches `Cargo.toml`, and runs `cargo publish --workspace --locked` in the `crates-io` environment with a 30-minute OIDC token from `rust-lang/crates-io-auth-action` (revoked when the job ends). No long-lived crates.io API token is stored anywhere; each crate's Trusted Publisher on crates.io is pinned to this workflow file and environment. Because `release` events run the workflow file from the tagged commit, the `crates-io` environment **must** require maintainer approval and allow only `v*` tags; prereleases are skipped.
 
 ## Alternatives Considered
 

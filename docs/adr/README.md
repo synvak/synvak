@@ -14,7 +14,7 @@ Lightweight MADR records documenting the architectural, security, determinism, a
 | [0008](0008-performance-budgets-and-benchmarks.md) | Performance Budgets, Tiered Limits, and CI Benchmarks | Accepted | 2026-12-04 |
 | [0009](0009-output-formats-exit-codes-and-signal-ids.md) | Output Formats, Exit Codes, and Permanent Signal IDs | Accepted | 2026-12-04 |
 | [0010](0010-git-github-workflow-and-review-system.md) | Git/GitHub Workflow, Stacked PRs, Labels, and Agent-Assisted Review | Accepted | 2026-12-04 |
-| [0011](0011-release-system-and-strict-semver-policy.md) | Release System and Strict Semantic Versioning Policy | Accepted | 2026-12-04 |
+| [0011](0011-release-system-and-strict-semver-policy.md) | Release System and Strict Semantic Versioning Policy | Accepted (Amended 2026-12-08) | 2026-12-04 |
 | [0012](0012-gitignore-and-dockerignore-policy.md) | Exhaustive `.gitignore` and `.dockerignore` Policy | Accepted | 2026-12-04 |
 | [0013](0013-agent-collaboration-and-guardrails.md) | AI Agent Collaboration Rules (`AGENTS.md`) and Private Memory Split | Accepted | 2026-12-04 |
 | [0014](0014-phased-roadmap-and-noise-validation-gates.md) | Phased Delivery Roadmap and Noise Validation Gates | Accepted | 2026-12-04 |
