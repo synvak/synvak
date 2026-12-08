@@ -15,9 +15,15 @@ env:
 jobs:
   publish-crates:
     name: Publish to crates.io (Trusted Publishing)
+    # Prereleases (e.g. v1.0.0-rc.1) never reach crates.io and never enter
+    # the environment; the stable-version regex below stays as a backstop.
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     # Must match the Trusted Publisher configured on each crate on crates.io
-    # (workflow `publish-crates.yml`, environment `crates-io`).
+    # (workflow `publish-crates.yml`, environment `crates-io`). The workflow
+    # runs from the tagged commit, not from main, so the environment MUST
+    # require maintainer approval: otherwise a writer could tag a branch with
+    # an edited copy of this file and publish without the checks below.
     environment: crates-io
     permissions:
       contents: read
@@ -27,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ github.event.release.tag_name }}
           fetch-depth: 0
           persist-credentials: false
 
