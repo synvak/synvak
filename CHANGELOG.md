@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [Unreleased]
+
+### Changed
+
+- Releases now publish to crates.io from GitHub Actions through Trusted Publishing (`publish-crates.yml`, triggered when the GitHub Release is published), with no stored API token (ADR-0011 amendment).
+
 ## [0.1.4] - 2026-12-08
 
 First release published on crates.io (`synvak-db`, `synvak-core`, `synvak`). No analysis or output behavior changes: the embedded `db_sha256` is identical to `0.1.2`.
