@@ -1,6 +1,6 @@
 # Normalize text files to LF for cross-OS determinism (ADR-0005 / ADR-0006)
 * text=auto eol=lf
-db/** text=auto eol=lf
+crates/synvak-db/db/** text=auto eol=lf
 
 # Preserve exact bytes in inert test fixtures (e.g. CRLF, UTF-16, binary)
-db/fixtures/** -text
+crates/synvak-db/db/fixtures/** -text

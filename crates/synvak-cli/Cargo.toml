@@ -1,5 +1,5 @@
 [package]
-name = "synvak-cli"
+name = "synvak"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +7,16 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "CLI entrypoint for synvak"
+readme.workspace = true
+keywords.workspace = true
+description = "Deterministic, offline scanner for files that make a repository run code on its own"
+categories = ["command-line-utilities", "development-tools"]
+
+# The library keeps its historical name so it never collides with the
+# `synvak` binary target in rustdoc or build output.
+[lib]
+name = "synvak_cli"
+path = "src/lib.rs"
 
 [[bin]]
 name = "synvak"

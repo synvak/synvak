@@ -1,7 +1,9 @@
 # ADR-0005: Open Database Format, Schema, and Verification Rules (`db/`)
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-08)
 - **Date:** 2026-12-03
+
+> **Location (2026-12-08 amendment):** `db/` now lives at `crates/synvak-db/db/` so the `synvak-db` crate published on crates.io embeds the same single source of truth (ADR-0004). Every `db/...` path in this record is relative to that directory; the format, schema, rules, and CC0-1.0 dedication are unchanged.
 
 ## Context
 

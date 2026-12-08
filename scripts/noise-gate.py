@@ -2,7 +2,7 @@
 """ADR-0014 §2 Recall & Noise Calibration Gate for synvak.
 
 Runs the compiled `synvak` binary against:
-  1. Recall gate: all inert virtual-tree fixtures in `db/fixtures/*/fixture.toml`,
+  1. Recall gate: all inert virtual-tree fixtures in `crates/synvak-db/db/fixtures/*/fixture.toml`,
      written directly into temporary bare git object stores (never checked out).
      Requires 100% recall on `match` cases and 0 false matches on `no_match`.
   2. Noise & latency gate: real commit/PR diffs from local repos or a pinned JSON
@@ -454,7 +454,7 @@ def print_summary(result: dict[str, Any]) -> None:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="ADR-0014 §2 Recall & Noise Calibration Gate")
     p.add_argument("--binary", help="Path to compiled synvak binary")
-    p.add_argument("--fixtures-dir", default="db/fixtures", help="Inert fixtures dir (default: db/fixtures)")
+    p.add_argument("--fixtures-dir", default="crates/synvak-db/db/fixtures", help="Inert fixtures dir (default: crates/synvak-db/db/fixtures)")
     p.add_argument("--incident-corpus", help="TOML file with independent inert incident cases")
     p.add_argument("--skip-recall", action="store_true", help="Skip fixture recall gate")
     p.add_argument("--repo", action="append", default=[], help="Local git repo to sample (repeatable)")

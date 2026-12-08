@@ -13,7 +13,7 @@ fn every_entry_has_valid_inert_fixtures() {
     // `Ok` means every entry passed the schema, ADR-0005 rules, and E1.
     let db = Db::embedded().unwrap_or_else(|e| panic!("db/entries: {e}"));
     let ids: BTreeSet<&str> = db.entries().iter().map(|e| e.id.as_str()).collect();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db/fixtures");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("db/fixtures");
 
     for (name, kind) in list(&root) {
         assert!(

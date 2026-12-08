@@ -7,7 +7,12 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "Deterministic analysis engine for synvak"
+readme.workspace = true
+keywords.workspace = true
+description = "Deterministic, offline engine that finds what a git tree can execute on its own"
+categories = ["development-tools"]
+# Reads the workspace fixtures in `../synvak-db/db/`, absent from the package.
+exclude = ["tests/fixtures_analyze.rs"]
 
 [dependencies]
 synvak-db = { version = "0.1.2", path = "../synvak-db" }

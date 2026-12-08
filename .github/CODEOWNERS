@@ -2,7 +2,7 @@
 /clippy.toml @Dani1lopez
 /deny.toml @Dani1lopez
 /.github/ @Dani1lopez
-/db/ @Dani1lopez
+/crates/synvak-db/db/ @Dani1lopez
 /tests/ @Dani1lopez
 /Cargo.toml @Dani1lopez
 /Cargo.lock @Dani1lopez

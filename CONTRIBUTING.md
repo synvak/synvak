@@ -49,10 +49,10 @@ Pull requests:
 ## Adding a database entry
 
 1. Check the inclusion rule: the file must execute code or expand trust **without an explicit user command** ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
-2. Add `db/entries/<category>/<id>.toml` with at least one primary `https://` evidence URL (official docs or source code) and its `checked_at` date.
-3. Add `db/fixtures/<id>/fixture.toml` with at least one `match` case and one `no_match` case. Payloads must be inert (`echo synvak-fixture`); never commit live autorun files.
+2. Add `crates/synvak-db/db/entries/<category>/<id>.toml` with at least one primary `https://` evidence URL (official docs or source code) and its `checked_at` date.
+3. Add `crates/synvak-db/db/fixtures/<id>/fixture.toml` with at least one `match` case and one `no_match` case. Payloads must be inert (`echo synvak-fixture`); never commit live autorun files.
 4. Entry ids are permanent and never reused.
 
 ## License
 
-By contributing, you agree that your code contributions are dual licensed under MIT OR Apache-2.0 and that contributions to `db/` are dedicated under CC0-1.0 ([ADR-0003](docs/adr/0003-licensing-code-and-database.md)).
+By contributing, you agree that your code contributions are dual licensed under MIT OR Apache-2.0 and that contributions to `crates/synvak-db/db/` are dedicated under CC0-1.0 ([ADR-0003](docs/adr/0003-licensing-code-and-database.md)).

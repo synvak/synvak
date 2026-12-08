@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTFLAGS="--remap-path-prefix=${PWD}=/build --remap-path-prefix=${cargo_home}=/cargo"
-          cargo build --release --locked -p synvak-cli --target x86_64-unknown-linux-musl
+          cargo build --release --locked -p synvak --target x86_64-unknown-linux-musl
           actual=$(./target/x86_64-unknown-linux-musl/release/synvak --version | tr -d '\r')
           expected="synvak ${VERSION}"
           if [[ "$actual" != "$expected" ]]; then
