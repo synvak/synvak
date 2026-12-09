@@ -8,6 +8,10 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-09
+
+Security hotfix ([GHSA-3xqp-348h-6x26](https://github.com/synvak/synvak/security/advisories/GHSA-3xqp-348h-6x26)): `0.1.4` and earlier could report zero findings for autorun configs reached through the paths below. Upgrade is recommended.
+
 ### Security
 
 - Symlinks whose resolution continues below a gitlink (submodule) now resolve to the new `Resolution::EntersGitlink` instead of `Dangling`, so catalog directories reached through multi-hop link chains into a submodule emit sticky `SVK9003`; gitlinks, or links to or into them, at catalog locations inside symlink-projected directories (`.devcontainer -> stage`, `stage/app`) do too. Ordinary submodules stay silent.
@@ -18,6 +22,7 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 ### Changed
 
 - Releases now publish to crates.io from GitHub Actions through Trusted Publishing (`publish-crates.yml`, triggered when the GitHub Release is published), with no stored API token (ADR-0011 amendment).
+- `serde` updated to `1.0.230` in `Cargo.lock` because `1.0.229` was yanked (#75).
 
 ## [0.1.4] - 2026-12-08
 
