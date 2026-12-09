@@ -13,7 +13,7 @@ Opening a folder, entering a directory, or installing dependencies can execute c
 - [Why synvak](#why-synvak)
 - [Installation](#installation)
 - [Usage](#usage)
-- [What v0.1.4 detects](#what-v014-detects)
+- [What v0.1.5 detects](#what-v015-detects)
 - [The open database](#the-open-database)
 - [How it works](#how-it-works)
 - [Design principles](#design-principles)
@@ -45,11 +45,11 @@ Many developer tools run code from files inside a repository with no explicit co
 
 Download the archive for your platform from the [latest GitHub Release](https://github.com/synvak/synvak/releases/latest):
 
-- Linux: `synvak-v0.1.4-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.1.4-aarch64-unknown-linux-musl.tar.gz`
-- macOS: `synvak-v0.1.4-x86_64-apple-darwin.tar.gz`, `synvak-v0.1.4-aarch64-apple-darwin.tar.gz`
-- Windows: `synvak-v0.1.4-x86_64-pc-windows-msvc.zip`
+- Linux: `synvak-v0.1.5-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.1.5-aarch64-unknown-linux-musl.tar.gz`
+- macOS: `synvak-v0.1.5-x86_64-apple-darwin.tar.gz`, `synvak-v0.1.5-aarch64-apple-darwin.tar.gz`
+- Windows: `synvak-v0.1.5-x86_64-pc-windows-msvc.zip`
 
-Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.1.4.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
+Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.1.5.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
 
 Verify checksums:
 
@@ -60,7 +60,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 Verify SLSA build provenance with the GitHub CLI:
 
 ```sh
-gh attestation verify synvak-v0.1.4-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
+gh attestation verify synvak-v0.1.5-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
 ```
 
 ### Build from source
@@ -206,7 +206,7 @@ You can also inspect any signal ID directly, e.g. `synvak explain SVK1001` or `s
 
 Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)).
 
-## What v0.1.4 detects
+## What v0.1.5 detects
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 
@@ -225,7 +225,7 @@ Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or re
 
 An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 
-`v0.1.4` ships with **18 evidence-backed entries** across 6 categories, also exported as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+`v0.1.5` ships with **18 evidence-backed entries** across 6 categories, also exported as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
 
 | Category | Entries |
 | --- | --- |
@@ -295,6 +295,7 @@ The [ADR index](docs/adr/README.md) is the source of truth for architectural dec
 
 - **`v0.1.2` (shipped):** `audit`, `diff`, `explain`; `text` and `json` outputs; 18-entry `db/` v1; fail-closed DoS, symlink case-folding, and gitlink hardening; signed/attested GitHub Releases.
 - **`v0.1.4` (shipped):** `crates.io` publication (`cargo install synvak`, `cargo binstall synvak`); no behavior changes.
+- **`v0.1.5` (shipped):** security hotfix closing fail-open paths through gitlink symlink chains, the symlink target budget, and legacy file modes ([GHSA-3xqp-348h-6x26](https://github.com/synvak/synvak/security/advisories/GHSA-3xqp-348h-6x26)).
 - **`v0.2.0` (next — CI-first):** `synvak.toml` (`BaseConfig` read from `base` only), `markdown` and `compact` outputs + `--output`, minimal GitHub Action (`GITHUB_STEP_SUMMARY`), expanded `db/` (AI coding agents & MCP configs) + `.gitattributes` (A9) + semantic `CODEOWNERS` (C5).
 - **`v0.2.x`–`v0.3.0`:** local `watch` and `pre-commit` modes, semantic ignore-file analysis (`.gitignore`, `.dockerignore`, `.npmignore`), and concealment detection (Unicode / binary polyglots).
 - **`v0.4.0`–`v0.5.0`:** SARIF 2.1.0, offline lockfile drift analysis, and deterministic cross-signal combination rules.
