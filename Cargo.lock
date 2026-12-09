@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "synvak"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "gix",
  "synvak-core",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "synvak-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "gix",
  "proptest",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "synvak-db"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "sha2",

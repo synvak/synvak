@@ -6,11 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
-## [Unreleased]
-
-## [0.1.5] - 2026-12-09
+## [0.1.6] - 2026-12-09
 
 Security hotfix ([GHSA-3xqp-348h-6x26](https://github.com/synvak/synvak/security/advisories/GHSA-3xqp-348h-6x26)): `0.1.4` and earlier could report zero findings for autorun configs reached through the paths below. Upgrade is recommended.
+
+> **No `0.1.5` release exists.** The `v0.1.5` tag points at a `main` commit whose `CHANGELOG.md` still began with an empty `Unreleased` heading, so the release workflow's version check rejected it and no artifacts were built or published. Per ADR-0011, release tags are immutable and are never deleted or re-pointed, so the version was skipped instead.
 
 ### Security
 
