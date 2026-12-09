@@ -11,6 +11,7 @@ use synvak_db::Db;
 use synvak_db::schema::Entry;
 
 use super::TreeSnapshot;
+use crate::analyzers::tree::gitlink::{is_catalog_location, links_into_gitlink};
 use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
 use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, WalkEntry};
 use crate::path::RepoPath;
@@ -31,6 +32,8 @@ pub(crate) struct ProjectedCatalog<'db> {
     pub(crate) paths: Vec<ProjectedCatalogPath<'db>>,
     /// Root directory symlink paths where projection hit a hop or path budget.
     pub(crate) budget_exceeded: BTreeSet<RepoPath>,
+    /// Projected catalog locations that are, or link to or into, a gitlink.
+    pub(crate) gitlink_hits: BTreeSet<RepoPath>,
 }
 
 impl<Id: Clone + Ord> TreeSnapshot<Id> {
@@ -94,6 +97,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 &mut projected_remaining,
                 &mut collected,
                 &mut out.budget_exceeded,
+                &mut out.gitlink_hits,
             );
         }
 
@@ -117,6 +121,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
         projected_remaining: &mut usize,
         collected: &mut BTreeMap<RepoPath, Vec<&'db Entry>>,
         budget_exceeded: &mut BTreeSet<RepoPath>,
+        gitlink_hits: &mut BTreeSet<RepoPath>,
     ) {
         let mut queue: VecDeque<(RepoPath, Vec<u8>, usize)> = VecDeque::new();
         let mut visited_virtual: BTreeSet<Vec<u8>> = BTreeSet::new();
@@ -153,6 +158,18 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 let Ok(vpath) = RepoPath::new(vbytes) else {
                     continue;
                 };
+                // Same rule as physical paths (`flag_catalog_gitlinks`): a
+                // submodule a checkout fills at a catalog location is unknown.
+                // Resolution runs last: only links at catalog locations pay for it.
+                let into_gitlink =
+                    matches!(sub_entry.kind, EntryKind::Gitlink | EntryKind::Symlink)
+                        && is_catalog_location(db, &vpath)
+                        && (sub_entry.kind == EntryKind::Gitlink
+                            || links_into_gitlink(self, by_path, &vpath));
+                if into_gitlink {
+                    gitlink_hits.insert(vpath);
+                    continue;
+                }
 
                 let matched = matching_entries(db, &vpath);
                 if !matched.is_empty() {

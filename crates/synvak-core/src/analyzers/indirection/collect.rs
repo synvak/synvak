@@ -19,7 +19,7 @@ use crate::analyzers::matcher::selected_strings;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::matching_entries;
 use crate::error::EngineError;
-use crate::git::TreeStore;
+use crate::git::{Resolution, TreeStore};
 use crate::parsers::{JsonDocument, JsonMode};
 use crate::path::RepoPath;
 
@@ -87,6 +87,16 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
             continue;
         }
         let Some(file) = snap.resolve_file(&config_path) else {
+            // An unknown target is never "no config" (no delegated fail-closed).
+            if matches!(
+                snap.index.resolve(&config_path),
+                Resolution::TooManyHops
+                    | Resolution::Unanalyzed
+                    | Resolution::CaseAmbiguous
+                    | Resolution::EntersGitlink
+            ) {
+                out.flag_overflow(config_path);
+            }
             continue;
         };
         let mode = if entries.iter().any(|e| e.format == Format::Jsonc) {

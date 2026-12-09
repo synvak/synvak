@@ -52,8 +52,12 @@ pub enum Resolution {
     /// More than [`MAX_SYMLINK_HOPS`] links were followed (cycles included).
     TooManyHops,
     /// The path enters a directory skipped as [`SkipReason::TooDeep`], whose
-    /// contents were never walked.
+    /// contents were never walked, or a symlink left unread once
+    /// [`MAX_TOTAL_SYMLINK_TARGET_BYTES`] was spent.
     Unanalyzed,
+    /// The path continues below a gitlink, whose submodule contents a
+    /// recursive checkout fills but the walk never saw.
+    EntersGitlink,
     /// Exact resolution is [`Self::Dangling`], but ASCII case folding of
     /// missing components (as on default macOS and Windows filesystems)
     /// reaches exactly this entry or directory.
@@ -67,8 +71,11 @@ pub enum Resolution {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StoredNode {
     Leaf,
+    Gitlink,
     Symlink(Arc<[u8]>),
     OversizedSymlink,
+    /// A valid-size link skipped by the per-tree byte budget: unknown, never invalid.
+    BudgetExceeded,
 }
 
 impl From<Node> for StoredNode {
@@ -158,11 +165,12 @@ impl TreeIndex {
                 } else {
                     let size = store.blob_size(&entry.id)?;
                     let size_usize = usize::try_from(size).unwrap_or(usize::MAX);
-                    let stored = if size > max
-                        || total_target_bytes.saturating_add(size_usize)
-                            > MAX_TOTAL_SYMLINK_TARGET_BYTES
-                    {
+                    let stored = if size > max {
                         StoredNode::OversizedSymlink
+                    } else if total_target_bytes.saturating_add(size_usize)
+                        > MAX_TOTAL_SYMLINK_TARGET_BYTES
+                    {
+                        StoredNode::BudgetExceeded
                     } else if let Blob::Full(target) = store.read_blob(&entry.id, max)? {
                         total_target_bytes = total_target_bytes.saturating_add(target.len());
                         StoredNode::Symlink(Arc::from(target))
@@ -172,6 +180,8 @@ impl TreeIndex {
                     target_cache.insert(entry.id.clone(), stored.clone());
                     stored
                 }
+            } else if entry.kind == EntryKind::Gitlink {
+                StoredNode::Gitlink
             } else {
                 StoredNode::Leaf
             };

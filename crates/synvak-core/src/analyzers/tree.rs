@@ -1,6 +1,6 @@
 //! Single-tree deterministic analyzer connecting git walks, symlinks, parsers, and `synvak-db`.
 
-mod gitlink;
+pub(crate) mod gitlink;
 mod symlink;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,7 +120,8 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
                     &mut findings,
                 )?;
             }
-            EntryKind::Regular | EntryKind::Executable if !matched.is_empty() => {
+            // Legacy `100664`-style modes are checked out as files: analyze them too.
+            kind if kind.is_checkout_file() && !matched.is_empty() => {
                 if entry.kind == EntryKind::Executable && has_config_format(&matched) {
                     findings.insert(simple_finding(
                         Severity::Medium,
@@ -138,10 +139,7 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
                     &mut findings,
                 )?;
             }
-            EntryKind::Regular
-            | EntryKind::Executable
-            | EntryKind::Gitlink
-            | EntryKind::Unknown(_) => {}
+            _ => {}
         }
     }
     analyze_projected_catalog(store, snapshot, db, &by_path, cache, &mut findings)?;

@@ -137,7 +137,8 @@ fn is_dangerous_char(ch: char) -> bool {
             | 0xFE00..=0xFE0F // Variation selectors
             | 0xFEFF // BOM / ZWNBSP
             | 0xFFA0 // Halfwidth Hangul filler
-            | 0xFFF0..=0xFFF8 // Interlinear annotation controls
+            | 0xFFF0..=0xFFF8 // Unassigned Default_Ignorable code points
+            | 0xFFF9..=0xFFFB // Interlinear annotation anchor/separator/terminator
             | 0xE0000..=0xE0FFF // Tag characters (Unicode Tags block)
     )
 }
@@ -195,6 +196,16 @@ mod tests {
         assert_eq!(
             escaped.as_str(),
             "safe\\u{202e}evil\\u{200b}\\u{2066}x\\u{e0041}"
+        );
+    }
+
+    #[test]
+    fn escapes_interlinear_annotation_controls() {
+        let payload = "a\u{FFF9}hidden\u{FFFA}b\u{FFFB}\u{FFFC}".as_bytes();
+        let escaped = EscapedText::from_untrusted(payload);
+        assert_eq!(
+            escaped.as_str(),
+            "a\\u{fff9}hidden\\u{fffa}b\\u{fffb}\u{FFFC}"
         );
     }
 

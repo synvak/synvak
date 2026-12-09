@@ -350,3 +350,73 @@ fn x25_detects_script_edits_behind_directory_symlinks() {
     );
     assert_eq!(paths(&x25(&rep_nested)), vec!["payload/setup.sh"]);
 }
+
+/// G-05: git checks out `100664` as a regular file, so a config in that
+/// legacy mode must still be analyzed, and X25 must see its script change.
+#[test]
+fn legacy_regular_mode_configs_are_analyzed() {
+    const LEGACY: u16 = 0o100_664;
+    let auto =
+        br#"{"tasks": [{"command": "./tools/setup.sh", "runOptions": {"runOn": "folderOpen"}}]}"#;
+    let rep = run_diff(
+        &[
+            (".vscode/tasks.json", LEGACY, auto),
+            ("tools/setup.sh", REG, b"echo synvak-fixture 1"),
+        ],
+        &[
+            (".vscode/tasks.json", LEGACY, auto),
+            ("tools/setup.sh", REG, b"echo synvak-fixture 2"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["tools/setup.sh"]);
+
+    let mut store = MemTreeStore::new();
+    let root = tree(&mut store, &[(".vscode/tasks.json", LEGACY, auto)]);
+    let head = TreeRef {
+        id: &root,
+        oid: "head".into(),
+    };
+    let audited = audit(&store, head, Db::embedded().expect("db")).expect("audit");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("svk");
+    assert!(
+        audited
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk1001 && f.path.as_bytes() == b".vscode/tasks.json"),
+        "{:?}",
+        audited.findings
+    );
+}
+
+#[test]
+fn unchanged_non_file_unknown_mode_is_never_subtracted() {
+    // Not a regular-file type (`0o140_000`), so its checkout is host-dependent.
+    let files: &[File<'_>] = &[(".vscode/tasks.json", 0o140_644, b"{}")];
+    let rep = run_diff(files, &[files[0], ("README.md", REG, b"x")]);
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.path.as_bytes() == b".vscode/tasks.json"),
+        "{:?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn unresolvable_config_link_fails_closed_in_x25() {
+    // A cycle never reaches a file: X25 must record its own SVK9002 instead
+    // of relying on the tree analyzer's (non-sticky) SVK5003.
+    let files: &[File<'_>] = &[
+        (".vscode/tasks.json", LINK, b"loop"),
+        (".vscode/loop", LINK, b"tasks.json"),
+    ];
+    let rep = run_diff(&[("README.md", REG, b"x")], files);
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    assert!(
+        rep.findings.iter().any(|f| f.signal_id == svk9002
+            && f.path.as_bytes() == b".vscode/tasks.json"
+            && f.message == "local script references exceed analysis budget"),
+        "{:?}",
+        rep.findings
+    );
+}

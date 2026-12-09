@@ -108,8 +108,20 @@ impl TreeIndex {
                     }
                     return Resolution::InvalidTarget;
                 }
+                // Never `InvalidTarget`: a budget cut is "unknown" and must not
+                // compare equal between trees in `diff` (sticky fail-closed).
+                Some(StoredNode::BudgetExceeded) => {
+                    hops += 1;
+                    if hops > MAX_SYMLINK_HOPS {
+                        return Resolution::TooManyHops;
+                    }
+                    return Resolution::Unanalyzed;
+                }
+                Some(StoredNode::Gitlink) if !pending.is_empty() => {
+                    return Resolution::EntersGitlink;
+                }
                 Some(StoredNode::Leaf) if !pending.is_empty() => return Resolution::Dangling,
-                Some(StoredNode::Leaf) => {}
+                Some(StoredNode::Leaf | StoredNode::Gitlink) => {}
                 None if self.dirs.contains(&key) => {}
                 None => return Resolution::Dangling,
             }

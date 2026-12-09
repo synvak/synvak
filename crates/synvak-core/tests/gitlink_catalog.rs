@@ -142,3 +142,110 @@ fn diff_never_subtracts_catalog_gitlink() {
         "SVK9003 must stay sticky in diff"
     );
 }
+
+/// `.vscode -> l1 -> ... -> sub/inner`, following `hops` links in total.
+fn chain_into_gitlink(store: &mut MemTreeStore, hops: usize) -> MemId {
+    let names: Vec<String> = (1..hops).map(|i| format!("l{i}")).collect();
+    let mut links: Vec<(&str, &str)> = Vec::new();
+    let mut from = ".vscode";
+    for name in &names {
+        links.push((from, name));
+        from = name;
+    }
+    links.push((from, "sub/inner"));
+    tree(store, &["sub"], &links)
+}
+
+#[test]
+fn multi_hop_symlink_chain_into_gitlink_fails_closed() {
+    // Before the fix, only the 1-hop chain was caught: entering `sub/inner`
+    // resolved as `Dangling`, so 2+ hops produced zero findings (G-02).
+    for hops in [1, 2, synvak_core::git::MAX_SYMLINK_HOPS] {
+        let mut store = MemTreeStore::new();
+        let root = chain_into_gitlink(&mut store, hops);
+        let rep = run_audit(&store, root);
+        assert!(has_svk9003(&rep, b".vscode"), "{hops} hops: {rep:?}");
+    }
+}
+
+#[test]
+fn multi_hop_chain_into_gitlink_stays_sticky_in_diff() {
+    let mut store = MemTreeStore::new();
+    let base = chain_into_gitlink(&mut store, 2);
+    let readme = store.add_blob(b"v2\n".to_vec());
+    let mut head_entries = vec![entry("README.md", REG, readme)];
+    let commit = store.add_blob(b"submodule-commit".to_vec());
+    head_entries.push(entry("sub", GITLINK, commit));
+    for (name, target) in [(".vscode", "l1"), ("l1", "sub/inner")] {
+        head_entries.push(entry(
+            name,
+            LINK,
+            store.add_blob(target.as_bytes().to_vec()),
+        ));
+    }
+    let head = store.add_tree(head_entries);
+    let base_ref = TreeRef {
+        id: &base,
+        oid: "base".into(),
+    };
+    let head_ref = TreeRef {
+        id: &head,
+        oid: "head".into(),
+    };
+    let db = Db::embedded().expect("db");
+    let rep = diff(&store, Some(base_ref), head_ref, db).expect("diff");
+    assert!(has_svk9003(&rep, b".vscode"), "{rep:?}");
+}
+
+#[test]
+fn projected_catalog_file_into_gitlink_fails_closed() {
+    // `.vscode -> stage` is a real directory; its `tasks.json` links into `sub`.
+    let mut store = MemTreeStore::new();
+    let inner = store.add_blob(b"../sub/inner/tasks.json".to_vec());
+    let stage = store.add_tree(vec![entry("tasks.json", LINK, inner)]);
+    let commit = store.add_blob(b"submodule-commit".to_vec());
+    let dir_link = store.add_blob(b"stage".to_vec());
+    let root = store.add_tree(vec![
+        entry(".vscode", LINK, dir_link),
+        entry("stage", DIR, stage),
+        entry("sub", GITLINK, commit),
+    ]);
+    let rep = run_audit(&store, root);
+    assert!(has_svk9003(&rep, b".vscode/tasks.json"), "{rep:?}");
+}
+
+#[test]
+fn non_catalog_links_into_submodules_stay_silent() {
+    let mut store = MemTreeStore::new();
+    let root = tree(
+        &mut store,
+        &["third_party"],
+        &[("include", "third_party/include"), ("docs", "include/docs")],
+    );
+    let rep = run_audit(&store, root);
+    assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+}
+
+#[test]
+fn gitlink_inside_projected_catalog_directory_fails_closed() {
+    // Physical `.devcontainer/app` as a gitlink is caught; the same layout
+    // reached through `.devcontainer -> stage` must be too (gitlink at
+    // `stage/app`, or `stage/app` linking to or into gitlink `sub`).
+    for app in [None, Some("../sub"), Some("../sub/nested")] {
+        let mut store = MemTreeStore::new();
+        let commit = store.add_blob(b"submodule-commit".to_vec());
+        let app_entry = match app {
+            None => entry("app", GITLINK, commit),
+            Some(t) => entry("app", LINK, store.add_blob(t.as_bytes().to_vec())),
+        };
+        let stage = store.add_tree(vec![app_entry]);
+        let dir_link = store.add_blob(b"stage".to_vec());
+        let root = store.add_tree(vec![
+            entry(".devcontainer", LINK, dir_link),
+            entry("stage", DIR, stage),
+            entry("sub", GITLINK, commit),
+        ]);
+        let rep = run_audit(&store, root);
+        assert!(has_svk9003(&rep, b".devcontainer/app"), "{app:?}: {rep:?}");
+    }
+}
