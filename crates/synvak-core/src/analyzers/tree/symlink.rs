@@ -7,11 +7,13 @@ use synvak_db::schema::Entry;
 
 use super::analyze_blob;
 use crate::analyzers::budget::{FindingSink, JsonCache};
-use crate::analyzers::signals::{SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, simple_finding};
+use crate::analyzers::signals::{
+    SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, simple_finding,
+};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::finding::Severity;
-use crate::git::{EntryKind, Resolution, TreeIndex, TreeStore, WalkEntry};
+use crate::git::{Resolution, TreeIndex, TreeStore, WalkEntry};
 use crate::path::RepoPath;
 
 #[allow(clippy::too_many_arguments)]
@@ -93,7 +95,12 @@ pub(super) fn analyze_symlink<S: TreeStore>(
                 findings,
             )?;
         }
-        Resolution::Dangling | Resolution::Path(_) | Resolution::Root => {}
+        // At catalog locations `flag_catalog_gitlinks` raises sticky `SVK9003`;
+        // elsewhere it stays silent like any ordinary submodule.
+        Resolution::Dangling
+        | Resolution::Path(_)
+        | Resolution::Root
+        | Resolution::EntersGitlink => {}
     }
     Ok(())
 }
@@ -111,7 +118,7 @@ fn analyze_link_target<S: TreeStore>(
     findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
     if let Some(target) = by_path.get(target_path.as_bytes())
-        && matches!(target.kind, EntryKind::Regular | EntryKind::Executable)
+        && target.kind.is_checkout_file()
     {
         analyze_blob(
             store,
@@ -151,6 +158,14 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
             "directory symlink projection exceeds analysis budget",
         ));
     }
+    for path in projected.gitlink_hits {
+        findings.insert(simple_finding(
+            Severity::High,
+            SVK_UNANALYZED_TREE_ENTRY,
+            path,
+            "projected catalog path resolves into a gitlink; contents unanalyzed",
+        ));
+    }
     for item in projected.paths {
         if findings.is_truncated() {
             break;
@@ -158,7 +173,7 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
         match snapshot.index.resolve(&item.virtual_path) {
             Resolution::Path(real) | Resolution::CaseFolded(real) => {
                 if let Some(target) = by_path.get(real.as_bytes())
-                    && matches!(target.kind, EntryKind::Regular | EntryKind::Executable)
+                    && target.kind.is_checkout_file()
                 {
                     analyze_blob(
                         store,
@@ -176,6 +191,15 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
                         "projected symlink at catalog path resolves to non-file target",
                     ));
                 }
+            }
+            // Submodule contents are unknown, so sticky `SVK9003`, never `SVK5003`.
+            Resolution::EntersGitlink => {
+                findings.insert(simple_finding(
+                    Severity::High,
+                    SVK_UNANALYZED_TREE_ENTRY,
+                    item.virtual_path,
+                    "projected symlink at catalog path resolves into a gitlink; contents unanalyzed",
+                ));
             }
             Resolution::Outside
             | Resolution::InvalidTarget

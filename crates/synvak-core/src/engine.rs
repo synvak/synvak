@@ -235,8 +235,11 @@ fn same_resolved_target<Id: Clone + Ord>(
         (Some(b), Some(h)) => b == h,
         (None, None) => match (base.entry(path), head.entry(path)) {
             (Some(b), Some(h)) if b.id == h.id && b.kind == h.kind => {
-                if b.kind != EntryKind::Symlink {
-                    return true;
+                match b.kind {
+                    // Non-file unknown modes have host-dependent checkout behavior.
+                    EntryKind::Unknown(_) => return false,
+                    EntryKind::Symlink => {}
+                    _ => return true,
                 }
                 let h_res = head.index.resolve(path);
                 // `CaseFolded`/`CaseAmbiguous` links reach host-dependent

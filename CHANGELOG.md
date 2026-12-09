@@ -8,6 +8,13 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 
 ## [Unreleased]
 
+### Security
+
+- Symlinks whose resolution continues below a gitlink (submodule) now resolve to the new `Resolution::EntersGitlink` instead of `Dangling`, so catalog directories reached through multi-hop link chains into a submodule emit sticky `SVK9003`; gitlinks, or links to or into them, at catalog locations inside symlink-projected directories (`.devcontainer -> stage`, `stage/app`) do too. Ordinary submodules stay silent.
+- Symlinks left unread once the per-tree 32 MiB target budget is spent resolve to `Resolution::Unanalyzed` (sticky `SVK9002`) instead of `InvalidTarget`, so `diff` can no longer treat them as unchanged.
+- Entries with legacy regular-file modes such as `100664`, which git checks out as regular files, are analyzed as files (new `EntryKind::is_checkout_file`) in addition to `SVK5004`; other unknown modes are never subtracted in `diff`, and X25 fails closed (`SVK9002`) on configs whose symlink cannot be resolved to a file.
+- `EscapedText` now escapes the interlinear annotation characters U+FFF9..U+FFFB.
+
 ### Changed
 
 - Releases now publish to crates.io from GitHub Actions through Trusted Publishing (`publish-crates.yml`, triggered when the GitHub Release is published), with no stored API token (ADR-0011 amendment).

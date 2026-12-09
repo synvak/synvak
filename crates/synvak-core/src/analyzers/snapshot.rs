@@ -4,7 +4,7 @@
 mod virtual_paths;
 
 use crate::error::EngineError;
-use crate::git::{EntryKind, Resolution, TreeIndex, TreeStore, Walk, WalkEntry, walk};
+use crate::git::{Resolution, TreeIndex, TreeStore, Walk, WalkEntry, walk};
 use crate::path::RepoPath;
 
 /// A metadata-only walk of one tree plus its symlink index.
@@ -48,8 +48,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
         else {
             return None;
         };
-        self.entry(&real)
-            .filter(|e| matches!(e.kind, EntryKind::Regular | EntryKind::Executable))
+        self.entry(&real).filter(|e| e.kind.is_checkout_file())
     }
 }
 

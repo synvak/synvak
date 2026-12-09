@@ -26,6 +26,30 @@ pub enum EntryKind {
     Unknown(u16),
 }
 
+impl EntryKind {
+    /// Whether a checkout writes this entry as a regular file: `100644`,
+    /// `100755`, or a legacy regular mode such as `100664`, which git
+    /// canonicalizes to `100644`/`100755` by the owner execute bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use synvak_core::git::EntryKind;
+    ///
+    /// assert!(EntryKind::Unknown(0o100_664).is_checkout_file());
+    /// assert!(!EntryKind::Unknown(0o160_664).is_checkout_file());
+    /// assert!(!EntryKind::Symlink.is_checkout_file());
+    /// ```
+    #[must_use]
+    pub const fn is_checkout_file(self) -> bool {
+        match self {
+            Self::Regular | Self::Executable => true,
+            Self::Unknown(mode) => mode & 0o170_000 == 0o100_000,
+            Self::Symlink | Self::Gitlink => false,
+        }
+    }
+}
+
 /// Why an entry was not walked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SkipReason {

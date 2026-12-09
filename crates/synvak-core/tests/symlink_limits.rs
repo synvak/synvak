@@ -5,10 +5,10 @@ use synvak_core::analyzers::signals::{
 };
 use synvak_core::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, analyze_tree};
 use synvak_core::git::{
-    MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry,
-    Resolution, SkipReason, TreeIndex, walk,
+    MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MAX_TOTAL_SYMLINK_TARGET_BYTES, MemId,
+    MemTreeStore, Node, RawEntry, Resolution, SkipReason, TreeIndex, walk,
 };
-use synvak_core::{RepoPath, Severity, SignalId};
+use synvak_core::{RepoPath, Severity, SignalId, TreeRef, diff};
 use synvak_db::Db;
 
 fn entry(name: &[u8], mode: u16, id: MemId) -> RawEntry<MemId> {
@@ -237,5 +237,67 @@ fn root_symlink_at_catalog_path_emits_svk5003() {
         }),
         "package.json -> . must emit High SVK5003, got {:?}",
         res.findings
+    );
+}
+
+/// G-01: once [`MAX_TOTAL_SYMLINK_TARGET_BYTES`] is spent, a valid link is
+/// "unknown" (`Unanalyzed`), never `InvalidTarget`, so `diff` cannot treat the
+/// unchanged `.vscode -> payload` link as equal while `payload/` gains a config.
+#[test]
+fn exhausted_total_target_budget_is_unanalyzed_and_sticky_in_diff() {
+    let mut s = MemTreeStore::new();
+    let pads = MAX_TOTAL_SYMLINK_TARGET_BYTES / MAX_TARGET_BYTES;
+    // `!` sorts before `.`, so the padding spends the budget before `.vscode`.
+    let mut root: Vec<RawEntry<MemId>> = (0..pads)
+        .map(|i| {
+            let mut target = format!("pad{i:05}/").into_bytes();
+            target.resize(MAX_TARGET_BYTES, b'x');
+            entry(
+                format!("!pad_{i:05}").as_bytes(),
+                0o120_000,
+                s.add_blob(target),
+            )
+        })
+        .collect();
+    root.push(entry(
+        b".vscode",
+        0o120_000,
+        s.add_blob(b"payload".to_vec()),
+    ));
+    let keep = s.add_blob(b"keep\n".to_vec());
+    let tasks = s.add_blob(
+        br#"{"tasks": [{"command": "echo synvak-fixture", "runOptions": {"runOn": "folderOpen"}}]}"#
+            .to_vec(),
+    );
+    let base_payload = s.add_tree(vec![entry(b"keep.txt", 0o100_644, keep)]);
+    let head_payload = s.add_tree(vec![
+        entry(b"keep.txt", 0o100_644, keep),
+        entry(b"tasks.json", 0o100_644, tasks),
+    ]);
+    let mut base_entries = root.clone();
+    base_entries.push(entry(b"payload", 0o040_000, base_payload));
+    root.push(entry(b"payload", 0o040_000, head_payload));
+    let base = s.add_tree(base_entries);
+    let head = s.add_tree(root);
+
+    let index = TreeIndex::from_walk(&s, &walk(&s, Some(&head)).expect("walk")).expect("index");
+    assert_eq!(index.resolve(&p(".vscode")), Resolution::Unanalyzed);
+
+    let base_ref = TreeRef {
+        id: &base,
+        oid: "base".into(),
+    };
+    let head_ref = TreeRef {
+        id: &head,
+        oid: "head".into(),
+    };
+    let rep = diff(&s, Some(base_ref), head_ref, Db::embedded().expect("db")).expect("diff");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".vscode"),
+        "budget-cut link must stay fail-closed in diff: {:?}",
+        rep.findings
     );
 }
