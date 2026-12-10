@@ -169,12 +169,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Download and verify pinned synvak v0.1.2 binary
+      - name: Download and verify pinned synvak v0.1.6 binary
         shell: bash
         env:
-          SYNVAK_VERSION: v0.1.2
-          SYNVAK_ARCHIVE: synvak-v0.1.2-x86_64-unknown-linux-musl.tar.gz
-          SYNVAK_SHA256: 2d14dd7157784505f64f52ee6b61fa1ffbe39014273f37788e6c5cff16ada1fc
+          # Pin a release that is not affected by GHSA-3xqp-348h-6x26 (<= 0.1.4 can report zero findings).
+          SYNVAK_VERSION: v0.1.6
+          SYNVAK_ARCHIVE: synvak-v0.1.6-x86_64-unknown-linux-musl.tar.gz
+          SYNVAK_SHA256: b18799263868317999098421c412e8bd544cc60da4fbf7bd5e8136dacb59d866
         run: |
           set -euo pipefail
           # Always run a pinned, verified release binary — never a binary built from the PR under review.
@@ -186,7 +187,14 @@ jobs:
           printf '%s  %s\n' "${SYNVAK_SHA256}" "${bin_dir}/${SYNVAK_ARCHIVE}" | sha256sum -c -
           tar -xzf "${bin_dir}/${SYNVAK_ARCHIVE}" -C "$bin_dir" synvak
           chmod +x "${bin_dir}/synvak"
-          "${bin_dir}/synvak" --version
+          # The hash pins the archive; also refuse a binary that reports a different version.
+          actual_version="$("${bin_dir}/synvak" --version)"
+          expected_version="synvak ${SYNVAK_VERSION#v}"
+          if [ "$actual_version" != "$expected_version" ]; then
+            echo "ERROR: expected '${expected_version}', got '${actual_version}'" >&2
+            exit 1
+          fi
+          echo "$actual_version"
       - name: Run synvak diff on pull request
         if: github.event_name == 'pull_request'
         shell: bash
