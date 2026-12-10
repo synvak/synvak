@@ -248,7 +248,8 @@ fn d2a_test_and_fixture_directories_lower_severity_only_for_nested_paths() {
 
 /// R-01: git checks out `100664` as a regular file, so a PEM in that legacy
 /// mode is classified by content like any other: private key -> High,
-/// public-only certificate -> no finding.
+/// public-only certificate -> no finding. A non-file unknown mode (`160664`)
+/// is never read and stays a fail-closed Medium, even with public-only content.
 #[test]
 fn d2a_pem_in_legacy_regular_mode_is_classified_by_content() {
     const LEGACY: u16 = 0o100_664;
@@ -259,6 +260,7 @@ fn d2a_pem_in_legacy_regular_mode_is_classified_by_content() {
     let head = store.add_tree(vec![
         entry(b"cacert.pem", LEGACY, public_cert),
         entry(b"server.pem", LEGACY, private_key),
+        entry(b"odd.pem", 0o160_664, public_cert),
     ]);
 
     let rep = audit(
@@ -277,5 +279,11 @@ fn d2a_pem_in_legacy_regular_mode_is_classified_by_content() {
         .map(|f| (f.path.as_bytes(), f.severity))
         .collect();
 
-    assert_eq!(by_path, vec![(&b"server.pem"[..], Severity::High)]);
+    assert_eq!(
+        by_path,
+        vec![
+            (&b"odd.pem"[..], Severity::Medium),
+            (&b"server.pem"[..], Severity::High),
+        ]
+    );
 }

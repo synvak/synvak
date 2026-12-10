@@ -162,6 +162,7 @@ mod tests {
             ".env",
             ".env.local",
             ".env.example.local",
+            ".env.example.",
             ".env.",
             ".env.examples",
             ".envrc.example",
