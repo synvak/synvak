@@ -100,7 +100,8 @@ pub const SIGNALS: &[SignalInfo] = &[
         title: "sensitive or credential filename (D2)",
         description: "A file name that usually holds secrets is committed, such as `.env`, \
             `.npmrc`, `.netrc`, an SSH private key, or a `.pem`/`.key`/`.p12`/`.pfx` file. \
-            Template names like `.env.example` and public-only `.pem` certificates are excluded. \
+            Template names ending in `.example`, `.sample`, `.template` or `.dist` (`.env.example`, \
+            `.env.local.sample`) and public-only `.pem` certificates are excluded. \
             Filename checks catch accidental commits only; renaming a secret file evades them.",
         severity: "high for private key material in a `.pem` file, medium for other sensitive \
             filenames or unreadable `.pem` files, low under test/fixture directories",

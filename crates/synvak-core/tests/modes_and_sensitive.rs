@@ -245,3 +245,37 @@ fn d2a_test_and_fixture_directories_lower_severity_only_for_nested_paths() {
     assert!(by_path.contains(&(b".env", Severity::Medium)));
     assert!(!by_path.iter().any(|(p, _)| *p == b".env.example"));
 }
+
+/// R-01: git checks out `100664` as a regular file, so a PEM in that legacy
+/// mode is classified by content like any other: private key -> High,
+/// public-only certificate -> no finding.
+#[test]
+fn d2a_pem_in_legacy_regular_mode_is_classified_by_content() {
+    const LEGACY: u16 = 0o100_664;
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let public_cert = store.add_blob(pem_block("CERTIFICATE"));
+    let private_key = store.add_blob(pem_block("OPENSSH PRIVATE KEY"));
+    let head = store.add_tree(vec![
+        entry(b"cacert.pem", LEGACY, public_cert),
+        entry(b"server.pem", LEGACY, private_key),
+    ]);
+
+    let rep = audit(
+        &store,
+        TreeRef {
+            id: &head,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    let by_path: Vec<(&[u8], Severity)> = rep
+        .findings
+        .iter()
+        .filter(|f| f.signal_id.as_str() == SVK_SENSITIVE_FILENAME)
+        .map(|f| (f.path.as_bytes(), f.severity))
+        .collect();
+
+    assert_eq!(by_path, vec![(&b"server.pem"[..], Severity::High)]);
+}
