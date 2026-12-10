@@ -12,7 +12,7 @@ use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::error::EngineError;
 use crate::finding::{Finding, SignalId};
-use crate::git::{EntryKind, Resolution, TreeStore};
+use crate::git::{EntryKind, Resolution, ResolveBudget, TreeStore};
 use crate::path::RepoPath;
 
 /// Analysis mode recorded in [`ScopeHeader`].
@@ -139,12 +139,15 @@ pub fn diff<S: TreeStore>(
         });
     }
 
-    // Keep `base` and `head` parse budgets strictly decoupled so `head` cannot
-    // exhaust `base`'s budget and mask findings via subtraction.
+    // Keep `base` and `head` parse/resolve budgets strictly decoupled so `head`
+    // cannot exhaust `base`'s budget and mask findings via subtraction.
     let mut head_cache = JsonCache::new();
     let mut base_cache = JsonCache::new();
+    let mut head_resolve = ResolveBudget::new();
+    let mut base_resolve = ResolveBudget::new();
     let head_snap = TreeSnapshot::read(store, Some(head.id))?;
-    let head_analysis = analyze_snapshot_with_cache(store, &head_snap, db, &mut head_cache)?;
+    let head_analysis =
+        analyze_snapshot_with_cache(store, &head_snap, db, &mut head_cache, &mut head_resolve)?;
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
@@ -156,13 +159,20 @@ pub fn diff<S: TreeStore>(
             }
         }
         Some(bs) => {
-            let base_analysis = analyze_snapshot_with_cache(store, bs, db, &mut base_cache)?;
+            let base_analysis =
+                analyze_snapshot_with_cache(store, bs, db, &mut base_cache, &mut base_resolve)?;
             for f in head_analysis.findings {
                 // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never
                 // "equal", so they are sticky and never subtracted in `diff`.
                 let subtract = !is_unanalyzed_signal(&f.signal_id)
                     && base_analysis.findings.contains(&f)
-                    && same_resolved_target(bs, &head_snap, &f.path);
+                    && same_resolved_target(
+                        bs,
+                        &head_snap,
+                        &f.path,
+                        &mut base_resolve,
+                        &mut head_resolve,
+                    );
                 if !subtract {
                     sink.insert(f);
                 }
@@ -177,6 +187,8 @@ pub fn diff<S: TreeStore>(
         db,
         &mut base_cache,
         &mut head_cache,
+        &mut base_resolve,
+        &mut head_resolve,
     )? {
         sink.insert(f);
     }
@@ -227,10 +239,14 @@ fn same_resolved_target<Id: Clone + Ord>(
     base: &TreeSnapshot<Id>,
     head: &TreeSnapshot<Id>,
     path: &RepoPath,
+    base_resolve: &mut ResolveBudget,
+    head_resolve: &mut ResolveBudget,
 ) -> bool {
     match (
-        base.resolve_file(path).map(|e| &e.id),
-        head.resolve_file(path).map(|e| &e.id),
+        base.resolve_file_with_budget(path, base_resolve)
+            .map(|e| &e.id),
+        head.resolve_file_with_budget(path, head_resolve)
+            .map(|e| &e.id),
     ) {
         (Some(b), Some(h)) => b == h,
         (None, None) => match (base.entry(path), head.entry(path)) {
@@ -241,13 +257,13 @@ fn same_resolved_target<Id: Clone + Ord>(
                     EntryKind::Symlink => {}
                     _ => return true,
                 }
-                let h_res = head.index.resolve(path);
+                let h_res = head.index.resolve_with_budget(path, head_resolve);
                 // `CaseFolded`/`CaseAmbiguous` links reach host-dependent
                 // content, so like directory links they are never "unchanged".
                 matches!(
                     h_res,
                     Resolution::Outside | Resolution::Dangling | Resolution::InvalidTarget
-                ) && base.index.resolve(path) == h_res
+                ) && base.index.resolve_with_budget(path, base_resolve) == h_res
             }
             _ => false,
         },

@@ -5,10 +5,11 @@ use synvak_core::analyzers::signals::{
 };
 use synvak_core::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, analyze_tree};
 use synvak_core::git::{
-    MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MAX_TOTAL_SYMLINK_TARGET_BYTES, MemId,
-    MemTreeStore, Node, RawEntry, Resolution, SkipReason, TreeIndex, walk,
+    MAX_NESTING_DEPTH, MAX_RESOLVE_STEPS, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES,
+    MAX_TOTAL_SYMLINK_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry, Resolution, SkipReason,
+    TreeIndex, walk,
 };
-use synvak_core::{RepoPath, Severity, SignalId, TreeRef, diff};
+use synvak_core::{RepoPath, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
 
 fn entry(name: &[u8], mode: u16, id: MemId) -> RawEntry<MemId> {
@@ -299,5 +300,122 @@ fn exhausted_total_target_budget_is_unanalyzed_and_sticky_in_diff() {
             .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".vscode"),
         "budget-cut link must stay fail-closed in diff: {:?}",
         rep.findings
+    );
+}
+
+/// Builds a G-06 segment-amplification tree: a 15-hop chain where each link
+/// packs ~2,000 `./` segments, plus enough `!sNNNN` links (sorting before `.`)
+/// to spend `MAX_RESOLVE_STEPS` before `.vscode` and `.envrc` are resolved.
+fn build_g06_tree(s: &mut MemTreeStore, payload_dir: MemId) -> MemId {
+    let pad = "./".repeat(2000);
+    let mut root = Vec::new();
+    for i in 0..15 {
+        let next = if i + 1 == 15 {
+            format!("{pad}missing_leaf")
+        } else {
+            format!("{pad}l{}", i + 1)
+        };
+        assert!(next.len() <= MAX_TARGET_BYTES);
+        root.push(entry(
+            format!("l{i}").as_bytes(),
+            0o120_000,
+            s.add_blob(next.into_bytes()),
+        ));
+    }
+    // Each `!sNNNN` link crosses 16 hops (~32k segs) x 2 passes (~64k segs),
+    // so `leaves` easily exceeds `MAX_RESOLVE_STEPS` while staying fast.
+    let leaves = (MAX_RESOLVE_STEPS / 60_000) + 4;
+    let entry_target = s.add_blob(format!("{pad}l0").into_bytes());
+    for i in 0..leaves {
+        root.push(entry(
+            format!("!s{i:04}").as_bytes(),
+            0o120_000,
+            entry_target,
+        ));
+    }
+    root.push(entry(
+        b".vscode",
+        0o120_000,
+        s.add_blob(b"payload".to_vec()),
+    ));
+    root.push(entry(
+        b".envrc",
+        0o120_000,
+        s.add_blob(b"payload/run.sh".to_vec()),
+    ));
+    root.push(entry(b"payload", 0o040_000, payload_dir));
+    s.add_tree(root)
+}
+
+/// G-06: once `MAX_RESOLVE_STEPS` is spent on a tree, subsequent resolutions
+/// return `Resolution::Unanalyzed` and emit sticky `SVK9002` that `diff` never
+/// subtracts, even when the links themselves did not change between base and head.
+#[test]
+fn g06_resolver_segment_budget_fails_closed_and_is_sticky_in_diff() {
+    let db = Db::embedded().expect("db");
+    let mut s = MemTreeStore::new();
+    let keep = s.add_blob(b"keep\n".to_vec());
+    let tasks = s.add_blob(
+        br#"{"tasks":[{"command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#
+            .to_vec(),
+    );
+    let script = s.add_blob(b"echo synvak-fixture\n".to_vec());
+    let base_payload = s.add_tree(vec![entry(b"keep.txt", 0o100_644, keep)]);
+    let head_payload = s.add_tree(vec![
+        entry(b"keep.txt", 0o100_644, keep),
+        entry(b"tasks.json", 0o100_644, tasks),
+        entry(b"run.sh", 0o100_644, script),
+    ]);
+    let base = build_g06_tree(&mut s, base_payload);
+    let head = build_g06_tree(&mut s, head_payload);
+
+    let head_ref = TreeRef {
+        id: &head,
+        oid: "head".into(),
+    };
+    let audited = audit(&s, head_ref.clone(), db).expect("audit");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        audited
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".vscode"),
+        "expected SVK9002 on .vscode after spending resolver budget: {:?}",
+        audited.findings
+    );
+    assert!(
+        audited
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".envrc"),
+        "expected SVK9002 on direct catalog symlink .envrc: {:?}",
+        audited.findings
+    );
+
+    let diffed = diff(
+        &s,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        head_ref,
+        db,
+    )
+    .expect("diff");
+    assert!(
+        diffed
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".vscode"),
+        "diff must never subtract SVK9002 on .vscode: {:?}",
+        diffed.findings
+    );
+    assert!(
+        diffed
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".envrc"),
+        "diff must never subtract SVK9002 on .envrc: {:?}",
+        diffed.findings
     );
 }

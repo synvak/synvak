@@ -4,6 +4,9 @@
 mod fold;
 mod resolve;
 
+pub use resolve::MAX_RESOLVE_STEPS;
+pub(crate) use resolve::ResolveBudget;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -52,8 +55,9 @@ pub enum Resolution {
     /// More than [`MAX_SYMLINK_HOPS`] links were followed (cycles included).
     TooManyHops,
     /// The path enters a directory skipped as [`SkipReason::TooDeep`], whose
-    /// contents were never walked, or a symlink left unread once
-    /// [`MAX_TOTAL_SYMLINK_TARGET_BYTES`] was spent.
+    /// contents were never walked, reaches a symlink left unread once
+    /// [`MAX_TOTAL_SYMLINK_TARGET_BYTES`] was spent, or exhausts
+    /// [`MAX_RESOLVE_STEPS`].
     Unanalyzed,
     /// The path continues below a gitlink, whose submodule contents a
     /// recursive checkout fills but the walk never saw.

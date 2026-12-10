@@ -17,18 +17,30 @@ use synvak_db::Db;
 use super::matching_entries;
 use crate::analyzers::budget::FindingSink;
 use crate::analyzers::glob::matches_glob;
-use crate::analyzers::signals::{SVK_UNANALYZED_TREE_ENTRY, simple_finding};
+use crate::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, simple_finding};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::finding::Severity;
-use crate::git::{EntryKind, Resolution, WalkEntry};
+use crate::git::{EntryKind, Resolution, ResolveBudget, WalkEntry};
 use crate::path::RepoPath;
 
+/// Outcome of checking whether a symlink reaches a gitlink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitlinkCheck {
+    /// Resolves to or continues below a gitlink.
+    IntoGitlink,
+    /// Resolution failed closed (e.g. resolver budget exhausted or too-deep).
+    Unanalyzed,
+    /// Does not reach a gitlink.
+    None,
+}
+
 /// Emits `SVK9003` for every gitlink, or symlink into a gitlink, that sits at
-/// a catalog path or catalog directory.
+/// a catalog path or catalog directory, and `SVK9002` if resolution is unanalyzed.
 pub(super) fn flag_catalog_gitlinks<Id: Clone + Ord>(
     snapshot: &TreeSnapshot<Id>,
     db: &Db,
     by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
+    resolve_budget: &mut ResolveBudget,
     findings: &mut FindingSink,
 ) {
     for entry in &snapshot.walk.entries {
@@ -37,16 +49,26 @@ pub(super) fn flag_catalog_gitlinks<Id: Clone + Ord>(
         {
             continue;
         }
-        let message = match entry.kind {
-            EntryKind::Gitlink => "catalog directory backed by gitlink; contents unanalyzed",
-            _ if links_into_gitlink(snapshot, by_path, &entry.path) => {
-                "catalog directory symlink resolves into a gitlink; contents unanalyzed"
-            }
-            _ => continue,
+        let (signal, message) = match entry.kind {
+            EntryKind::Gitlink => (
+                SVK_UNANALYZED_TREE_ENTRY,
+                "catalog directory backed by gitlink; contents unanalyzed",
+            ),
+            _ => match links_into_gitlink(snapshot, by_path, &entry.path, resolve_budget) {
+                GitlinkCheck::IntoGitlink => (
+                    SVK_UNANALYZED_TREE_ENTRY,
+                    "catalog directory symlink resolves into a gitlink; contents unanalyzed",
+                ),
+                GitlinkCheck::Unanalyzed => (
+                    SVK_UNANALYZED_FILE,
+                    "catalog directory symlink could not be analyzed within resolution budget",
+                ),
+                GitlinkCheck::None => continue,
+            },
         };
         findings.insert(simple_finding(
             Severity::High,
-            SVK_UNANALYZED_TREE_ENTRY,
+            signal,
             entry.path.clone(),
             message,
         ));
@@ -72,18 +94,24 @@ pub(crate) fn is_catalog_location(db: &Db, path: &RepoPath) -> bool {
     })
 }
 
-/// `link` resolves to a gitlink, or its physical resolution (through any
-/// chain of links) continues into one, where the walk never saw the contents.
+/// Checks whether `link` resolves to a gitlink, continues into one, or cannot
+/// be analyzed within `resolve_budget`.
 pub(crate) fn links_into_gitlink<Id: Clone + Ord>(
     snapshot: &TreeSnapshot<Id>,
     by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
     link: &RepoPath,
-) -> bool {
-    match snapshot.index.resolve(link) {
-        Resolution::EntersGitlink => true,
-        Resolution::Path(p) | Resolution::CaseFolded(p) => by_path
-            .get(p.as_bytes())
-            .is_some_and(|e| e.kind == EntryKind::Gitlink),
-        _ => false,
+    resolve_budget: &mut ResolveBudget,
+) -> GitlinkCheck {
+    match snapshot.index.resolve_with_budget(link, resolve_budget) {
+        Resolution::EntersGitlink => GitlinkCheck::IntoGitlink,
+        Resolution::Unanalyzed => GitlinkCheck::Unanalyzed,
+        Resolution::Path(p) | Resolution::CaseFolded(p)
+            if by_path
+                .get(p.as_bytes())
+                .is_some_and(|e| e.kind == EntryKind::Gitlink) =>
+        {
+            GitlinkCheck::IntoGitlink
+        }
+        _ => GitlinkCheck::None,
     }
 }

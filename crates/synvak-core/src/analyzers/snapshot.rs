@@ -4,7 +4,7 @@
 mod virtual_paths;
 
 use crate::error::EngineError;
-use crate::git::{Resolution, TreeIndex, TreeStore, Walk, WalkEntry, walk};
+use crate::git::{Resolution, ResolveBudget, TreeIndex, TreeStore, Walk, WalkEntry, walk};
 use crate::path::RepoPath;
 
 /// A metadata-only walk of one tree plus its symlink index.
@@ -44,7 +44,19 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     /// macOS or Windows checkout would open.
     #[must_use]
     pub fn resolve_file(&self, path: &RepoPath) -> Option<&WalkEntry<Id>> {
-        let (Resolution::Path(real) | Resolution::CaseFolded(real)) = self.index.resolve(path)
+        let mut budget = ResolveBudget::new();
+        self.resolve_file_with_budget(path, &mut budget)
+    }
+
+    /// Same as [`Self::resolve_file`], charging every processed path segment
+    /// against `budget`.
+    pub(crate) fn resolve_file_with_budget(
+        &self,
+        path: &RepoPath,
+        budget: &mut ResolveBudget,
+    ) -> Option<&WalkEntry<Id>> {
+        let (Resolution::Path(real) | Resolution::CaseFolded(real)) =
+            self.index.resolve_with_budget(path, budget)
         else {
             return None;
         };

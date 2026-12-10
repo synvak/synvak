@@ -6,6 +6,56 @@ use super::fold::Fold;
 use super::{MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, Resolution, StoredNode, TreeIndex};
 use crate::path::RepoPath;
 
+/// Maximum path segments processed across symlink resolutions of one tree
+/// before failing closed with [`Resolution::Unanalyzed`] (G-06, ADR-0008).
+///
+/// Calibrated against `torvalds/linux` (~3,800 segments) and `vercel/next.js`
+/// (~1,200 segments) to leave >100x headroom on large repositories while
+/// stopping symlink-segment amplification attacks in milliseconds.
+pub const MAX_RESOLVE_STEPS: usize = 500_000;
+
+/// Per-tree segment budget shared across all [`TreeIndex::resolve_with_budget`]
+/// calls for one tree snapshot, keeping `base` and `head` decoupled without
+/// putting interior mutability inside [`TreeIndex`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolveBudget {
+    remaining: usize,
+}
+
+impl Default for ResolveBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ResolveBudget {
+    pub(crate) const fn new() -> Self {
+        Self::with_limit(MAX_RESOLVE_STEPS)
+    }
+
+    pub(crate) const fn with_limit(limit: usize) -> Self {
+        Self { remaining: limit }
+    }
+
+    pub(crate) const fn is_exhausted(&self) -> bool {
+        self.remaining == 0
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    const fn consume_one(&mut self) -> bool {
+        if let Some(next) = self.remaining.checked_sub(1) {
+            self.remaining = next;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl TreeIndex {
     /// Resolves `path` like `stat` would inside this tree: every symlink is
     /// followed, and `..` applies to the already-resolved (physical) path.
@@ -14,10 +64,26 @@ impl TreeIndex {
     /// folds the ASCII case of missing components, as default macOS and
     /// Windows filesystems do, and reports [`Resolution::CaseFolded`] or
     /// [`Resolution::CaseAmbiguous`]; it never changes a non-dangling result.
+    /// Returns [`Resolution::Unanalyzed`] if [`MAX_RESOLVE_STEPS`] segments
+    /// are exhausted.
     #[must_use]
     pub fn resolve(&self, path: &RepoPath) -> Resolution {
-        match self.resolve_pass(path, false) {
-            Resolution::Dangling => match self.resolve_pass(path, true) {
+        let mut budget = ResolveBudget::new();
+        self.resolve_with_budget(path, &mut budget)
+    }
+
+    /// Resolves `path` while charging every processed path segment against
+    /// `budget`, returning [`Resolution::Unanalyzed`] once `budget` is spent.
+    pub(crate) fn resolve_with_budget(
+        &self,
+        path: &RepoPath,
+        budget: &mut ResolveBudget,
+    ) -> Resolution {
+        if budget.is_exhausted() {
+            return Resolution::Unanalyzed;
+        }
+        match self.resolve_pass(path, false, budget) {
+            Resolution::Dangling => match self.resolve_pass(path, true, budget) {
                 Resolution::Path(real) => Resolution::CaseFolded(real),
                 // Folding back to the root (`PAYLOAD/..`) is never an analyzed
                 // target, so it fails closed with the ambiguous state.
@@ -28,15 +94,27 @@ impl TreeIndex {
         }
     }
 
-    fn resolve_pass(&self, path: &RepoPath, fold: bool) -> Resolution {
-        // Iterative (ADR-0006): segments still to visit, and the physical path
-        // resolved so far maintained incrementally in `key` (O(total bytes)).
-        let mut pending: VecDeque<Vec<u8>> = split(path.as_bytes()).collect();
+    fn resolve_pass<'a>(
+        &'a self,
+        path: &'a RepoPath,
+        fold: bool,
+        budget: &mut ResolveBudget,
+    ) -> Resolution {
+        if budget.is_exhausted() {
+            return Resolution::Unanalyzed;
+        }
+        // Iterative (ADR-0006): segments borrow from `path` or `self.nodes`
+        // (zero per-segment heap allocations), and the physical path resolved
+        // so far is maintained incrementally in `key` (O(total bytes)).
+        let mut pending: VecDeque<&'a [u8]> = path.as_bytes().split(|&b| b == b'/').collect();
         let mut key: Vec<u8> = Vec::with_capacity(path.as_bytes().len());
         let mut seg_starts: Vec<usize> = Vec::new();
         let mut hops = 0;
         while let Some(segment) = pending.pop_front() {
-            match segment.as_slice() {
+            if !budget.consume_one() {
+                return Resolution::Unanalyzed;
+            }
+            match segment {
                 b"" | b"." => continue,
                 b".." => {
                     let Some(start) = seg_starts.pop() else {
@@ -52,7 +130,7 @@ impl TreeIndex {
                     if !key.is_empty() {
                         key.push(b'/');
                     }
-                    key.extend_from_slice(&segment);
+                    key.extend_from_slice(segment);
                 }
             }
             // A missing component may still exist on a case-insensitive host;
@@ -96,7 +174,7 @@ impl TreeIndex {
                     if let Some(start) = seg_starts.pop() {
                         key.truncate(start);
                     }
-                    for part in split(target).rev() {
+                    for part in target.split(|&b| b == b'/').rev() {
                         pending.push_front(part);
                     }
                 }
@@ -142,6 +220,59 @@ fn is_absolute(target: &[u8]) -> bool {
     )
 }
 
-fn split(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
-    bytes.split(|&b| b == b'/').map(<[u8]>::to_vec)
+#[cfg(test)]
+mod tests {
+    use super::ResolveBudget;
+    use crate::git::{Node, Resolution, TreeIndex};
+    use crate::path::RepoPath;
+
+    fn p(path: &str) -> RepoPath {
+        RepoPath::new(path.as_bytes().to_vec()).expect("valid path")
+    }
+
+    #[test]
+    fn shared_budget_fails_closed_with_unanalyzed_without_mutating_index() {
+        let padded_target = format!("{}target", "./".repeat(10));
+        let index = TreeIndex::new([
+            (p("a"), Node::Symlink(padded_target.clone().into_bytes())),
+            (p("b"), Node::Symlink(padded_target.into_bytes())),
+            (p("target"), Node::Leaf),
+        ]);
+
+        // 1 segment for link name + 11 segments for target = 12 per link.
+        let mut budget = ResolveBudget::with_limit(15);
+        assert_eq!(
+            index.resolve_with_budget(&p("a"), &mut budget),
+            Resolution::Path(p("target"))
+        );
+        assert_eq!(budget.remaining(), 3);
+        assert_eq!(
+            index.resolve_with_budget(&p("b"), &mut budget),
+            Resolution::Unanalyzed
+        );
+        assert!(budget.is_exhausted());
+        // Once spent, subsequent lookups short-circuit to `Unanalyzed`.
+        assert_eq!(
+            index.resolve_with_budget(&p("target"), &mut budget),
+            Resolution::Unanalyzed
+        );
+
+        // An independent budget (like `base` vs `head` in `diff`) is unaffected.
+        let mut other = ResolveBudget::new();
+        assert_eq!(
+            index.resolve_with_budget(&p("b"), &mut other),
+            Resolution::Path(p("target"))
+        );
+    }
+
+    #[test]
+    fn dangling_second_pass_fails_closed_when_budget_ends_after_exact_pass() {
+        let index = TreeIndex::new([(p("Real"), Node::Leaf)]);
+        // 1 segment completes the exact pass (`Dangling`), leaving 0 for case-folding.
+        let mut budget = ResolveBudget::with_limit(1);
+        assert_eq!(
+            index.resolve_with_budget(&p("real"), &mut budget),
+            Resolution::Unanalyzed
+        );
+    }
 }

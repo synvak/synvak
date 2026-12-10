@@ -13,7 +13,9 @@ pub use entry::{EntryKind, MAX_NESTING_DEPTH, MAX_PATH_BYTES, MAX_SEGMENT_BYTES,
 pub use gix_store::{GixId, GixTreeStore, MAX_OBJECT_BYTES, MAX_TAG_PEELS};
 pub use mem::{MemId, MemTreeStore};
 pub use store::{Blob, RawEntry, TreeStore};
+pub(crate) use symlink::ResolveBudget;
 pub use symlink::{
-    MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MAX_TOTAL_SYMLINK_TARGET_BYTES, Node, Resolution, TreeIndex,
+    MAX_RESOLVE_STEPS, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MAX_TOTAL_SYMLINK_TARGET_BYTES, Node,
+    Resolution, TreeIndex,
 };
 pub use walk::{MAX_TOTAL_PATH_BYTES, MAX_TREE_ENTRIES, Skipped, Walk, WalkEntry, walk};

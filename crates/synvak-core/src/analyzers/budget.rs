@@ -219,7 +219,7 @@ mod tests {
     use super::JsonCache;
     use crate::analyzers::snapshot::TreeSnapshot;
     use crate::analyzers::tree::analyze_snapshot_with_cache;
-    use crate::git::{MemTreeStore, RawEntry};
+    use crate::git::{MemTreeStore, RawEntry, ResolveBudget};
 
     #[test]
     fn matcher_runs_once_per_blob_across_deduplicated_paths() {
@@ -246,9 +246,11 @@ mod tests {
         );
         let snap = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
         let mut cache = JsonCache::new();
+        let mut resolve_budget = ResolveBudget::new();
 
         let analysis =
-            analyze_snapshot_with_cache(&store, &snap, db, &mut cache).expect("analysis");
+            analyze_snapshot_with_cache(&store, &snap, db, &mut cache, &mut resolve_budget)
+                .expect("analysis");
 
         assert!(analysis.findings.is_empty());
         assert_eq!(cache.matcher_evaluations(), 1);
