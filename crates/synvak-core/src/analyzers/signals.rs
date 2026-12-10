@@ -114,11 +114,14 @@ pub fn located_finding(
 pub fn is_sensitive_filename(name: &[u8]) -> bool {
     let lower: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
     let s = lower.as_slice();
-    if s == b".env" || s.starts_with(b".env.") {
-        return !matches!(
-            s,
-            b".env.example" | b".env.sample" | b".env.template" | b".env.dist"
-        );
+    if s == b".env" {
+        return true;
+    }
+    if let Some(rest) = s.strip_prefix(b".env.") {
+        // Templates are named by their LAST suffix (`.env.local.example`,
+        // `.env.production.sample`); `.env.example.local` is a real env file.
+        let last = rest.rsplit(|&b| b == b'.').next().unwrap_or(rest);
+        return !matches!(last, b"example" | b"sample" | b"template" | b"dist");
     }
     matches!(
         s,
@@ -141,8 +144,33 @@ mod tests {
     use super::{
         SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME,
         SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
-        signal_id,
+        is_sensitive_filename, signal_id,
     };
+
+    #[test]
+    fn env_templates_are_excluded_by_their_last_suffix() {
+        for name in [
+            ".env.example",
+            ".env.local.example",
+            ".env.production.sample",
+            ".ENV.Staging.Template",
+            ".env.test.dist",
+        ] {
+            assert!(!is_sensitive_filename(name.as_bytes()), "{name}");
+        }
+        for name in [
+            ".env",
+            ".env.local",
+            ".env.example.local",
+            ".env.example.",
+            ".env.",
+            ".env.examples",
+            ".envrc.example",
+        ] {
+            let sensitive = name != ".envrc.example";
+            assert_eq!(is_sensitive_filename(name.as_bytes()), sensitive, "{name}");
+        }
+    }
 
     #[test]
     fn all_builtin_signal_ids_are_valid() {

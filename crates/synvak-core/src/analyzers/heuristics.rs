@@ -183,7 +183,9 @@ pub(crate) fn sensitive_filename_finding_cached<S: TreeStore>(
     }
     let in_test = is_test_or_fixture_path(&entry.path);
 
-    if is_pem_filename(name) && matches!(entry.kind, EntryKind::Regular | EntryKind::Executable) {
+    // Legacy modes such as `100664` are checked out as files, so their PEM
+    // content is classified too (same rule as the autorun analyzers, G-05).
+    if is_pem_filename(name) && entry.kind.is_checkout_file() {
         match pem_cache.classify(store, &entry.id)? {
             PemKind::PublicOnly => return Ok(None),
             PemKind::PrivateKey => {
