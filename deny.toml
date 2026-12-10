@@ -8,14 +8,13 @@ unmaintained = "all"
 yanked = "deny"
 
 [licenses]
+# Only licenses present in the dependency graph: an allowance nothing uses is
+# unreviewed surface. Re-add one when an approved new crate needs it (ADR-0007).
 allow = [
     "MIT",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
     "CC0-1.0",
-    "ISC",
     "Unicode-3.0",
     "Zlib",
 ]

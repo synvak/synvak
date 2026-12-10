@@ -9,6 +9,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "CHANGELOG.md"
+      - "crates/*/Cargo.toml"
+      - "scripts/release-preflight.sh"
   workflow_dispatch:
 
 permissions:
@@ -38,29 +40,16 @@ jobs:
         with:
           key: release-dry-run-x86_64-unknown-linux-musl
 
-      - name: Read workspace version and validate CHANGELOG.md
+      - name: Release preflight (version, internal deps, CHANGELOG.md)
         id: meta
         shell: bash
         run: |
           set -euo pipefail
-          cargo_version=$(awk '
-            /^\[workspace\.package\]/ { in_ws = 1; next }
-            /^\[/ { in_ws = 0 }
-            in_ws && /^version[[:space:]]*=/ {
-              gsub(/.*=[[:space:]]*"|".*/, "")
-              print
-              exit
-            }
-          ' Cargo.toml)
-          test -n "$cargo_version"
-          awk -v ver="$cargo_version" '
-            index($0, "## [" ver "]") == 1 { printing = 1; next }
-            printing && index($0, "## [") == 1 { exit }
-            printing { print }
-          ' CHANGELOG.md > release-notes.md
-          test -s release-notes.md
+          # Same checks as release.yml verify-tag (scripts/release-preflight.sh),
+          # so a release PR that would burn its tag fails here first.
+          version=$(bash scripts/release-preflight.sh --pr)
           epoch=$(git show -s --format=%ct HEAD)
-          echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "source_date_epoch=$epoch" >> "$GITHUB_OUTPUT"
 
       - name: Build static Linux musl binary and smoke-test
