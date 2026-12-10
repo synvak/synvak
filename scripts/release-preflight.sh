@@ -33,25 +33,53 @@ workspace_version() {
     ' Cargo.toml
 }
 
+# Fails closed: `set -e` is off inside `if`/`||`, so an unchecked ls-remote
+# failure (no network, 5xx) would read as "tag absent" and pass --pre-tag.
 remote_tag_exists() {
-    [[ -n "$(git ls-remote --tags origin "refs/tags/$1")" ]]
+    local out
+    out=$(git ls-remote --tags origin "refs/tags/$1") || die "git ls-remote origin failed; cannot tell whether $1 exists"
+    [[ -n "$out" ]]
 }
 
 # Every internal `synvak-*` dependency must require exactly the released
 # version, or crates.io would resolve the published binary against an older
 # library.
+# Only the inline form `synvak-x = { version = "..", path = ".." }` is accepted,
+# so a dependency written another way cannot slip past unchecked.
 check_internal_deps() {
     local version="$1" file line dep_version found=0
     for file in crates/*/Cargo.toml; do
+        if ! grep -qxE 'version\.workspace[[:space:]]*=[[:space:]]*true' "$file"; then
+            die "$file: package version must be 'version.workspace = true'"
+        fi
+        if grep -qE '^[[:space:]]*\[.*\.synvak' "$file"; then
+            die "$file: write internal synvak-* dependencies inline, not as a [*.synvak-*] table"
+        fi
         while IFS= read -r line; do
             found=1
-            dep_version=$(sed -E 's/.*version[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/' <<<"$line")
+            # Read `version` only inside the braces, never from a trailing comment.
+            dep_version=$(sed -nE 's/^[^{]*\{[^}]*version[[:space:]]*=[[:space:]]*"([^"]*)"[^}]*\}.*/\1/p' <<<"$line")
             if [[ "$dep_version" != "$version" ]]; then
                 die "$file: '$line' does not require version $version"
             fi
-        done < <(grep -E '^synvak[-a-z]*[[:space:]]*=' "$file" || true)
+        done < <(grep -E '^[[:space:]]*synvak[-a-z]*[[:space:]]*=' "$file" || true)
     done
     [[ "$found" -eq 1 ]] || die "no internal synvak-* dependencies found in crates/*/Cargo.toml"
+}
+
+# release.yml and publish-crates.yml build with --locked: a version bump
+# without a regenerated Cargo.lock would fail there, after the tag exists.
+check_lockfile() {
+    local version="$1" stale
+    stale=$(awk -v ver="$version" '
+        /^name = "synvak(-[a-z]+)?"$/ { name = $3; next }
+        name != "" && /^version = / {
+            if ($3 != "\"" ver "\"") print name, $3
+            name = ""
+        }
+    ' Cargo.lock)
+    [[ -z "$stale" ]] || die "Cargo.lock has stale workspace versions (want $version): $stale"
+    grep -qE '^name = "synvak"$' Cargo.lock || die "Cargo.lock has no synvak package"
 }
 
 # The section for `version` must exist and hold at least one line that is
@@ -79,11 +107,15 @@ check_changelog_top() {
 }
 
 parse_tag() {
-    if [[ ! "$1" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+    # SemVer 2.0.0 core plus dot-separated, non-empty prerelease identifiers.
+    if [[ ! "$1" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)$ ]]; then
         die "tag '$1' does not match SemVer vX.Y.Z"
     fi
     echo "${BASH_REMATCH[1]}"
 }
+
+# Relative paths below assume the repository root, wherever this is run from.
+cd "$(git rev-parse --show-toplevel)"
 
 mode="${1:-}"
 case "$mode" in
@@ -109,6 +141,7 @@ if [[ "$cargo_version" != "$version" ]]; then
     die "Cargo.toml workspace version ($cargo_version) != $version"
 fi
 check_internal_deps "$version"
+check_lockfile "$version"
 check_changelog_section "$version"
 
 case "$mode" in

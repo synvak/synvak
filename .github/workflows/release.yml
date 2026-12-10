@@ -231,7 +231,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # A SemVer prerelease (vX.Y.Z-rc.1) must stay marked as one, or
+          # publish-crates.yml would publish it to crates.io as stable.
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --draft \
+            "${prerelease[@]}" \
             --title "synvak $GITHUB_REF_NAME" \
             --notes-file release-notes.md
