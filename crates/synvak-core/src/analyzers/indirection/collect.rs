@@ -19,7 +19,7 @@ use crate::analyzers::matcher::selected_strings;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::matching_entries;
 use crate::error::EngineError;
-use crate::git::{Resolution, TreeStore};
+use crate::git::{Resolution, ResolveBudget, TreeStore};
 use crate::parsers::{JsonDocument, JsonMode};
 use crate::path::RepoPath;
 
@@ -56,13 +56,14 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
     snap: &TreeSnapshot<S::Id>,
     db: &'db Db,
     cache: &mut JsonCache<S::Id>,
+    resolve_budget: &mut ResolveBudget,
 ) -> Result<ScriptRefs<'db>, EngineError> {
     let mut out = ScriptRefs::default();
     let mut memo: TokenMemo<'db, S::Id> = BTreeMap::new();
     let mut tokens_left = MAX_REF_TOKENS;
     let mut work_bytes_left = MAX_REF_WORK_BYTES;
 
-    let projected = snap.project_catalog_paths(db);
+    let projected = snap.project_catalog_paths(db, resolve_budget);
     for link in projected.budget_exceeded {
         out.flag_overflow(link);
     }
@@ -86,18 +87,26 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
         if entries.is_empty() {
             continue;
         }
-        let Some(file) = snap.resolve_file(&config_path) else {
-            // An unknown target is never "no config" (no delegated fail-closed).
-            if matches!(
-                snap.index.resolve(&config_path),
-                Resolution::TooManyHops
-                    | Resolution::Unanalyzed
-                    | Resolution::CaseAmbiguous
-                    | Resolution::EntersGitlink
-            ) {
-                out.flag_overflow(config_path);
+        // O-01: resolve once and reuse the `Resolution`, preserving fail-closed
+        // overflow whenever the target is unknown (no delegated fail-closed).
+        let file = match snap.index.resolve_with_budget(&config_path, resolve_budget) {
+            Resolution::Path(real) | Resolution::CaseFolded(real) => {
+                let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file()) else {
+                    continue;
+                };
+                file
             }
-            continue;
+            Resolution::TooManyHops
+            | Resolution::Unanalyzed
+            | Resolution::CaseAmbiguous
+            | Resolution::EntersGitlink => {
+                out.flag_overflow(config_path);
+                continue;
+            }
+            Resolution::Root
+            | Resolution::Outside
+            | Resolution::Dangling
+            | Resolution::InvalidTarget => continue,
         };
         let mode = if entries.iter().any(|e| e.format == Format::Jsonc) {
             JsonMode::Jsonc
@@ -131,8 +140,13 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                     break 'entries;
                 }
                 tokens_left -= 1;
-                let Ok(scripts) = resolve_token(snap, &config_path, token, &mut work_bytes_left)
-                else {
+                let Ok(scripts) = resolve_token(
+                    snap,
+                    &config_path,
+                    token,
+                    &mut work_bytes_left,
+                    resolve_budget,
+                ) else {
                     out.flag_overflow(config_path.clone());
                     break 'entries;
                 };
@@ -187,7 +201,7 @@ mod tests {
     use super::collect_refs;
     use crate::analyzers::budget::{JsonCache, MAX_FINDINGS};
     use crate::analyzers::snapshot::TreeSnapshot;
-    use crate::git::{MemId, MemTreeStore, RawEntry};
+    use crate::git::{MemId, MemTreeStore, RawEntry, ResolveBudget};
 
     /// `dirs` directories each holding `composer.json` -> the same blob.
     fn shared_composer(store: &mut MemTreeStore, doc: &str, dirs: usize) -> MemId {
@@ -217,7 +231,8 @@ mod tests {
         let snap = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
         let mut cache = JsonCache::new();
 
-        let refs = collect_refs(&store, &snap, db, &mut cache).expect("refs");
+        let mut budget = ResolveBudget::new();
+        let refs = collect_refs(&store, &snap, db, &mut cache, &mut budget).expect("refs");
 
         assert_eq!(refs.extractions, 1, "one blob, one entry: one extraction");
         assert_eq!(cache.matcher_evaluations(), 1);
@@ -234,10 +249,53 @@ mod tests {
         let snap = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
         let mut cache = JsonCache::new();
 
-        let refs = collect_refs(&store, &snap, db, &mut cache).expect("refs");
+        let mut budget = ResolveBudget::new();
+        let refs = collect_refs(&store, &snap, db, &mut cache, &mut budget).expect("refs");
 
         assert_eq!(refs.extractions, 1);
         assert!(refs.overflow.is_empty());
         assert_eq!(refs.refs.len(), 3, "each config resolves its own sibling");
+    }
+
+    #[test]
+    fn o01_failed_config_link_is_resolved_once_and_flags_overflow_on_unanalyzed() {
+        let db = Db::embedded().expect("db");
+        let mut store = MemTreeStore::new();
+        // Dangling symlink at a catalog path: `project_catalog_paths` skips it
+        // because its own path matches the catalog, so only `collect_refs`
+        // resolves it. One resolve = 3 exact + 3 case-fold = 6 segments (not 12).
+        let target = store.add_blob(b"missing.json".to_vec());
+        let vscode = store.add_tree(vec![RawEntry {
+            name: b"tasks.json".to_vec(),
+            mode: 0o120_000,
+            id: target,
+        }]);
+        let root = store.add_tree(vec![RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o040_000,
+            id: vscode,
+        }]);
+        let snap = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
+        let mut cache = JsonCache::new();
+        let mut budget = ResolveBudget::with_limit(20);
+
+        let refs = collect_refs(&store, &snap, db, &mut cache, &mut budget).expect("refs");
+        assert!(refs.overflow.is_empty());
+        assert_eq!(
+            budget.remaining(),
+            14,
+            "dangling catalog link must be resolved once (6 segments), not twice"
+        );
+
+        // With an exhausted budget, the same config link must record overflow.
+        let mut empty_budget = ResolveBudget::with_limit(0);
+        let refs = collect_refs(&store, &snap, db, &mut cache, &mut empty_budget).expect("refs");
+        assert!(
+            refs.overflow
+                .iter()
+                .any(|p| p.as_bytes() == b".vscode/tasks.json"),
+            "unanalyzed config link must flag overflow: {:?}",
+            refs.overflow
+        );
     }
 }

@@ -11,9 +11,9 @@ use synvak_db::Db;
 use synvak_db::schema::Entry;
 
 use super::TreeSnapshot;
-use crate::analyzers::tree::gitlink::{is_catalog_location, links_into_gitlink};
+use crate::analyzers::tree::gitlink::{GitlinkCheck, is_catalog_location, links_into_gitlink};
 use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
-use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, WalkEntry};
+use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, ResolveBudget, WalkEntry};
 use crate::path::RepoPath;
 
 /// One catalog-matching virtual path projected through one or more directory symlinks.
@@ -40,7 +40,11 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     /// Projects all directory symlinks in this snapshot using a bounded BFS
     /// worklist and returns every catalog-matching virtual path plus any link
     /// paths that exhausted the projection or hop budget.
-    pub(crate) fn project_catalog_paths<'db>(&self, db: &'db Db) -> ProjectedCatalog<'db> {
+    pub(crate) fn project_catalog_paths<'db>(
+        &self,
+        db: &'db Db,
+        resolve_budget: &mut ResolveBudget,
+    ) -> ProjectedCatalog<'db> {
         let mut out = ProjectedCatalog::default();
         let has_symlinks = self
             .walk
@@ -70,7 +74,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             if !matching_entries(db, &entry.path).is_empty() {
                 continue;
             }
-            let initial_prefix = match self.index.resolve(&entry.path) {
+            let initial_prefix = match self.index.resolve_with_budget(&entry.path, resolve_budget) {
                 Resolution::Root => Vec::new(),
                 // A case-folded directory is reachable on macOS/Windows hosts.
                 Resolution::Path(target_dir) | Resolution::CaseFolded(target_dir)
@@ -94,6 +98,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 &by_path,
                 &entry.path,
                 initial_prefix,
+                resolve_budget,
                 &mut projected_remaining,
                 &mut collected,
                 &mut out.budget_exceeded,
@@ -118,6 +123,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
         by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
         root_link: &RepoPath,
         initial_prefix: Vec<u8>,
+        resolve_budget: &mut ResolveBudget,
         projected_remaining: &mut usize,
         collected: &mut BTreeMap<RepoPath, Vec<&'db Entry>>,
         budget_exceeded: &mut BTreeSet<RepoPath>,
@@ -161,14 +167,24 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 // Same rule as physical paths (`flag_catalog_gitlinks`): a
                 // submodule a checkout fills at a catalog location is unknown.
                 // Resolution runs last: only links at catalog locations pay for it.
-                let into_gitlink =
-                    matches!(sub_entry.kind, EntryKind::Gitlink | EntryKind::Symlink)
-                        && is_catalog_location(db, &vpath)
-                        && (sub_entry.kind == EntryKind::Gitlink
-                            || links_into_gitlink(self, by_path, &vpath));
-                if into_gitlink {
-                    gitlink_hits.insert(vpath);
-                    continue;
+                if matches!(sub_entry.kind, EntryKind::Gitlink | EntryKind::Symlink)
+                    && is_catalog_location(db, &vpath)
+                {
+                    if sub_entry.kind == EntryKind::Gitlink {
+                        gitlink_hits.insert(vpath);
+                        continue;
+                    }
+                    match links_into_gitlink(self, by_path, &vpath, resolve_budget) {
+                        GitlinkCheck::IntoGitlink => {
+                            gitlink_hits.insert(vpath);
+                            continue;
+                        }
+                        GitlinkCheck::Unanalyzed => {
+                            budget_exceeded.insert(root_link.clone());
+                            continue;
+                        }
+                        GitlinkCheck::None => {}
+                    }
                 }
 
                 let matched = matching_entries(db, &vpath);
@@ -179,7 +195,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
 
                 // Descend into nested directory symlinks up to MAX_SYMLINK_HOPS.
                 if sub_entry.kind == EntryKind::Symlink {
-                    let next_prefix = match self.index.resolve(&vpath) {
+                    let next_prefix = match self.index.resolve_with_budget(&vpath, resolve_budget) {
                         Resolution::Root => Some(Vec::new()),
                         Resolution::Path(next_dir) | Resolution::CaseFolded(next_dir)
                             if !by_path.contains_key(next_dir.as_bytes()) =>

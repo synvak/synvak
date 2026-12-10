@@ -24,7 +24,7 @@ use super::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, entry_severity, sig
 use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
-use crate::git::{MAX_NESTING_DEPTH, MAX_TARGET_BYTES, TreeStore};
+use crate::git::{MAX_NESTING_DEPTH, MAX_TARGET_BYTES, Resolution, ResolveBudget, TreeStore};
 use crate::path::RepoPath;
 
 /// Most distinct `(script, entry)` references collected from one tree (ADR-0008 §5).
@@ -75,15 +75,23 @@ pub fn indirection_findings<S: TreeStore>(
 ) -> Result<BTreeSet<Finding>, EngineError> {
     let mut base_cache = JsonCache::new();
     let mut head_cache = JsonCache::new();
-    indirection_findings_with_caches(store, base, head, db, &mut base_cache, &mut head_cache)
+    let mut base_resolve = ResolveBudget::new();
+    let mut head_resolve = ResolveBudget::new();
+    indirection_findings_with_caches(
+        store,
+        base,
+        head,
+        db,
+        &mut base_cache,
+        &mut head_cache,
+        &mut base_resolve,
+        &mut head_resolve,
+    )
 }
 
-/// Same as [`indirection_findings`], reusing per-tree [`JsonCache`] instances
-/// so `base` and `head` parse budgets remain strictly decoupled.
-///
-/// # Errors
-///
-/// Returns [`EngineError`] if reading a config blob from `store` fails.
+/// Same as [`indirection_findings`], reusing per-tree [`JsonCache`] and
+/// [`ResolveBudget`] instances so `base` and `head` budgets stay decoupled.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
     store: &S,
     base: Option<&TreeSnapshot<S::Id>>,
@@ -91,10 +99,12 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
     db: &Db,
     base_cache: &mut JsonCache<S::Id>,
     head_cache: &mut JsonCache<S::Id>,
+    base_resolve: &mut ResolveBudget,
+    head_resolve: &mut ResolveBudget,
 ) -> Result<BTreeSet<Finding>, EngineError> {
-    let head_refs = collect_refs(store, head, db, head_cache)?;
+    let head_refs = collect_refs(store, head, db, head_cache, head_resolve)?;
     let base_refs = base
-        .map(|b| collect_refs(store, b, db, base_cache))
+        .map(|b| collect_refs(store, b, db, base_cache, base_resolve))
         .transpose()?;
 
     let mut findings = BTreeSet::new();
@@ -125,8 +135,13 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
         let unchanged = match (base, &base_refs) {
             (Some(b), Some(br)) => {
                 br.refs.contains_key(key)
-                    && b.resolve_file(&key.0).map(|e| &e.id)
-                        == head.resolve_file(&key.0).map(|e| &e.id)
+                    && matches!(
+                        (
+                            b.resolve_file_with_budget(&key.0, base_resolve),
+                            head.resolve_file_with_budget(&key.0, head_resolve),
+                        ),
+                        (Some(be), Some(he)) if be.id == he.id
+                    )
             }
             _ => false,
         };
@@ -153,6 +168,7 @@ fn resolve_token<Id: Clone + Ord>(
     config: &RepoPath,
     token: &[u8],
     work_bytes_left: &mut usize,
+    resolve_budget: &mut ResolveBudget,
 ) -> Result<Vec<RepoPath>, ()> {
     let (token, root_prefixed) = strip_root_prefix(token);
     let base_cost = token.len().max(1);
@@ -187,11 +203,18 @@ fn resolve_token<Id: Clone + Ord>(
             return Err(());
         }
         *work_bytes_left -= step_cost;
-        if let Some(candidate) = join_normalized(dir, &token)
-            && let Some(file) = snap.resolve_file(&candidate)
-            && !found.contains(&file.path)
-        {
-            found.push(file.path.clone());
+        if let Some(candidate) = join_normalized(dir, &token) {
+            match snap.index.resolve_with_budget(&candidate, resolve_budget) {
+                Resolution::Path(real) | Resolution::CaseFolded(real) => {
+                    if let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file())
+                        && !found.contains(&file.path)
+                    {
+                        found.push(file.path.clone());
+                    }
+                }
+                Resolution::Unanalyzed => return Err(()),
+                _ => {}
+            }
         }
         if dir.is_empty() {
             return Ok(found);

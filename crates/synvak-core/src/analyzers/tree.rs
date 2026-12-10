@@ -20,7 +20,7 @@ use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity};
-use crate::git::{EntryKind, Skipped, TreeStore, WalkEntry};
+use crate::git::{EntryKind, ResolveBudget, Skipped, TreeStore, WalkEntry};
 use crate::parsers::JsonMode;
 use crate::path::RepoPath;
 
@@ -67,20 +67,17 @@ pub fn analyze_snapshot<S: TreeStore>(
     db: &Db,
 ) -> Result<TreeAnalysis, EngineError> {
     let mut cache = JsonCache::new();
-    analyze_snapshot_with_cache(store, snapshot, db, &mut cache)
+    let mut resolve_budget = ResolveBudget::new();
+    analyze_snapshot_with_cache(store, snapshot, db, &mut cache, &mut resolve_budget)
 }
 
-/// Analyzes an already walked and indexed tree against `db`, sharing `cache`
-/// across passes to memoize JSON/JSONC parsing by blob object id.
-///
-/// # Errors
-///
-/// Returns [`EngineError`] if reading blobs from `store` fails.
+/// Same as [`analyze_snapshot`], sharing `cache` and `resolve_budget` across passes.
 pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
     store: &S,
     snapshot: &TreeSnapshot<S::Id>,
     db: &Db,
     cache: &mut JsonCache<S::Id>,
+    resolve_budget: &mut ResolveBudget,
 ) -> Result<TreeAnalysis, EngineError> {
     let walk_res = &snapshot.walk;
     let index = &snapshot.index;
@@ -117,6 +114,7 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
                     entry,
                     &matched,
                     cache,
+                    resolve_budget,
                     &mut findings,
                 )?;
             }
@@ -142,8 +140,16 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
             _ => {}
         }
     }
-    analyze_projected_catalog(store, snapshot, db, &by_path, cache, &mut findings)?;
-    gitlink::flag_catalog_gitlinks(snapshot, db, &by_path, &mut findings);
+    analyze_projected_catalog(
+        store,
+        snapshot,
+        db,
+        &by_path,
+        cache,
+        resolve_budget,
+        &mut findings,
+    )?;
+    gitlink::flag_catalog_gitlinks(snapshot, db, &by_path, resolve_budget, &mut findings);
 
     for skipped in &walk_res.skipped {
         if !findings.insert(skipped_finding(skipped)?) {

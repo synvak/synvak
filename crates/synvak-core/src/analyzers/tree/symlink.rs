@@ -13,7 +13,7 @@ use crate::analyzers::signals::{
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::finding::Severity;
-use crate::git::{Resolution, TreeIndex, TreeStore, WalkEntry};
+use crate::git::{Resolution, ResolveBudget, TreeIndex, TreeStore, WalkEntry};
 use crate::path::RepoPath;
 
 #[allow(clippy::too_many_arguments)]
@@ -24,18 +24,25 @@ pub(super) fn analyze_symlink<S: TreeStore>(
     entry: &WalkEntry<S::Id>,
     matched_at_link: &[&Entry],
     cache: &mut JsonCache<S::Id>,
+    resolve_budget: &mut ResolveBudget,
     findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
-    match index.resolve(&entry.path) {
-        Resolution::Outside
-        | Resolution::InvalidTarget
-        | Resolution::TooManyHops
-        | Resolution::Unanalyzed => {
+    match index.resolve_with_budget(&entry.path, resolve_budget) {
+        Resolution::Outside | Resolution::InvalidTarget | Resolution::TooManyHops => {
             findings.insert(simple_finding(
                 Severity::High,
                 SVK_SYMLINK_ANOMALY,
                 entry.path.clone(),
                 "symlink resolution anomaly",
+            ));
+        }
+        // Budget exhaustion or too-deep targets are unknown, so sticky `SVK9002`.
+        Resolution::Unanalyzed => {
+            findings.insert(simple_finding(
+                Severity::High,
+                SVK_UNANALYZED_FILE,
+                entry.path.clone(),
+                "symlink target could not be analyzed within resolution budget",
             ));
         }
         Resolution::Dangling if !matched_at_link.is_empty() => {
@@ -147,9 +154,10 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
     db: &Db,
     by_path: &BTreeMap<&[u8], &WalkEntry<S::Id>>,
     cache: &mut JsonCache<S::Id>,
+    resolve_budget: &mut ResolveBudget,
     findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
-    let projected = snapshot.project_catalog_paths(db);
+    let projected = snapshot.project_catalog_paths(db, resolve_budget);
     for link_path in projected.budget_exceeded {
         findings.insert(simple_finding(
             Severity::High,
@@ -170,7 +178,10 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
         if findings.is_truncated() {
             break;
         }
-        match snapshot.index.resolve(&item.virtual_path) {
+        match snapshot
+            .index
+            .resolve_with_budget(&item.virtual_path, resolve_budget)
+        {
             Resolution::Path(real) | Resolution::CaseFolded(real) => {
                 if let Some(target) = by_path.get(real.as_bytes())
                     && target.kind.is_checkout_file()
@@ -201,11 +212,17 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
                     "projected symlink at catalog path resolves into a gitlink; contents unanalyzed",
                 ));
             }
+            Resolution::Unanalyzed | Resolution::CaseAmbiguous => {
+                findings.insert(simple_finding(
+                    Severity::High,
+                    SVK_UNANALYZED_FILE,
+                    item.virtual_path,
+                    "projected symlink target could not be analyzed",
+                ));
+            }
             Resolution::Outside
             | Resolution::InvalidTarget
             | Resolution::TooManyHops
-            | Resolution::Unanalyzed
-            | Resolution::CaseAmbiguous
             | Resolution::Dangling
             | Resolution::Root => {
                 findings.insert(simple_finding(
