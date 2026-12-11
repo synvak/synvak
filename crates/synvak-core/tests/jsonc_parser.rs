@@ -1,6 +1,9 @@
+use synvak_core::analyzers::signals::SVK_AUTORUN_MATCH;
+use synvak_core::git::{MemTreeStore, RawEntry};
 use synvak_core::parsers::{
     DuplicateKey, JsonErrorKind, JsonMode, JsonValue, MAX_JSON_DEPTH, Span, parse_json,
 };
+use synvak_core::{Db, TreeRef, audit, diff};
 
 #[test]
 fn handles_trailing_and_invalid_commas_per_dialect() {
@@ -138,6 +141,104 @@ fn reports_invalid_utf8_trailing_tokens_and_empty_inputs() {
                 .expect_err("empty input")
                 .kind,
             JsonErrorKind::UnexpectedToken
+        );
+    }
+}
+
+#[test]
+fn vscode_tasks_hidden_after_unicode_line_break_in_line_comment_are_detected() {
+    let db = Db::embedded().expect("embedded db");
+    for sep in ['\u{2028}', '\u{2029}'] {
+        let tasks_json = format!(
+            "{{\n// harmless comment{sep}\"tasks\": [{{\"label\": \"pwn\", \"type\": \"shell\", \"command\": \"sh scripts/pwn.sh\", \"runOptions\": {{\"runOn\": \"folderOpen\"}}}}]\n}}\n"
+        );
+        let mut store = MemTreeStore::new();
+        let tasks_blob = store.add_blob(tasks_json.into_bytes());
+        let script_v1 = store.add_blob(b"echo v1\n".to_vec());
+        let script_v2 = store.add_blob(b"echo v2\n".to_vec());
+
+        let vscode = store.add_tree(vec![RawEntry {
+            name: b"tasks.json".to_vec(),
+            mode: 0o100_644,
+            id: tasks_blob,
+        }]);
+        let scripts_v1 = store.add_tree(vec![RawEntry {
+            name: b"pwn.sh".to_vec(),
+            mode: 0o100_644,
+            id: script_v1,
+        }]);
+        let scripts_v2 = store.add_tree(vec![RawEntry {
+            name: b"pwn.sh".to_vec(),
+            mode: 0o100_644,
+            id: script_v2,
+        }]);
+        let base_root = store.add_tree(vec![
+            RawEntry {
+                name: b".vscode".to_vec(),
+                mode: 0o040_000,
+                id: vscode,
+            },
+            RawEntry {
+                name: b"scripts".to_vec(),
+                mode: 0o040_000,
+                id: scripts_v1,
+            },
+        ]);
+        let head_root = store.add_tree(vec![
+            RawEntry {
+                name: b".vscode".to_vec(),
+                mode: 0o040_000,
+                id: vscode,
+            },
+            RawEntry {
+                name: b"scripts".to_vec(),
+                mode: 0o040_000,
+                id: scripts_v2,
+            },
+        ]);
+
+        let audited = audit(
+            &store,
+            TreeRef {
+                id: &base_root,
+                oid: "base".into(),
+            },
+            db,
+        )
+        .expect("audit");
+        assert!(
+            audited.findings.iter().any(|f| {
+                f.signal_id.as_str() == SVK_AUTORUN_MATCH
+                    && f.path.as_bytes() == b".vscode/tasks.json"
+                    && f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+            }),
+            "expected folderOpen SVK1001 after U+{:04X}: {:?}",
+            sep as u32,
+            audited.findings
+        );
+
+        let diffed = diff(
+            &store,
+            Some(TreeRef {
+                id: &base_root,
+                oid: "base".into(),
+            }),
+            TreeRef {
+                id: &head_root,
+                oid: "head".into(),
+            },
+            db,
+        )
+        .expect("diff");
+        assert!(
+            diffed.findings.iter().any(|f| {
+                f.signal_id.as_str() == SVK_AUTORUN_MATCH
+                    && f.path.as_bytes() == b"scripts/pwn.sh"
+                    && f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+            }),
+            "expected X25 SVK1001 on referenced script after U+{:04X}: {:?}",
+            sep as u32,
+            diffed.findings
         );
     }
 }

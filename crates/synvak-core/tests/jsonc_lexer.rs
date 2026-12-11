@@ -123,3 +123,47 @@ fn decodes_escapes_and_surrogates_and_rejects_invalid_strings() {
         JsonErrorKind::UnterminatedString
     );
 }
+
+#[test]
+fn jsonc_line_comments_terminate_on_unicode_line_breaks_like_vscode() {
+    for sep in ['\u{2028}', '\u{2029}'] {
+        let src = format!("{{// note{sep}\"a\": 1}}");
+        let mut lex = Lexer::new(&src, JsonMode::Jsonc);
+        assert_eq!(lex.next_token().expect("lbrace").kind, TokenKind::LBrace);
+        let key = lex.next_token().expect("key after unicode line break");
+        assert_eq!(key.kind, TokenKind::Str("a".to_owned()));
+        assert_eq!(key.span, Span { line: 2, column: 1 });
+        assert_eq!(lex.next_token().expect("colon").kind, TokenKind::Colon);
+        assert_eq!(lex.next_token().expect("int").kind, TokenKind::Int(1));
+        assert_eq!(lex.next_token().expect("rbrace").kind, TokenKind::RBrace);
+        assert_eq!(lex.next_token().expect("eof").kind, TokenKind::Eof);
+
+        // Consecutive comments separated only by U+2028 / U+2029.
+        let chained = format!("// one{sep}// two{sep}42");
+        assert_eq!(lex_all(&chained, JsonMode::Jsonc), vec![TokenKind::Int(42)]);
+
+        // Strict RFC 8259 JSON rejects U+2028/U+2029 outside strings.
+        let strict = format!("{{{sep}\"a\": 1}}");
+        let mut strict_lex = Lexer::new(&strict, JsonMode::Json);
+        assert_eq!(
+            strict_lex.next_token().expect("lbrace").kind,
+            TokenKind::LBrace
+        );
+        assert_eq!(
+            strict_lex
+                .next_token()
+                .expect_err("strict json rejects unicode line break")
+                .kind,
+            JsonErrorKind::UnexpectedToken
+        );
+
+        // Literal U+2028/U+2029 inside strings remain valid in both modes.
+        let in_str = format!("\"x{sep}y\"");
+        for mode in [JsonMode::Json, JsonMode::Jsonc] {
+            assert_eq!(
+                lex_all(&in_str, mode),
+                vec![TokenKind::Str(format!("x{sep}y"))]
+            );
+        }
+    }
+}
