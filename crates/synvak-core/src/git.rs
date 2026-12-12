@@ -18,4 +18,6 @@ pub use symlink::{
     MAX_RESOLVE_STEPS, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES, MAX_TOTAL_SYMLINK_TARGET_BYTES, Node,
     Resolution, TreeIndex,
 };
-pub use walk::{MAX_TOTAL_PATH_BYTES, MAX_TREE_ENTRIES, Skipped, Walk, WalkEntry, walk};
+pub use walk::{
+    MAX_TOTAL_PATH_BYTES, MAX_TOTAL_TREE_BYTES, MAX_TREE_ENTRIES, Skipped, Walk, WalkEntry, walk,
+};

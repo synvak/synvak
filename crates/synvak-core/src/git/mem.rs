@@ -1,15 +1,14 @@
 //! In-memory [`TreeStore`]: trees are kept raw, so hostile shapes (duplicate
 //! or bad names, odd modes, git bombs) are testable without a git repository.
 
-use std::cmp::Reverse;
+mod fixture;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use synvak_db::fixture::{Case, FileMode, FixtureFile};
+use synvak_db::fixture::Case;
 
-use super::store::{
-    Blob, MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK, MODE_TREE, RawEntry, TreeStore,
-};
+use super::store::{Blob, RawEntry, TreeStore};
 use crate::error::EngineError;
 
 /// Object id in a [`MemTreeStore`].
@@ -38,13 +37,14 @@ pub enum MemId {
 /// # }
 /// ```
 #[derive(Debug, Default)]
-struct ReadStats(AtomicU64, AtomicU64);
+struct ReadStats(AtomicU64, AtomicU64, AtomicU64);
 
 impl Clone for ReadStats {
     fn clone(&self) -> Self {
         Self(
             AtomicU64::new(self.0.load(Ordering::Relaxed)),
             AtomicU64::new(self.1.load(Ordering::Relaxed)),
+            AtomicU64::new(self.2.load(Ordering::Relaxed)),
         )
     }
 }
@@ -75,10 +75,17 @@ impl MemTreeStore {
         self.stats.1.load(Ordering::Relaxed)
     }
 
+    /// Number of tree reads performed through [`TreeStore::read_tree`].
+    #[must_use]
+    pub fn tree_reads(&self) -> u64 {
+        self.stats.2.load(Ordering::Relaxed)
+    }
+
     /// Resets the read and byte counters to zero.
     pub fn reset_stats(&self) {
         self.stats.0.store(0, Ordering::Relaxed);
         self.stats.1.store(0, Ordering::Relaxed);
+        self.stats.2.store(0, Ordering::Relaxed);
     }
 
     /// Adds a blob and returns its id.
@@ -118,49 +125,23 @@ impl MemTreeStore {
         let head = store.insert_fixture_tree(&case.files, &mut dedup);
         (store, base, head)
     }
-
-    fn insert_fixture_tree<'a>(
-        &mut self,
-        files: &'a [FixtureFile],
-        dedup: &mut BTreeMap<&'a [u8], MemId>,
-    ) -> MemId {
-        let mut dirs: BTreeMap<Vec<u8>, Vec<RawEntry<MemId>>> = BTreeMap::new();
-        for file in files {
-            let (parent, name) = split_parent(&file.path);
-            register_ancestors(&mut dirs, parent);
-            let mode = match file.mode {
-                FileMode::Regular => MODE_REGULAR,
-                FileMode::Executable => MODE_EXECUTABLE,
-                FileMode::Symlink => MODE_SYMLINK,
-            };
-            let id = *dedup
-                .entry(file.content.as_slice())
-                .or_insert_with(|| self.add_blob(file.content.clone()));
-            dirs.entry(parent.to_vec()).or_default().push(RawEntry {
-                name: name.to_vec(),
-                mode,
-                id,
-            });
-        }
-        // Deepest directories first, so every subtree exists before its parent.
-        let mut order: Vec<Vec<u8>> = dirs.keys().filter(|d| !d.is_empty()).cloned().collect();
-        order.sort_by_key(|d| Reverse(d.iter().filter(|&&b| b == b'/').count()));
-        for dir in order {
-            let entries = dirs.remove(&dir).unwrap_or_default();
-            let id = self.add_tree(entries);
-            let (parent, name) = split_parent(&dir);
-            dirs.entry(parent.to_vec()).or_default().push(RawEntry {
-                name: name.to_vec(),
-                mode: MODE_TREE,
-                id,
-            });
-        }
-        self.add_tree(dirs.remove(&Vec::new()).unwrap_or_default())
-    }
 }
 
 impl TreeStore for MemTreeStore {
     type Id = MemId;
+
+    fn tree_size(&self, id: &MemId) -> Result<u64, EngineError> {
+        let MemId::Tree(i) = *id else {
+            return Err(EngineError::InvalidGitObject);
+        };
+        let entries = self.trees.get(i).ok_or(EngineError::MissingGitObject)?;
+        // Approximate raw git tree encoding: `"100644 <name>\0<20-byte oid>"`.
+        let bytes = entries.iter().fold(0u64, |acc, e| {
+            let name_len = u64::try_from(e.name.len()).unwrap_or(u64::MAX);
+            acc.saturating_add(28).saturating_add(name_len)
+        });
+        Ok(bytes)
+    }
 
     fn read_tree(
         &self,
@@ -174,6 +155,7 @@ impl TreeStore for MemTreeStore {
         if entries.len() > max_entries {
             return Err(EngineError::MaxTreeEntriesExceeded);
         }
+        self.stats.2.fetch_add(1, Ordering::Relaxed);
         Ok(entries.clone())
     }
 
@@ -198,24 +180,6 @@ impl TreeStore for MemTreeStore {
             self.stats.1.fetch_add(size, Ordering::Relaxed);
             Blob::Full(content.clone())
         })
-    }
-}
-
-fn split_parent(path: &[u8]) -> (&[u8], &[u8]) {
-    match path.iter().rposition(|&b| b == b'/') {
-        Some(i) => (&path[..i], &path[i + 1..]),
-        None => (&[], path),
-    }
-}
-
-fn register_ancestors(dirs: &mut BTreeMap<Vec<u8>, Vec<RawEntry<MemId>>>, dir: &[u8]) {
-    let mut end = Some(dir.len());
-    while let Some(e) = end {
-        dirs.entry(dir[..e].to_vec()).or_default();
-        end = dir[..e]
-            .iter()
-            .rposition(|&b| b == b'/')
-            .or((e > 0).then_some(0));
     }
 }
 

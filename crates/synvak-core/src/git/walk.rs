@@ -15,6 +15,11 @@ pub const MAX_TREE_ENTRIES: usize = 1_000_000;
 /// Maximum cumulative materialized path bytes retained across one walk (256 MiB).
 pub const MAX_TOTAL_PATH_BYTES: usize = 256 * 1024 * 1024;
 
+/// Maximum cumulative raw tree-object bytes read across one walk (256 MiB),
+/// checked from object headers before inflating each tree so a DAG referencing
+/// one huge tree object thousands of times fails closed without amplifying I/O.
+pub const MAX_TOTAL_TREE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// One file, symlink, or gitlink found by [`walk`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalkEntry<Id> {
@@ -68,7 +73,13 @@ pub struct Walk<Id> {
 /// # }
 /// ```
 pub fn walk<S: TreeStore>(store: &S, root: Option<&S::Id>) -> Result<Walk<S::Id>, EngineError> {
-    walk_with_limits(store, root, MAX_TREE_ENTRIES, MAX_TOTAL_PATH_BYTES)
+    walk_with_limits(
+        store,
+        root,
+        MAX_TREE_ENTRIES,
+        MAX_TOTAL_PATH_BYTES,
+        MAX_TOTAL_TREE_BYTES,
+    )
 }
 
 fn walk_with_limits<S: TreeStore>(
@@ -76,6 +87,7 @@ fn walk_with_limits<S: TreeStore>(
     root: Option<&S::Id>,
     max_entries: usize,
     max_total_path_bytes: usize,
+    max_total_tree_bytes: u64,
 ) -> Result<Walk<S::Id>, EngineError> {
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
@@ -87,7 +99,14 @@ fn walk_with_limits<S: TreeStore>(
         .collect();
     let mut seen: usize = 0;
     let mut total_path_bytes: usize = 0;
+    let mut total_tree_bytes: u64 = 0;
     while let Some((prefix, depth, tree)) = stack.pop() {
+        // Measure declared tree size before inflating or copying entries.
+        let tree_bytes = store.tree_size(&tree)?;
+        total_tree_bytes = total_tree_bytes.saturating_add(tree_bytes);
+        if total_tree_bytes > max_total_tree_bytes {
+            return Err(EngineError::MaxObjectBytesExceeded);
+        }
         // The store stops at the remaining budget; the check below still
         // guards a store that ignores it.
         let raw = store.read_tree(&tree, max_entries.saturating_sub(seen))?;
@@ -168,7 +187,7 @@ fn join_bounded(prefix: &[u8], name: &[u8], max_bytes: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_TOTAL_PATH_BYTES, walk, walk_with_limits};
+    use super::{MAX_TOTAL_PATH_BYTES, MAX_TOTAL_TREE_BYTES, walk, walk_with_limits};
     use crate::error::EngineError;
     use crate::git::{EntryKind, MAX_NESTING_DEPTH, SkipReason};
     use crate::git::{MemId, MemTreeStore, RawEntry};
@@ -293,19 +312,24 @@ mod tests {
                 .map(|n| entry(n, 0o040_000, sub))
                 .to_vec(),
         );
+        let run = |e, p, t| walk_with_limits(&s, Some(&root), e, p, t);
         assert_eq!(
-            walk_with_limits(&s, Some(&root), 12, MAX_TOTAL_PATH_BYTES)
+            run(12, MAX_TOTAL_PATH_BYTES, MAX_TOTAL_TREE_BYTES)
                 .expect("walk")
                 .entries
                 .len(),
             9
         );
         assert_eq!(
-            walk_with_limits(&s, Some(&root), 11, MAX_TOTAL_PATH_BYTES),
+            run(11, MAX_TOTAL_PATH_BYTES, MAX_TOTAL_TREE_BYTES),
             Err(EngineError::MaxTreeEntriesExceeded)
         );
         assert_eq!(
-            walk_with_limits(&s, Some(&root), 12, 10),
+            run(12, 10, MAX_TOTAL_TREE_BYTES),
+            Err(EngineError::MaxObjectBytesExceeded)
+        );
+        assert_eq!(
+            run(12, MAX_TOTAL_PATH_BYTES, 100),
             Err(EngineError::MaxObjectBytesExceeded)
         );
         assert_eq!(
