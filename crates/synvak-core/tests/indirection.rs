@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use synvak_core::analyzers::indirection::MAX_REF_TOKENS;
-use synvak_core::analyzers::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE};
+use synvak_core::analyzers::indirection::{MAX_REF_TOKENS, indirection_findings};
+use synvak_core::analyzers::signals::{
+    SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
+};
+use synvak_core::analyzers::snapshot::TreeSnapshot;
 use synvak_core::git::{MemId, MemTreeStore, RawEntry};
 use synvak_core::{Finding, Report, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
@@ -419,4 +422,186 @@ fn unresolvable_config_link_fails_closed_in_x25() {
         "{:?}",
         rep.findings
     );
+}
+
+#[test]
+fn x25_resolves_dot_dot_physically_through_directory_symlinks() {
+    let pkg = br#"{"scripts":{"postinstall":"sh link/../evil.sh"}}"#;
+    let rep = run_diff(
+        &[
+            ("package.json", REG, pkg),
+            ("link", LINK, b"deep/sub"),
+            ("deep/sub/keep.txt", REG, b"ok\n"),
+            ("deep/evil.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            ("package.json", REG, pkg),
+            ("link", LINK, b"deep/sub"),
+            ("deep/sub/keep.txt", REG, b"ok\n"),
+            ("deep/evil.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["deep/evil.sh"]);
+
+    let tasks = br#"{"tasks":[{"command":"sh ../evil.sh","runOptions":{"runOn":"folderOpen"}}]}"#;
+    let rep_proj = run_diff(
+        &[
+            (".vscode", LINK, b"deep/sub"),
+            ("deep/sub/tasks.json", REG, tasks),
+            ("deep/evil.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            (".vscode", LINK, b"deep/sub"),
+            ("deep/sub/tasks.json", REG, tasks),
+            ("deep/evil.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_proj)), vec!["deep/evil.sh"]);
+}
+
+#[test]
+fn x25_fails_closed_on_gitlink_ambiguous_and_too_many_hops_script_targets() {
+    const GITLINK: u16 = 0o160_000;
+    let svk9003 = SignalId::new(SVK_UNANALYZED_TREE_ENTRY).expect("svk");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+
+    // Script inside a submodule (`EntersGitlink`): bumping the submodule commit
+    // must still emit sticky SVK9003 on the referencing config.
+    let pkg_gitlink = br#"{"scripts":{"postinstall":"sh vendor/install.sh && sh local.sh"}}"#;
+    let rep = run_diff(
+        &[
+            ("package.json", REG, pkg_gitlink),
+            ("vendor", GITLINK, b"commit-1"),
+            ("local.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            ("package.json", REG, pkg_gitlink),
+            ("vendor", GITLINK, b"commit-2"),
+            ("local.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id == svk9003 && f.path.as_bytes() == b"package.json"),
+        "expected sticky SVK9003 for script entering gitlink: {:?}",
+        rep.findings
+    );
+    assert_eq!(
+        paths(&x25(&rep)),
+        vec!["local.sh"],
+        "gitlink hit on one token must not hide later referenced scripts"
+    );
+
+    // Mentioning a bare gitlink name (without entering it) stays silent.
+    let pkg_bare = br#"{"scripts":{"postinstall":"echo vendor"}}"#;
+    let rep_bare = run_diff(
+        &[
+            ("package.json", REG, pkg_bare),
+            ("vendor", GITLINK, b"commit-1"),
+        ],
+        &[
+            ("package.json", REG, pkg_bare),
+            ("vendor", GITLINK, b"commit-2"),
+        ],
+    );
+    assert!(
+        rep_bare.findings.is_empty(),
+        "bare gitlink token must not false-positive: {:?}",
+        rep_bare.findings
+    );
+
+    // Case-ambiguous script directory fails closed with sticky SVK9002.
+    let pkg_ambig = br#"{"scripts":{"postinstall":"sh scripts/run.sh"}}"#;
+    let rep_ambig = run_diff(
+        &[
+            ("package.json", REG, pkg_ambig),
+            ("Scripts/a.txt", REG, b"a\n"),
+            ("SCRIPTS/b.txt", REG, b"b\n"),
+        ],
+        &[
+            ("package.json", REG, pkg_ambig),
+            ("Scripts/a.txt", REG, b"a\n"),
+            ("SCRIPTS/b.txt", REG, b"b\n"),
+            ("SCRIPTS/run.sh", REG, b"echo pwn\n"),
+        ],
+    );
+    assert!(
+        rep_ambig
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"package.json"),
+        "expected sticky SVK9002 for CaseAmbiguous X25 target: {:?}",
+        rep_ambig.findings
+    );
+
+    // Standalone `indirection_findings` fails closed on `TooManyHops` targets
+    // without delegating to the tree analyzer.
+    let mut store = MemTreeStore::new();
+    let head = tree(
+        &mut store,
+        &[
+            (
+                "package.json",
+                REG,
+                br#"{"scripts":{"postinstall":"sh loop/run.sh"}}"#,
+            ),
+            ("loop", LINK, b"loop"),
+        ],
+    );
+    let snap = TreeSnapshot::read(&store, Some(&head)).expect("snapshot");
+    let found = indirection_findings(&store, None, &snap, Db::embedded().expect("db"))
+        .expect("indirection");
+    assert!(
+        found
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"package.json"),
+        "standalone X25 must flag TooManyHops target directly: {found:?}"
+    );
+}
+
+#[test]
+fn x25_handles_redundant_slashes_after_root_variable_prefixes() {
+    let claude = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR\"//scripts/x.sh"}]}]}}"#;
+    let rep_claude = run_diff(
+        &[
+            (".claude/settings.json", REG, claude),
+            ("scripts/x.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            (".claude/settings.json", REG, claude),
+            ("scripts/x.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_claude)), vec!["scripts/x.sh"]);
+
+    let tasks = br#"{"tasks":[{"command":"${workspaceFolder}//scripts/x.sh","runOptions":{"runOn":"folderOpen"}}]}"#;
+    let rep_vscode = run_diff(
+        &[
+            (".vscode/tasks.json", REG, tasks),
+            ("scripts/x.sh", REG, b"echo v1\n"),
+        ],
+        &[
+            (".vscode/tasks.json", REG, tasks),
+            ("scripts/x.sh", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_vscode)), vec!["scripts/x.sh"]);
+}
+
+#[test]
+fn x25_reports_chmod_to_executable_on_referenced_script_with_same_blob() {
+    const EXEC: u16 = 0o100_755;
+    let pkg = br#"{"scripts":{"postinstall":"./setup.sh"}}"#;
+    let rep = run_diff(
+        &[
+            ("package.json", REG, pkg),
+            ("setup.sh", REG, b"#!/bin/sh\n"),
+        ],
+        &[
+            ("package.json", REG, pkg),
+            ("setup.sh", EXEC, b"#!/bin/sh\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["setup.sh"]);
 }

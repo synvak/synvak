@@ -79,11 +79,24 @@ impl TreeIndex {
         path: &RepoPath,
         budget: &mut ResolveBudget,
     ) -> Resolution {
+        self.resolve_raw_with_budget(path.as_bytes(), budget)
+    }
+
+    /// Resolves raw POSIX-separated path bytes (which may include `.`, `..`,
+    /// or empty segments) while preserving physical `..` symlink semantics.
+    pub(crate) fn resolve_raw_with_budget(
+        &self,
+        raw: &[u8],
+        budget: &mut ResolveBudget,
+    ) -> Resolution {
         if budget.is_exhausted() {
             return Resolution::Unanalyzed;
         }
-        match self.resolve_pass(path, false, budget) {
-            Resolution::Dangling => match self.resolve_pass(path, true, budget) {
+        if raw.contains(&0) {
+            return Resolution::InvalidTarget;
+        }
+        match self.resolve_pass(raw, false, budget) {
+            Resolution::Dangling => match self.resolve_pass(raw, true, budget) {
                 Resolution::Path(real) => Resolution::CaseFolded(real),
                 // Folding back to the root (`PAYLOAD/..`) is never an analyzed
                 // target, so it fails closed with the ambiguous state.
@@ -96,18 +109,18 @@ impl TreeIndex {
 
     fn resolve_pass<'a>(
         &'a self,
-        path: &'a RepoPath,
+        raw: &'a [u8],
         fold: bool,
         budget: &mut ResolveBudget,
     ) -> Resolution {
         if budget.is_exhausted() {
             return Resolution::Unanalyzed;
         }
-        // Iterative (ADR-0006): segments borrow from `path` or `self.nodes`
+        // Iterative (ADR-0006): segments borrow from `raw` or `self.nodes`
         // (zero per-segment heap allocations), and the physical path resolved
         // so far is maintained incrementally in `key` (O(total bytes)).
-        let mut pending: VecDeque<&'a [u8]> = path.as_bytes().split(|&b| b == b'/').collect();
-        let mut key: Vec<u8> = Vec::with_capacity(path.as_bytes().len());
+        let mut pending: VecDeque<&'a [u8]> = raw.split(|&b| b == b'/').collect();
+        let mut key: Vec<u8> = Vec::with_capacity(raw.len());
         let mut seg_starts: Vec<usize> = Vec::new();
         let mut hops = 0;
         while let Some(segment) = pending.pop_front() {
