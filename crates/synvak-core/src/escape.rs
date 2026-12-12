@@ -41,9 +41,28 @@ impl EscapedText {
     }
 
     /// Escapes untrusted bytes and bounds the resulting text to `max_chars` characters.
+    ///
+    /// Slices oversized inputs before escaping so a multi-megabyte blob cannot
+    /// amplify memory or CPU when only a bounded prefix will be retained.
     #[must_use]
     pub fn from_untrusted_bounded(bytes: &[u8], max_chars: usize) -> Self {
-        Self::from_untrusted(bytes).bounded(max_chars)
+        // Every UTF-8 scalar (<= 4 bytes) and every invalid byte sequence
+        // (<= 3 bytes) yields at least 1 escaped char. Keeping 16 extra scalar
+        // slots covers `::`/`%XX` lookahead and whole-escape boundary checks
+        // while staying byte-for-byte identical to escaping the full buffer.
+        let prefix_bytes = max_chars.saturating_add(16).saturating_mul(4);
+        let slice = if bytes.len() > prefix_bytes {
+            &bytes[..prefix_bytes]
+        } else {
+            bytes
+        };
+        Self::from_untrusted(slice).bounded(max_chars)
+    }
+
+    /// Escapes untrusted bytes into a finding snippet bounded to
+    /// [`MAX_SNIPPET_CHARS`](crate::output::MAX_SNIPPET_CHARS).
+    pub(crate) fn from_untrusted_snippet(bytes: &[u8]) -> Self {
+        Self::from_untrusted_bounded(bytes, crate::output::MAX_SNIPPET_CHARS)
     }
 
     /// Bounds already-escaped text to `max_chars` characters, ending in `...`
@@ -251,5 +270,24 @@ mod tests {
         let bounded = EscapedText::from_untrusted_bounded(b"abcdefghij", 7);
         assert_eq!(bounded.as_str(), "abcd...");
         assert_eq!(bounded.as_str().chars().count(), 7);
+    }
+
+    #[test]
+    fn bounded_prefix_slice_matches_full_escape_across_edge_cases() {
+        let cases: &[&[u8]] = &[
+            b"::::::::error::tail",
+            b"abc%0A%0D%25def",
+            "😀😀😀😀😀😀😀😀😀😀😀😀".as_bytes(),
+            b"\xff\xfe\xfda\x1b[31m\xe2\x80\xaepayload",
+        ];
+        for bytes in cases {
+            for max in [0, 1, 3, 4, 7, 12, 32] {
+                assert_eq!(
+                    EscapedText::from_untrusted_bounded(bytes, max),
+                    EscapedText::from_untrusted(bytes).bounded(max),
+                    "max={max} bytes={bytes:?}"
+                );
+            }
+        }
     }
 }

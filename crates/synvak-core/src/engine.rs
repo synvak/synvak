@@ -153,15 +153,15 @@ pub fn diff<S: TreeStore>(
         .transpose()?;
     let mut sink = FindingSink::new();
     match &base_snap {
-        None => {
-            for f in head_analysis.findings {
-                sink.insert(f);
-            }
-        }
+        None => sink.insert_prioritized(head_analysis.findings),
         Some(bs) => {
             let base_analysis =
                 analyze_snapshot_with_cache(store, bs, db, &mut base_cache, &mut base_resolve)?;
             for f in head_analysis.findings {
+                if FindingSink::is_truncation_sentinel(&f) {
+                    sink.mark_truncated();
+                    continue;
+                }
                 // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never
                 // "equal", so they are sticky and never subtracted in `diff`.
                 let subtract = !is_unanalyzed_signal(&f.signal_id)
@@ -180,7 +180,7 @@ pub fn diff<S: TreeStore>(
         }
     }
     // X25 and A7c compare both trees directly, so they bypass the subtraction above.
-    for f in indirection_findings_with_caches(
+    sink.insert_prioritized(indirection_findings_with_caches(
         store,
         base_snap.as_ref(),
         &head_snap,
@@ -189,12 +189,8 @@ pub fn diff<S: TreeStore>(
         &mut head_cache,
         &mut base_resolve,
         &mut head_resolve,
-    )? {
-        sink.insert(f);
-    }
-    for f in mode_transition_findings(base_snap.as_ref(), &head_snap) {
-        sink.insert(f);
-    }
+    )?);
+    sink.insert_prioritized(mode_transition_findings(base_snap.as_ref(), &head_snap));
     let findings = sink.finish()?;
 
     Ok(Report {
