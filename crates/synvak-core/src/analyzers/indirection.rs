@@ -112,9 +112,9 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
     let mut findings = BTreeSet::new();
     // Never subtract overflow in `diff`: scripts past the budget were not
     // inspected, so an unchanged config cannot prove its targets are unchanged.
-    for config in &head_refs.overflow {
+    for (config, &sev) in &head_refs.overflow.paths {
         findings.insert(finding(
-            Severity::High,
+            sev,
             SVK_UNANALYZED_FILE,
             config.clone(),
             None,
@@ -123,9 +123,9 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
         ));
     }
     // Overflowed configs past the retained cap still fail closed, once.
-    if head_refs.overflow_saturated {
+    if let Some(sev) = head_refs.overflow.saturated {
         findings.insert(finding(
-            Severity::High,
+            sev,
             SVK_UNANALYZED_FILE,
             RepoPath::new(b"<repository>".to_vec())?,
             None,
@@ -134,9 +134,9 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
         ));
     }
     // Scripts inside gitlinks (submodules) are never walked: sticky `SVK9003`.
-    for config in &head_refs.gitlink_refs {
+    for (config, &sev) in &head_refs.gitlink_refs.paths {
         findings.insert(finding(
-            Severity::High,
+            sev,
             SVK_UNANALYZED_TREE_ENTRY,
             config.clone(),
             None,
@@ -144,9 +144,9 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
             None,
         ));
     }
-    if head_refs.gitlink_saturated {
+    if let Some(sev) = head_refs.gitlink_refs.saturated {
         findings.insert(finding(
-            Severity::High,
+            sev,
             SVK_UNANALYZED_TREE_ENTRY,
             RepoPath::new(b"<repository>".to_vec())?,
             None,
