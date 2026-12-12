@@ -202,7 +202,15 @@ fn analyze_blob<S: TreeStore>(
         match cache.get_or_parse(store, id, mode)? {
             CachedJson::Parsed(doc) => {
                 for dup in doc.duplicates.iter().take(MAX_DUPLICATE_KEYS_PER_FILE) {
-                    findings.insert(located_finding(
+                    if findings.is_truncated()
+                        && !findings.can_accept(Severity::High, SVK_DUPLICATE_KEY)
+                    {
+                        break;
+                    }
+                    // `doc.duplicates` is strictly ordered by `(line, column)`,
+                    // so once one key fails to enter the sink, later ones on
+                    // the same path cannot outrank it either.
+                    if !findings.insert(located_finding(
                         Severity::High,
                         SVK_DUPLICATE_KEY,
                         report_path.clone(),
@@ -210,7 +218,9 @@ fn analyze_blob<S: TreeStore>(
                         Some(dup.duplicate_span.column),
                         "duplicate JSON object key",
                         Some(EscapedText::from_untrusted_snippet(dup.key.as_bytes())),
-                    ));
+                    )) {
+                        break;
+                    }
                 }
                 if doc.duplicates.len() > MAX_DUPLICATE_KEYS_PER_FILE {
                     findings.insert(simple_finding(

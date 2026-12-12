@@ -105,7 +105,9 @@ pub(crate) fn unanalyzed_severity_for_location(
 
 fn entry_covers_location(entry: &Entry, path: &RepoPath, include_recursive_dir: bool) -> bool {
     entry.paths.iter().any(|pattern| {
-        if matches_glob(pattern, path, entry.case_sensitive) {
+        if (include_recursive_dir && pattern.starts_with("**/"))
+            || matches_glob(pattern, path, entry.case_sensitive)
+        {
             return true;
         }
         let segments: Vec<&str> = pattern.split('/').collect();
