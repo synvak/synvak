@@ -46,7 +46,8 @@ impl Failure {
                 EngineError::UnknownRevision
                 | EngineError::MissingGitObject
                 | EngineError::Sha256RepoUnsupported
-                | EngineError::GitAlternatesUnsupported,
+                | EngineError::GitAlternatesUnsupported
+                | EngineError::InvalidConfig,
             )
             | Self::UnknownExplainId => 2,
             Self::Engine(_) | Self::Database => 3,
@@ -210,6 +211,7 @@ mod tests {
             Failure::Engine(EngineError::InvalidGitObject).exit_code(),
             3
         );
+        assert_eq!(Failure::Engine(EngineError::InvalidConfig).exit_code(), 2);
         assert_eq!(Failure::Database.exit_code(), 3);
         assert_eq!(Failure::UnknownExplainId.exit_code(), 2);
     }

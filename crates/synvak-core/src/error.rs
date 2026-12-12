@@ -30,6 +30,8 @@ pub enum EngineError {
     GitAlternatesUnsupported,
     /// A revision is not a full object id or an existing reference name.
     UnknownRevision,
+    /// `synvak.toml` failed parsing, size, structural, or policy validation.
+    InvalidConfig,
 }
 
 impl fmt::Display for EngineError {
@@ -47,6 +49,7 @@ impl fmt::Display for EngineError {
             Self::MaxObjectBytesExceeded => "maximum git object size exceeded",
             Self::GitAlternatesUnsupported => "git alternates are not supported",
             Self::UnknownRevision => "unknown revision",
+            Self::InvalidConfig => "invalid synvak.toml configuration",
         };
         f.write_str(msg)
     }
@@ -93,6 +96,10 @@ mod tests {
                 "git alternates are not supported",
             ),
             (EngineError::UnknownRevision, "unknown revision"),
+            (
+                EngineError::InvalidConfig,
+                "invalid synvak.toml configuration",
+            ),
         ];
         for (err, expected) in cases {
             assert_eq!(err.to_string(), expected);
