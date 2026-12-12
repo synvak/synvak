@@ -23,6 +23,7 @@ gate = "trust"
 kind = "key_equals"
 selector = ["tasks", "[]", "runOptions", "runOn"]
 values = ["folderOpen"]
+ignore_ascii_case = true
 
 [[evidence]]
 url = "https://code.visualstudio.com/docs/debugtest/tasks"
@@ -33,3 +34,8 @@ checked_at = "2026-12-05"
 url = "https://code.visualstudio.com/docs/editing/workspaces/workspace-trust"
 kind = "official_doc"
 checked_at = "2026-12-05"
+
+[[evidence]]
+url = "https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/tasks/common/taskConfiguration.ts"
+kind = "source_code"
+checked_at = "2026-12-11"
