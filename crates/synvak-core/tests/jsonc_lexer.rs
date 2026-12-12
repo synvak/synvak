@@ -123,3 +123,45 @@ fn decodes_escapes_and_surrogates_and_rejects_invalid_strings() {
         JsonErrorKind::UnterminatedString
     );
 }
+
+#[test]
+fn jsonc_line_comments_fail_closed_on_unicode_line_breaks() {
+    for sep in ['\u{2028}', '\u{2029}'] {
+        // Inside `//` comments: VS Code and node-jsonc-parser disagree on
+        // U+2028/U+2029, so JSONC mode rejects them fail-closed.
+        let src = format!("{{// note{sep}\"a\": 1}}");
+        let mut lex = Lexer::new(&src, JsonMode::Jsonc);
+        assert_eq!(lex.next_token().expect("lbrace").kind, TokenKind::LBrace);
+        let err = lex
+            .next_token()
+            .expect_err("unicode line break in // must fail closed");
+        assert_eq!(err.kind, JsonErrorKind::UnexpectedToken);
+        assert_eq!(err.span, Span { line: 1, column: 9 });
+
+        // Outside comments, both dialects reject U+2028/U+2029.
+        let bare = format!("{{{sep}\"a\": 1}}");
+        for mode in [JsonMode::Json, JsonMode::Jsonc] {
+            let mut bare_lex = Lexer::new(&bare, mode);
+            assert_eq!(
+                bare_lex.next_token().expect("lbrace").kind,
+                TokenKind::LBrace
+            );
+            assert_eq!(
+                bare_lex
+                    .next_token()
+                    .expect_err("unicode line break outside string")
+                    .kind,
+                JsonErrorKind::UnexpectedToken
+            );
+        }
+
+        // Literal U+2028/U+2029 inside strings remain valid in both modes.
+        let in_str = format!("\"x{sep}y\"");
+        for mode in [JsonMode::Json, JsonMode::Jsonc] {
+            assert_eq!(
+                lex_all(&in_str, mode),
+                vec![TokenKind::Str(format!("x{sep}y"))]
+            );
+        }
+    }
+}
