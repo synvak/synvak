@@ -169,13 +169,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Download and verify pinned synvak v0.1.6 binary
+      - name: Download and verify pinned synvak v0.1.7 binary
         shell: bash
         env:
-          # Pin a release that is not affected by GHSA-3xqp-348h-6x26 (<= 0.1.4 can report zero findings).
-          SYNVAK_VERSION: v0.1.6
-          SYNVAK_ARCHIVE: synvak-v0.1.6-x86_64-unknown-linux-musl.tar.gz
-          SYNVAK_SHA256: b18799263868317999098421c412e8bd544cc60da4fbf7bd5e8136dacb59d866
+          # Pin the latest verified release (not affected by GHSA-3xqp-348h-6x26; includes v0.1.7 hardening).
+          SYNVAK_VERSION: v0.1.7
+          SYNVAK_ARCHIVE: synvak-v0.1.7-x86_64-unknown-linux-musl.tar.gz
+          SYNVAK_SHA256: d34ac621112c41ccd661407b62580371b2fd78f0721fe063f85cb25fbea61789
         run: |
           set -euo pipefail
           # Always run a pinned, verified release binary — never a binary built from the PR under review.
