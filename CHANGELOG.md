@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [0.1.7] - 2026-12-12
+
+Security hardening and bug-fix release covering JSONC parser disagreements, VS Code case-insensitive `runOn` triggers, X25 script-indirection and file-mode `diff` bypasses, git repository opening and case-collision hardening, and tree-walk/snippet memory DoS budgets.
+
+### Security
+
+- Fail closed (`SVK9002`, sticky in `diff`) when Unicode line or paragraph separators (`U+2028`, `U+2029`) appear inside JSONC `//` line comments, preventing parser-disagreement bypasses across both VS Code (`json.ts`) and `@devcontainers/cli` (`node-jsonc-parser`) (#82).
+- Match VS Code `runOptions.runOn` ASCII case-insensitively (`folderOpen`, `FolderOpen`, `FOLDEROPEN`) via the new `ignore_ascii_case` matcher flag on `ide.vscode.tasks-folder-open` (#83).
+- Harden X25 local script indirection and file-mode `diff` comparisons: union physical and lexical path resolution (handling symlink `..` traversal, runtime-created directories, trailing `/` or `/.`, redundant slashes after project-root variables, and quoted Windows root paths), keep resolved targets alongside fail-closed `SVK9002`/`SVK9003` errors, report `100644 -> 100755` same-blob transitions on referenced scripts, and stop subtracting same-blob legacy or mode transitions in `diff` (#84).
+- Harden git repository opening and path-collision handling: pre-check `objects/info/alternates` before opening `gix` (preventing FIFO hangs across regular `.git` directories, symlinks, bare repos, and linked worktrees without inspecting working-tree files), explicitly disable `refs.namespace` and enable `core.protectHFS`, `core.protectNTFS`, and `core.protectWindows` on all platforms, report `SVK5003` when symlink `..` escapes through a gitlink, and detect ASCII case-colliding directories (`SVK5002`, subtracting untouched pre-existing pairs in `diff`) (#85).
+- Bound `SVK5001` duplicate-key and `SVK9003` skipped-entry snippets to `MAX_SNIPPET_CHARS` before escaping to prevent multi-GiB RAM amplification on deduplicated blobs, and retain findings in `FindingSink` by `(severity DESC, natural order ASC)` in `O(log MAX_FINDINGS)` so lower-severity or symlink floods cannot displace Tier-1 triggers, X25, or A7c findings (#86).
+- Cap cumulative tree object bytes read during `walk` via `TreeStore::tree_size` (`MAX_TOTAL_TREE_BYTES`) to stop DAG-amplified tree bombs before inflating objects (#87), and enforce a per-tree symlink resolver segment budget without double resolution (#81).
+
+### Fixed
+
+- Exclude `.env.*.example`, `.env.*.sample`, and `.env.*.template` files from `SVK5005` sensitive-filename heuristics and classify legacy-mode PEM files by content (#80).
+
+### Changed
+
+- Enabling `core.protectWindows = true` on all platforms means repositories containing Windows-reserved reference names (such as a branch named `aux`) now fail closed with exit code `3` on Unix as well as Windows (#85).
+- Consolidated release verification into `scripts/release-preflight.sh` across PR dry-runs, pre-tag checks, and release workflows, tightened CI dogfooding binary verification, and raised `synvak-db`'s `serde` version requirement from yanked `1.0.229` to `1.0.230` (#78, #79).
+
 ## [0.1.6] - 2026-12-09
 
 Security hotfix ([GHSA-3xqp-348h-6x26](https://github.com/synvak/synvak/security/advisories/GHSA-3xqp-348h-6x26)): `0.1.4` and earlier could report zero findings for autorun configs reached through the paths below. Upgrade is recommended.

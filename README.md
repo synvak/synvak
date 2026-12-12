@@ -13,7 +13,7 @@ Opening a folder, entering a directory, or installing dependencies can execute c
 - [Why synvak](#why-synvak)
 - [Installation](#installation)
 - [Usage](#usage)
-- [What v0.1.6 detects](#what-v016-detects)
+- [What v0.1.7 detects](#what-v017-detects)
 - [The open database](#the-open-database)
 - [How it works](#how-it-works)
 - [Design principles](#design-principles)
@@ -45,11 +45,11 @@ Many developer tools run code from files inside a repository with no explicit co
 
 Download the archive for your platform from the [latest GitHub Release](https://github.com/synvak/synvak/releases/latest):
 
-- Linux: `synvak-v0.1.6-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.1.6-aarch64-unknown-linux-musl.tar.gz`
-- macOS: `synvak-v0.1.6-x86_64-apple-darwin.tar.gz`, `synvak-v0.1.6-aarch64-apple-darwin.tar.gz`
-- Windows: `synvak-v0.1.6-x86_64-pc-windows-msvc.zip`
+- Linux: `synvak-v0.1.7-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.1.7-aarch64-unknown-linux-musl.tar.gz`
+- macOS: `synvak-v0.1.7-x86_64-apple-darwin.tar.gz`, `synvak-v0.1.7-aarch64-apple-darwin.tar.gz`
+- Windows: `synvak-v0.1.7-x86_64-pc-windows-msvc.zip`
 
-Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.1.6.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
+Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.1.7.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
 
 Verify checksums:
 
@@ -60,7 +60,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 Verify SLSA build provenance with the GitHub CLI:
 
 ```sh
-gh attestation verify synvak-v0.1.6-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
+gh attestation verify synvak-v0.1.7-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
 ```
 
 ### Build from source
@@ -109,6 +109,9 @@ Options:
   --repo <PATH>         Repository to analyze (default: .)
   -h, --help            Print this help
   -V, --version         Print the version
+
+Exit codes: 0 ok, 1 findings at or above --fail-on, 2 usage or
+repository error, 3 fatal I/O error.
 ```
 
 ### Audit a repository (`synvak audit`)
@@ -182,10 +185,11 @@ case_sensitive: false
 evidence:
   - checked_at: 2026-12-05, kind: official_doc, url: https://code.visualstudio.com/docs/debugtest/tasks
   - checked_at: 2026-12-05, kind: official_doc, url: https://code.visualstudio.com/docs/editing/workspaces/workspace-trust
+  - checked_at: 2026-12-11, kind: source_code, url: https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/tasks/common/taskConfiguration.ts
 execution_context: host
 format: jsonc
 match:
-  - kind: key_equals, selector: [tasks, [], runOptions, runOn], values: [folderOpen]
+  - ignore_ascii_case: true, kind: key_equals, selector: [tasks, [], runOptions, runOn], values: [folderOpen]
 paths: [.vscode/tasks.json]
 platforms: [linux, macos, windows]
 script_ref_fields: [[tasks, [], command], [tasks, [], args, []], [tasks, [], windows, command], [tasks, [], linux, command], [tasks, [], osx, command]]
@@ -206,7 +210,7 @@ You can also inspect any signal ID directly, e.g. `synvak explain SVK1001` or `s
 
 Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)).
 
-## What v0.1.6 detects
+## What v0.1.7 detects
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 
@@ -225,7 +229,7 @@ Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or re
 
 An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 
-`v0.1.6` ships with **18 evidence-backed entries** across 6 categories, also exported as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+`v0.1.7` ships with **18 evidence-backed entries** across 6 categories, also exported as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
 
 | Category | Entries |
 | --- | --- |
@@ -284,8 +288,8 @@ flowchart TD
 ## Design principles
 
 - **Deterministic by contract** ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)). Ordered maps (`BTreeMap`/`BTreeSet`) only, no wall-clock time (`SystemTime`/`Instant` banned in `clippy.toml`), and zero floating point in `synvak-core` and `synvak-db`. CI runs a cross-OS determinism matrix on every pull request.
-- **Untrusted input, never executed** ([ADR-0007](docs/adr/0007-self-security-and-supply-chain.md)). Repositories are opened via `gix` in isolated mode: system, user, and environment configuration (`GIT_*`) is ignored, `include`/`includeIf` are not followed, `core.useReplaceRefs` is explicitly disabled, and object/delta allocation limits are enforced even under `Trust::Full`. SHA-256 repositories and git alternates are rejected fail-closed (`exit 2`). Object sizes are checked from headers before inflating blobs.
-- **Fail-closed budgets.** Nesting depth, segment/path bytes, symlink hops and target bytes, JSON AST node count, duplicate-key retention, and X25 indirection work are all bounded. Exceeded budgets emit `SVK9002`/`SVK9003` and stay sticky in `diff` — unanalyzed input is never treated as unchanged.
+- **Untrusted input, never executed** ([ADR-0007](docs/adr/0007-self-security-and-supply-chain.md)). Repositories are opened via `gix` in isolated mode: system, user, and environment configuration (`GIT_*`) is ignored, `include`/`includeIf` are not followed, `core.useReplaceRefs` and `refs.namespace` are explicitly disabled, `core.protectHFS`/`protectNTFS`/`protectWindows` are enabled across all platforms, and object/delta allocation limits are enforced even under `Trust::Full`. SHA-256 repositories and git alternates (checked before opening `gix`) are rejected fail-closed (`exit 2`). Object sizes are checked from headers before inflating blobs or trees.
+- **Fail-closed budgets.** Nesting depth, segment/path bytes, cumulative tree-walk bytes, symlink hops, target bytes, and resolver segments, JSON AST node count, duplicate-key retention and snippets, and X25 indirection work are all bounded. Exceeded budgets emit `SVK9002`/`SVK9003` and stay sticky in `diff` — unanalyzed input is never treated as unchanged.
 - **Safe output** ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)). Untrusted strings reach output only through `EscapedText`, which neutralizes ANSI escape sequences, bidi/invisible Unicode controls, GitHub Actions workflow commands, active Markdown links/images, and URLs.
 - **`#![forbid(unsafe_code)]` and minimal audited dependencies.** All crates forbid `unsafe`, `serde_yaml` is banned, `Cargo.lock` is committed, and `cargo deny` enforces license, source, and advisory checks.
 
@@ -296,6 +300,7 @@ The [ADR index](docs/adr/README.md) is the source of truth for architectural dec
 - **`v0.1.2` (shipped):** `audit`, `diff`, `explain`; `text` and `json` outputs; 18-entry `db/` v1; fail-closed DoS, symlink case-folding, and gitlink hardening; signed/attested GitHub Releases.
 - **`v0.1.4` (shipped):** `crates.io` publication (`cargo install synvak`, `cargo binstall synvak`); no behavior changes.
 - **`v0.1.6` (shipped):** security hotfix (`v0.1.5` skipped) closing fail-open paths through gitlink symlink chains, the symlink target budget, and legacy file modes ([GHSA-3xqp-348h-6x26](https://github.com/synvak/synvak/security/advisories/GHSA-3xqp-348h-6x26)).
+- **`v0.1.7` (shipped):** security hardening and DoS-budget release closing JSONC Unicode line-separator disagreements, case-insensitive VS Code `runOn` triggers, X25 resolution and file-mode `diff` gaps, `gix` open/alternates/case-collision edge cases, and tree-walk/snippet memory amplification.
 - **`v0.2.0` (next — CI-first):** `synvak.toml` (`BaseConfig` read from `base` only), `markdown` and `compact` outputs + `--output`, minimal GitHub Action (`GITHUB_STEP_SUMMARY`), expanded `db/` (AI coding agents & MCP configs) + `.gitattributes` (A9) + semantic `CODEOWNERS` (C5).
 - **`v0.2.x`–`v0.3.0`:** local `watch` and `pre-commit` modes, semantic ignore-file analysis (`.gitignore`, `.dockerignore`, `.npmignore`), and concealment detection (Unicode / binary polyglots).
 - **`v0.4.0`–`v0.5.0`:** SARIF 2.1.0, offline lockfile drift analysis, and deterministic cross-signal combination rules.
