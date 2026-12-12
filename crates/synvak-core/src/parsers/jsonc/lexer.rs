@@ -143,17 +143,10 @@ impl<'a> Lexer<'a> {
         kind
     }
 
-    fn at_unicode_line_break(&self) -> bool {
-        matches!(
-            self.bytes.get(self.pos..),
-            Some([0xE2, 0x80, 0xA8 | 0xA9, ..])
-        )
-    }
-
     fn bump_char(&mut self) -> Option<char> {
         let ch = self.src[self.pos..].chars().next()?;
         self.pos += ch.len_utf8();
-        if ch == '\n' || (self.mode == JsonMode::Jsonc && matches!(ch, '\u{2028}' | '\u{2029}')) {
+        if ch == '\n' {
             self.line = self.line.saturating_add(1);
             self.column = 1;
         } else if ch == '\r' {
@@ -170,9 +163,7 @@ impl<'a> Lexer<'a> {
 
     fn skip_ws_and_comments(&mut self) -> Result<(), JsonError> {
         loop {
-            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r'))
-                || (self.mode == JsonMode::Jsonc && self.at_unicode_line_break())
-            {
+            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
                 self.bump_char();
             }
             if self.mode != JsonMode::Jsonc || self.peek() != Some(b'/') {
@@ -181,11 +172,13 @@ impl<'a> Lexer<'a> {
             match self.peek_at(1) {
                 Some(b'/') => {
                     self.advance_ascii(2);
-                    // VS Code's JSONC scanner terminates `//` on U+2028/U+2029 too.
-                    while !matches!(self.peek(), None | Some(b'\n' | b'\r'))
-                        && !self.at_unicode_line_break()
-                    {
-                        self.bump_char();
+                    // VS Code breaks `//` on U+2028/U+2029 while node-jsonc-parser
+                    // does not; fail closed so neither dialect can hide a payload.
+                    while !matches!(self.peek(), None | Some(b'\n' | b'\r')) {
+                        let span = self.span();
+                        if matches!(self.bump_char(), Some('\u{2028}' | '\u{2029}')) {
+                            return Err(JsonError::new(JsonErrorKind::UnexpectedToken, span));
+                        }
                     }
                 }
                 Some(b'*') => self.skip_block_comment()?,
