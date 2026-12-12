@@ -626,4 +626,56 @@ fn engine_finding_sink_prioritizes_higher_severity_and_x25_a7c_over_low_flood() 
             .any(|f| f.signal_id == svk5004 && f.path.as_bytes() == b"a.txt"),
         "A7c High SVK5004 must not be evicted by Low flood"
     );
+
+    // 3. Same-severity High flood: `.vscode/tasks.json` (High SVK1001) +
+    // MAX_FINDINGS + 5 escaping symlinks (High SVK5003). Within `High`,
+    // natural order (`SVK1001 < SVK5003`) must keep `.vscode/tasks.json`.
+    let tasks = store.add_blob(
+        br#"{"version":"2.0.0","tasks":[{"type":"shell","command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#.to_vec(),
+    );
+    let vscode = store.add_tree(vec![RawEntry {
+        name: b"tasks.json".to_vec(),
+        mode: 0o100_644,
+        id: tasks,
+    }]);
+    let escape_target = store.add_blob(b"../../etc".to_vec());
+    let mut high_flood = Vec::with_capacity(MAX_FINDINGS + 6);
+    high_flood.push(RawEntry {
+        name: b".vscode".to_vec(),
+        mode: 0o040_000,
+        id: vscode,
+    });
+    for i in 0..(MAX_FINDINGS + 5) {
+        high_flood.push(RawEntry {
+            name: format!("l{i:05}").into_bytes(),
+            mode: 0o120_000,
+            id: escape_target,
+        });
+    }
+    let flood_root = store.add_tree(high_flood);
+    let flood_rep = audit(
+        &store,
+        TreeRef {
+            id: &flood_root,
+            oid: "high-flood".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    assert!(
+        flood_rep.findings.iter().any(|f| {
+            f.signal_id == svk1001
+                && f.path.as_bytes() == b".vscode/tasks.json"
+                && f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+        }),
+        "High SVK1001 must not be evicted by a High SVK5003 symlink flood"
+    );
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    assert!(
+        flood_rep
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"<repository>"),
+        "truncation sentinel must be retained alongside MAX_FINDINGS real findings"
+    );
 }
