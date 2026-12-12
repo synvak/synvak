@@ -12,13 +12,14 @@ use synvak_core::analyzers::signals::{
 use synvak_core::analyzers::snapshot::TreeSnapshot;
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
 use synvak_core::git::{
-    MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MemTreeStore, RawEntry, SkipReason, TreeIndex, walk,
+    MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MAX_TOTAL_TREE_BYTES, MemTreeStore, RawEntry, SkipReason,
+    TreeIndex, walk,
 };
 use synvak_core::output::MAX_SNIPPET_CHARS;
 use synvak_core::parsers::{
     JsonErrorKind, JsonMode, MAX_JSON_NODES, MAX_RECORDED_DUPLICATES, parse_json,
 };
-use synvak_core::{Severity, SignalId, TreeRef, audit, diff};
+use synvak_core::{EngineError, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
 
 #[test]
@@ -677,5 +678,44 @@ fn engine_finding_sink_prioritizes_higher_severity_and_x25_a7c_over_low_flood() 
             .iter()
             .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"<repository>"),
         "truncation sentinel must be retained alongside MAX_FINDINGS real findings"
+    );
+}
+
+/// Regression (#8): a binary DAG pointing 32,768 times to one ~64 MiB `TooLong`
+/// tree object (~2 TiB naive expansion) must fail closed on `MAX_TOTAL_TREE_BYTES`
+/// from header sizes after only a handful of reads.
+#[test]
+fn walk_caps_cumulative_tree_bytes_on_dag_amplified_huge_tree() {
+    let mut store = MemTreeStore::new();
+    let blob = store.add_blob(Vec::new());
+    let huge_name = vec![b'a'; 64 * 1024 * 1024 - 64];
+    let mut cur = store.add_tree(vec![RawEntry {
+        name: huge_name,
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    for _ in 0..15 {
+        cur = store.add_tree(vec![
+            RawEntry {
+                name: b"a".to_vec(),
+                mode: 0o040_000,
+                id: cur,
+            },
+            RawEntry {
+                name: b"b".to_vec(),
+                mode: 0o040_000,
+                id: cur,
+            },
+        ]);
+    }
+    store.reset_stats();
+
+    let err = walk(&store, Some(&cur)).expect_err("tree DAG bomb must fail closed");
+    assert_eq!(err, EngineError::MaxObjectBytesExceeded);
+    let max_huge_reads = MAX_TOTAL_TREE_BYTES / (64 * 1024 * 1024 - 64);
+    assert!(
+        store.tree_reads() <= 15 + max_huge_reads + 2,
+        "tree_size must stop reads before amplifying: {} reads",
+        store.tree_reads()
     );
 }

@@ -163,3 +163,67 @@ content = '''
   ]
 }
 '''
+
+[[case]]
+name = "folder-open-mixed-case"
+expect = "match"
+
+[[case.files]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "echo synvak-fixture",
+      "runOptions": { "runOn": "FolderOpen" }
+    }
+  ]
+}
+'''
+
+[[case]]
+name = "folder-open-uppercase-x25-script-diff"
+expect = "match"
+
+[[case.base]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "sh scripts/run.sh",
+      "runOptions": { "runOn": "FOLDEROPEN" }
+    }
+  ]
+}
+'''
+
+[[case.base]]
+path = "scripts/run.sh"
+content = "echo synvak-fixture\n"
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "fixture",
+      "type": "shell",
+      "command": "sh scripts/run.sh",
+      "runOptions": { "runOn": "FOLDEROPEN" }
+    }
+  ]
+}
+'''
+
+[[case.head]]
+path = "scripts/run.sh"
+content = "echo synvak-fixture-updated\n"
