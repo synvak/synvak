@@ -113,7 +113,7 @@ pub const SIGNALS: &[SignalInfo] = &[
         description: "A Tier 1 file, a catalog configuration or a script it references, \
             exceeds its size budget or fails to parse. It is reported instead of skipped so a \
             corrupted or inflated config cannot hide what it runs.",
-        severity: "high",
+        severity: "high, or critical when the path matches an active auto+none entry",
     },
     SignalInfo {
         id: SVK_UNANALYZED_TREE_ENTRY,
@@ -121,7 +121,7 @@ pub const SIGNALS: &[SignalInfo] = &[
         title: "git tree entry skipped during the walk",
         description: "A tree entry was not walked: its name is invalid, it is a nested `.git`, \
             or it is nested deeper than the limit. Its contents were not analyzed.",
-        severity: "high",
+        severity: "high, or critical when the path matches an active auto+none entry",
     },
 ];
 

@@ -51,6 +51,21 @@ pub fn entry_severity(entry: &Entry) -> Severity {
     worst
 }
 
+/// Returns the fail-closed severity floor for an unanalyzed Tier 1 path
+/// matching `entries` (ADR-0009 §4): `Severity::Critical` if any matched entry
+/// derives `Severity::Critical` (`auto` + `none`), otherwise `Severity::High`.
+#[must_use]
+pub fn unanalyzed_severity_for(entries: &[&Entry]) -> Severity {
+    if entries
+        .iter()
+        .any(|e| entry_severity(e) == Severity::Critical)
+    {
+        Severity::Critical
+    } else {
+        Severity::High
+    }
+}
+
 /// Builds a finding tied to a matched [`Entry`].
 #[must_use]
 pub fn entry_finding(entry: &Entry, path: RepoPath) -> Finding {

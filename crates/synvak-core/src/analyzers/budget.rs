@@ -56,7 +56,7 @@ impl PartialOrd for PriorityFinding {
 #[derive(Clone, Debug, Default)]
 pub struct FindingSink {
     findings: BTreeSet<PriorityFinding>,
-    truncated: bool,
+    truncated: Option<Severity>,
 }
 
 impl FindingSink {
@@ -65,7 +65,7 @@ impl FindingSink {
     pub const fn new() -> Self {
         Self {
             findings: BTreeSet::new(),
-            truncated: false,
+            truncated: None,
         }
     }
 
@@ -78,12 +78,28 @@ impl FindingSink {
     /// Returns `true` once at least one finding has been dropped due to [`MAX_FINDINGS`].
     #[must_use]
     pub const fn is_truncated(&self) -> bool {
-        self.truncated
+        self.truncated.is_some()
     }
 
-    /// Marks the sink as truncated so [`Self::finish`] emits the `<repository>` sentinel.
-    pub(crate) const fn mark_truncated(&mut self) {
-        self.truncated = true;
+    /// Returns `true` if a finding with `(severity, svk)` could still enter
+    /// this sink without being dropped immediately.
+    #[must_use]
+    pub(crate) fn can_accept(&self, severity: Severity, svk: &str) -> bool {
+        if self.findings.len() < MAX_FINDINGS {
+            return true;
+        }
+        self.findings.last().is_some_and(|worst| {
+            severity > worst.0.severity
+                || (severity == worst.0.severity && svk <= worst.0.signal_id.as_str())
+        })
+    }
+
+    /// Marks the sink as truncated so [`Self::finish`] emits the `<repository>`
+    /// sentinel at `max(High, severity)` (preserving `Critical` if a critical
+    /// finding was dropped or absorbed).
+    pub(crate) fn mark_truncated(&mut self, severity: Severity) {
+        let floor = severity.max(Severity::High);
+        self.truncated = Some(self.truncated.map_or(floor, |cur| cur.max(floor)));
     }
 
     /// Returns `true` if `finding` is the synthetic `<repository>` truncation sentinel.
@@ -106,12 +122,14 @@ impl FindingSink {
             self.findings.insert(entry);
             return true;
         }
-        self.truncated = true;
         if self.findings.last().is_some_and(|worst| entry < *worst) {
-            self.findings.pop_last();
+            if let Some(evicted) = self.findings.pop_last() {
+                self.mark_truncated(evicted.0.severity);
+            }
             self.findings.insert(entry);
             return true;
         }
+        self.mark_truncated(entry.0.severity);
         false
     }
 
@@ -120,7 +138,7 @@ impl FindingSink {
     pub(crate) fn insert_prioritized(&mut self, findings: BTreeSet<Finding>) {
         for finding in findings {
             if Self::is_truncation_sentinel(&finding) {
-                self.truncated = true;
+                self.mark_truncated(finding.severity);
             } else {
                 self.insert(finding);
             }
@@ -136,10 +154,10 @@ impl FindingSink {
     /// fails (infallible for `<repository>`).
     pub fn finish(self) -> Result<BTreeSet<Finding>, EngineError> {
         let mut out: BTreeSet<Finding> = self.findings.into_iter().map(|p| p.0).collect();
-        if self.truncated {
+        if let Some(severity) = self.truncated {
             let sentinel = RepoPath::new(b"<repository>".to_vec())?;
             out.insert(simple_finding(
-                Severity::High,
+                severity,
                 SVK_UNANALYZED_FILE,
                 sentinel,
                 TRUNCATION_SENTINEL_MSG,

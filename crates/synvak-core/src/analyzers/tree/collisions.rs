@@ -28,12 +28,15 @@ pub(super) fn record_case_collisions<Id>(
     for paths in buckets.values() {
         if paths.len() >= 2 {
             for path in paths {
-                if !findings.insert(simple_finding(
+                findings.insert(simple_finding(
                     Severity::High,
                     SVK_CASE_COLLISION,
                     (*path).clone(),
                     "ASCII case collision with another repository path",
-                )) {
+                ));
+                if findings.is_truncated()
+                    && !findings.can_accept(Severity::High, SVK_CASE_COLLISION)
+                {
                     return;
                 }
             }
@@ -43,12 +46,13 @@ pub(super) fn record_case_collisions<Id>(
         let Ok(path) = RepoPath::new(raw.to_vec()) else {
             continue;
         };
-        if !findings.insert(simple_finding(
+        findings.insert(simple_finding(
             Severity::High,
             SVK_CASE_COLLISION,
             path,
             "ASCII case collision with another repository path",
-        )) {
+        ));
+        if findings.is_truncated() && !findings.can_accept(Severity::High, SVK_CASE_COLLISION) {
             return;
         }
     }
