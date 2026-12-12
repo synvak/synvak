@@ -520,3 +520,30 @@ fn repositories_with_more_than_32_packfiles_open_and_read_objects() {
         );
     }
 }
+
+#[test]
+fn worktree_file_at_objects_info_alternates_does_not_block_non_bare_repo() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("git_hostile")
+        .join("worktree_objects_info_alternates");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _repo = gix::init(&dir).expect("init non-bare repo");
+
+    // A regular tracked file at `objects/info/alternates` in the worktree must
+    // not be confused with bare-repo git alternates.
+    fs::create_dir_all(dir.join("objects/info")).expect("worktree objects/info");
+    fs::write(dir.join("objects/info/alternates"), b"harmless\n").expect("worktree file");
+    assert!(
+        GixTreeStore::open(&dir).is_ok(),
+        "worktree objects/info/alternates must not trigger GitAlternatesUnsupported"
+    );
+
+    // Real alternates inside `.git/objects/info/alternates` still fail closed.
+    fs::create_dir_all(dir.join(".git/objects/info")).expect("git objects/info");
+    fs::write(dir.join(".git/objects/info/alternates"), b"/nonexistent\n").expect("real alt");
+    assert_eq!(
+        GixTreeStore::open(&dir).err(),
+        Some(EngineError::GitAlternatesUnsupported)
+    );
+}

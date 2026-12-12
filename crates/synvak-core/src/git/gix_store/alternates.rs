@@ -8,16 +8,13 @@ use crate::error::EngineError;
 /// Checks standard `objects/info/alternates` locations before `gix::open_opts`
 /// so `gix_odb` never eagerly reads alternates, probes host directories, or
 /// hangs on a FIFO before failing closed with `GitAlternatesUnsupported`.
+///
+/// When `<path>/.git` exists, only that git directory (not working-tree files
+/// under `<path>/objects/info/alternates`) is checked so a tracked file in the
+/// worktree cannot DoS analysis or leak working-tree state into results.
 pub(super) fn precheck_alternates(path: &Path) -> Result<(), EngineError> {
-    if path
-        .join("objects")
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_dir())
-    {
-        check_no_alternates(&path.join("objects").join("info").join("alternates"))?;
-    }
     let dot_git = path.join(".git");
-    if let Ok(meta) = dot_git.symlink_metadata() {
+    if let Ok(meta) = std::fs::metadata(&dot_git) {
         if meta.is_dir() {
             check_no_alternates(&dot_git.join("objects").join("info").join("alternates"))?;
         } else if meta.is_file()
@@ -36,6 +33,13 @@ pub(super) fn precheck_alternates(path: &Path) -> Result<(), EngineError> {
                 )?;
             }
         }
+        return Ok(());
+    }
+    if dot_git.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    if std::fs::metadata(path.join("objects")).is_ok_and(|m| m.is_dir()) {
+        check_no_alternates(&path.join("objects").join("info").join("alternates"))?;
     }
     Ok(())
 }
@@ -51,6 +55,9 @@ pub(super) fn check_no_alternates(path: &Path) -> Result<(), EngineError> {
 }
 
 fn read_small_text(path: &Path) -> Option<String> {
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
     let file = std::fs::File::open(path).ok()?;
     let mut buf = String::new();
     file.take(4096).read_to_string(&mut buf).ok()?;
