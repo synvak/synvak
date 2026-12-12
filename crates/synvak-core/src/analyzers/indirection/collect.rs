@@ -159,23 +159,13 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                     break 'entries;
                 }
                 tokens_left -= 1;
-                let scripts = match resolve_token(
+                let (scripts, resolve_err) = resolve_token(
                     snap,
                     &config_path,
                     token,
                     &mut work_bytes_left,
                     resolve_budget,
-                ) {
-                    Ok(scripts) => scripts,
-                    Err(TokenResolveError::Overflow) => {
-                        out.flag_overflow(config_path.clone());
-                        break 'entries;
-                    }
-                    Err(TokenResolveError::Gitlink) => {
-                        out.flag_gitlink(config_path.clone());
-                        continue;
-                    }
-                };
+                );
                 for script in scripts {
                     let key = (script, entry.id.as_str());
                     if out.refs.contains_key(&key) {
@@ -186,6 +176,16 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                         break 'entries;
                     }
                     out.refs.insert(key, (config_path.clone(), entry));
+                }
+                match resolve_err {
+                    None => {}
+                    Some(TokenResolveError::Overflow) => {
+                        out.flag_overflow(config_path.clone());
+                        break 'entries;
+                    }
+                    Some(TokenResolveError::Gitlink) => {
+                        out.flag_gitlink(config_path.clone());
+                    }
                 }
             }
         }

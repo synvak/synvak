@@ -652,4 +652,50 @@ fn x25_unions_lexical_and_physical_dot_dot_and_keeps_quoted_windows_root_paths()
         ],
     );
     assert_eq!(paths(&x25(&rep_win)), vec!["scripts/x.cmd"]);
+
+    // Trailing slash / dot (`node evil.js/`, `node evil.js/.`): Node executes
+    // `evil.js` even though physical resolution treats `/` as descending into a file.
+    for cmd in [
+        br#"{"scripts":{"postinstall":"node evil.js/"}}"#.as_slice(),
+        br#"{"scripts":{"postinstall":"node evil.js/."}}"#.as_slice(),
+    ] {
+        let rep = run_diff(
+            &[
+                ("package.json", REG, cmd),
+                ("evil.js", REG, b"console.log(1)\n"),
+            ],
+            &[
+                ("package.json", REG, cmd),
+                ("evil.js", REG, b"console.log(2)\n"),
+            ],
+        );
+        assert_eq!(paths(&x25(&rep)), vec!["evil.js"]);
+    }
+
+    // Physical gitlink error (`vendor/x/../../evil.js`) must not suppress the
+    // lexical resolution of `evil.js`: both `SVK1001` and `SVK9003` are emitted.
+    const GITLINK: u16 = 0o160_000;
+    let svk9003 = SignalId::new(SVK_UNANALYZED_TREE_ENTRY).expect("svk");
+    let pkg_gitlink_lex = br#"{"scripts":{"postinstall":"node vendor/x/../../evil.js"}}"#;
+    let rep_gl = run_diff(
+        &[
+            ("package.json", REG, pkg_gitlink_lex),
+            ("vendor", GITLINK, b"commit1"),
+            ("evil.js", REG, b"console.log(1)\n"),
+        ],
+        &[
+            ("package.json", REG, pkg_gitlink_lex),
+            ("vendor", GITLINK, b"commit1"),
+            ("evil.js", REG, b"console.log(2)\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_gl)), vec!["evil.js"]);
+    assert!(
+        rep_gl
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9003 && f.path.as_bytes() == b"package.json"),
+        "expected SVK9003 alongside evil.js finding: {:?}",
+        rep_gl.findings
+    );
 }

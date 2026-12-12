@@ -195,19 +195,21 @@ pub(super) enum TokenResolveError {
 
 /// Returns the real paths of the files `token` names, relative to the
 /// config's directory and each of its ancestors (or repository root when a
-/// project-root variable prefix was stripped).
+/// project-root variable prefix was stripped), alongside any fail-closed error
+/// encountered along the way so lexical/physical targets are never dropped when
+/// the other resolution fails.
 fn resolve_token<Id: Clone + Ord>(
     snap: &TreeSnapshot<Id>,
     config: &RepoPath,
     token: &[u8],
     work_bytes_left: &mut usize,
     resolve_budget: &mut ResolveBudget,
-) -> Result<Vec<RepoPath>, TokenResolveError> {
+) -> (Vec<RepoPath>, Option<TokenResolveError>) {
     let (token, root_prefixed) = strip_root_prefix(token);
     let base_cost = token.len().max(1);
     if base_cost > *work_bytes_left {
         *work_bytes_left = 0;
-        return Err(TokenResolveError::Overflow);
+        return (Vec::new(), Some(TokenResolveError::Overflow));
     }
     *work_bytes_left -= base_cost;
     // Redundant slashes after a root variable (`${workspaceFolder}//x.sh`)
@@ -226,7 +228,7 @@ fn resolve_token<Id: Clone + Ord>(
         || token.contains(&0)
         || (!root_prefixed && token.starts_with(b"/"))
     {
-        return Ok(Vec::new());
+        return (Vec::new(), None);
     }
     // `\` is a separator for cmd.exe; treating it as `/` over-approximates
     // (including `"\scripts\x.cmd"` produced after splitting `"${workspaceFolder}"\scripts\x.cmd`).
@@ -234,9 +236,9 @@ fn resolve_token<Id: Clone + Ord>(
         .iter()
         .map(|&b| if b == b'\\' { b'/' } else { b })
         .collect();
-    let has_dotdot = token.split(|&b| b == b'/').any(|s| s == b"..");
 
     let mut found = Vec::new();
+    let mut err = None;
     let mut dir: &[u8] = if root_prefixed {
         b""
     } else {
@@ -250,7 +252,7 @@ fn resolve_token<Id: Clone + Ord>(
         let step_cost = dir.len().saturating_add(token.len()).max(1);
         if step_cost > *work_bytes_left {
             *work_bytes_left = 0;
-            return Err(TokenResolveError::Overflow);
+            return (found, Some(TokenResolveError::Overflow));
         }
         *work_bytes_left -= step_cost;
         let mut candidate = Vec::with_capacity(dir.len() + 1 + token.len());
@@ -259,25 +261,37 @@ fn resolve_token<Id: Clone + Ord>(
             candidate.push(b'/');
         }
         candidate.extend_from_slice(&token);
-        // Union physical resolution (`sh link/../evil.sh`) with lexical `..`
-        // normalization (`node link/../evil.js`, `sh node_modules/../evil.sh`)
-        // so neither symlink semantics nor runtime-created dirs can hide scripts.
-        record_resolution(
+        // Union physical resolution (`sh link/../evil.sh`) with lexical
+        // normalization (`node evil.js/`, `node evil.js/.`, `node link/../evil.js`,
+        // `sh node_modules/../evil.sh`) without short-circuiting on error so
+        // `node vendor/x/../../evil.js` reports both the gitlink and `evil.js`.
+        if let Err(e) = record_resolution(
             snap,
             snap.index
                 .resolve_raw_with_budget(&candidate, resolve_budget),
             &mut found,
-        )?;
-        if has_dotdot && let Some(lexical) = join_normalized(dir, &token) {
-            record_resolution(
+        ) {
+            merge_resolve_error(&mut err, e);
+        }
+        if let Some(lexical) = join_normalized(dir, &token)
+            && lexical.as_bytes() != candidate.as_slice()
+            && let Err(e) = record_resolution(
                 snap,
                 snap.index.resolve_with_budget(&lexical, resolve_budget),
                 &mut found,
-            )?;
+            )
+        {
+            merge_resolve_error(&mut err, e);
         }
         if dir.is_empty() {
-            return Ok(found);
+            return (found, err);
         }
+    }
+}
+
+fn merge_resolve_error(slot: &mut Option<TokenResolveError>, next: TokenResolveError) {
+    if *slot != Some(TokenResolveError::Overflow) {
+        *slot = Some(next);
     }
 }
 
