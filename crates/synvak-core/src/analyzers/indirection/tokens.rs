@@ -178,7 +178,7 @@ pub(super) fn join_normalized(dir: &[u8], rel: &[u8]) -> Option<RepoPath> {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_root_prefix, tokenize};
+    use super::{join_normalized, strip_root_prefix, tokenize};
 
     #[test]
     fn tokenize_splits_operators_and_preserves_quoted_paths() {
@@ -247,6 +247,14 @@ mod tests {
             strip_root_prefix(b"scripts/x.sh"),
             (&b"scripts/x.sh"[..], false)
         );
+    }
+
+    #[test]
+    fn join_normalized_folds_dots_and_rejects_escapes() {
+        let p = join_normalized(b"sub/.vscode", b"../scripts/./x.sh").expect("inside");
+        assert_eq!(p.as_bytes(), b"sub/scripts/x.sh");
+        assert!(join_normalized(b"", b"../x.sh").is_none());
+        assert!(join_normalized(b"", b".").is_none());
     }
 }
 
