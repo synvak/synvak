@@ -118,7 +118,9 @@ fn validate_matcher(matcher: &Matcher) -> Result<(), R> {
     match matcher {
         Matcher::FilePresence {} => Ok(()),
         Matcher::KeyExists { selector } => check(is_valid_selector(selector), R::EmptySelector),
-        Matcher::KeyEquals { selector, values } => {
+        Matcher::KeyEquals {
+            selector, values, ..
+        } => {
             check(is_valid_selector(selector), R::EmptySelector)?;
             check(!values.is_empty(), R::EmptyValues)?;
             // Larger integers lose precision in JSON consumers (I-JSON, RFC 7493).
@@ -193,7 +195,38 @@ checked_at = "2026-12-04"
                     "runOn".into()
                 ],
                 values: vec![Literal::Str("folderOpen".into())],
+                ignore_ascii_case: false,
             }]
+        );
+
+        let ci = Entry::from_toml(&VALID.replace(
+            "values = [\"folderOpen\"]",
+            "values = [\"folderOpen\"]\nignore_ascii_case = true",
+        ))
+        .expect("valid case-insensitive entry");
+        assert_eq!(
+            ci.matchers,
+            vec![Matcher::KeyEquals {
+                selector: vec![
+                    "tasks".into(),
+                    "[]".into(),
+                    "runOptions".into(),
+                    "runOn".into()
+                ],
+                values: vec![Literal::Str("folderOpen".into())],
+                ignore_ascii_case: true,
+            }]
+        );
+        assert!(
+            ci.to_canonical_json()
+                .to_canonical()
+                .contains("\"ignore_ascii_case\":true")
+        );
+        assert!(
+            !entry
+                .to_canonical_json()
+                .to_canonical()
+                .contains("ignore_ascii_case")
         );
     }
 

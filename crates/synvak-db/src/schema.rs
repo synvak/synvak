@@ -165,6 +165,9 @@ pub enum Matcher {
         selector: Vec<String>,
         /// Accepted literal values.
         values: Vec<Literal>,
+        /// Compare string literals ASCII case-insensitively (default `false`).
+        #[serde(default)]
+        ignore_ascii_case: bool,
     },
     /// The selected map has a key named exactly one of `names`.
     KeyNameMatches {
