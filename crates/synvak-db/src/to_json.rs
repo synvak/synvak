@@ -89,9 +89,16 @@ fn matcher(m: &Matcher) -> Json {
             o.insert("selector", strs(selector));
             "key_exists"
         }
-        Matcher::KeyEquals { selector, values } => {
+        Matcher::KeyEquals {
+            selector,
+            values,
+            ignore_ascii_case,
+        } => {
             o.insert("selector", strs(selector));
             o.insert("values", Json::Arr(values.iter().map(literal).collect()));
+            if *ignore_ascii_case {
+                o.insert("ignore_ascii_case", Json::Bool(true));
+            }
             "key_equals"
         }
         Matcher::KeyNameMatches { selector, names } => {

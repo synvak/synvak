@@ -1,5 +1,6 @@
 //! Deterministic DoS budgets and per-blob JSON/JSONC memoization (ADR-0008 §2).
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -25,10 +26,36 @@ pub const MAX_FINDINGS: usize = 5_000;
 /// Maximum total unique JSON/JSONC bytes parsed per analysis run (32 MiB).
 pub const MAX_TOTAL_PARSED_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Static message attached to the synthetic `<repository>` truncation sentinel.
+const TRUNCATION_SENTINEL_MSG: &str = "findings exceed analysis reporting budget";
+
+/// Internal wrapper ordering findings by highest priority first:
+/// descending [`Severity`], then natural ascending [`Finding`] order
+/// (`signal_id`, `path`, ...). `BTreeSet::last()` is therefore the lowest-priority
+/// eviction candidate in `O(log MAX_FINDINGS)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PriorityFinding(Finding);
+
+impl Ord for PriorityFinding {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .0
+            .severity
+            .cmp(&self.0.severity)
+            .then_with(|| self.0.cmp(&other.0))
+    }
+}
+
+impl PartialOrd for PriorityFinding {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// Bounded, deterministic finding collector that caps memory and output size.
 #[derive(Clone, Debug, Default)]
 pub struct FindingSink {
-    findings: BTreeSet<Finding>,
+    findings: BTreeSet<PriorityFinding>,
     truncated: bool,
 }
 
@@ -54,17 +81,50 @@ impl FindingSink {
         self.truncated
     }
 
-    /// Inserts `finding` if under [`MAX_FINDINGS`]; otherwise marks truncation.
+    /// Marks the sink as truncated so [`Self::finish`] emits the `<repository>` sentinel.
+    pub(crate) const fn mark_truncated(&mut self) {
+        self.truncated = true;
+    }
+
+    /// Returns `true` if `finding` is the synthetic `<repository>` truncation sentinel.
+    pub(crate) fn is_truncation_sentinel(finding: &Finding) -> bool {
+        finding.signal_id.as_str() == SVK_UNANALYZED_FILE
+            && finding.path.as_bytes() == b"<repository>"
+            && finding.message == TRUNCATION_SENTINEL_MSG
+    }
+
+    /// Inserts `finding` if under [`MAX_FINDINGS`]; otherwise marks truncation
+    /// and evicts the lowest-priority finding (`(severity ASC, signal_id DESC, ...)`)
+    /// in `O(log MAX_FINDINGS)` when `finding` outranks it, making retention
+    /// completely order-independent across passes.
     pub fn insert(&mut self, finding: Finding) -> bool {
-        if self.findings.contains(&finding) {
+        let entry = PriorityFinding(finding);
+        if self.findings.contains(&entry) {
             return true;
         }
-        if self.findings.len() >= MAX_FINDINGS {
-            self.truncated = true;
-            return false;
+        if self.findings.len() < MAX_FINDINGS {
+            self.findings.insert(entry);
+            return true;
         }
-        self.findings.insert(finding);
-        true
+        self.truncated = true;
+        if self.findings.last().is_some_and(|worst| entry < *worst) {
+            self.findings.pop_last();
+            self.findings.insert(entry);
+            return true;
+        }
+        false
+    }
+
+    /// Inserts all findings, transferring any `<repository>` truncation sentinel
+    /// into [`Self::truncated`] without consuming a finding slot.
+    pub(crate) fn insert_prioritized(&mut self, findings: BTreeSet<Finding>) {
+        for finding in findings {
+            if Self::is_truncation_sentinel(&finding) {
+                self.truncated = true;
+            } else {
+                self.insert(finding);
+            }
+        }
     }
 
     /// Consumes the sink and appends a fail-closed `SVK9002` summary finding
@@ -74,17 +134,18 @@ impl FindingSink {
     ///
     /// Returns [`EngineError`] only if constructing the synthetic sentinel path
     /// fails (infallible for `<repository>`).
-    pub fn finish(mut self) -> Result<BTreeSet<Finding>, EngineError> {
+    pub fn finish(self) -> Result<BTreeSet<Finding>, EngineError> {
+        let mut out: BTreeSet<Finding> = self.findings.into_iter().map(|p| p.0).collect();
         if self.truncated {
             let sentinel = RepoPath::new(b"<repository>".to_vec())?;
-            self.findings.insert(simple_finding(
+            out.insert(simple_finding(
                 Severity::High,
                 SVK_UNANALYZED_FILE,
                 sentinel,
-                "findings exceed analysis reporting budget",
+                TRUNCATION_SENTINEL_MSG,
             ));
         }
-        Ok(self.findings)
+        Ok(out)
     }
 }
 

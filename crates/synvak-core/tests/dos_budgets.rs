@@ -6,18 +6,20 @@ use synvak_core::analyzers::budget::{
 use synvak_core::analyzers::heuristics::MAX_TIER2_READ_BYTES;
 use synvak_core::analyzers::indirection::indirection_findings;
 use synvak_core::analyzers::signals::{
-    SVK_AUTORUN_MATCH, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_UNANALYZED_FILE,
-    SVK_UNANALYZED_TREE_ENTRY,
+    SVK_AUTORUN_MATCH, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE,
+    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
 };
 use synvak_core::analyzers::snapshot::TreeSnapshot;
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
 use synvak_core::git::{
-    MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MemTreeStore, RawEntry, SkipReason, TreeIndex, walk,
+    MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MAX_TOTAL_TREE_BYTES, MemTreeStore, RawEntry, SkipReason,
+    TreeIndex, walk,
 };
+use synvak_core::output::MAX_SNIPPET_CHARS;
 use synvak_core::parsers::{
     JsonErrorKind, JsonMode, MAX_JSON_NODES, MAX_RECORDED_DUPLICATES, parse_json,
 };
-use synvak_core::{Severity, SignalId};
+use synvak_core::{EngineError, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
 
 #[test]
@@ -440,5 +442,280 @@ fn x25_shared_hostile_blob_is_bounded_and_fails_closed() {
             .iter()
             .filter(|f| f.signal_id == svk9002)
             .all(|f| f.severity == Severity::High)
+    );
+}
+
+/// Regression (#7): a deduplicated 1 MiB JSON blob with a ~512 KiB `::...`
+/// duplicate key across `MAX_FINDINGS` `**/composer.json` paths must retain
+/// bounded `<= MAX_SNIPPET_CHARS` snippets instead of ~10 GiB of escaped keys.
+#[test]
+fn svk5001_snippets_stay_bounded_on_deduplicated_huge_duplicate_key() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let key = ":".repeat(520_000);
+    let doc = format!(r#"{{"{key}":1,"{key}":2}}"#);
+    assert!(u64::try_from(doc.len()).expect("len") <= MAX_CONFIG_BYTES);
+    let blob = store.add_blob(doc.into_bytes());
+    let leaf = store.add_tree(vec![RawEntry {
+        name: b"composer.json".to_vec(),
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    let root = store.add_tree(
+        (0..MAX_FINDINGS)
+            .map(|i| RawEntry {
+                name: format!("d{i:05}").into_bytes(),
+                mode: 0o040_000,
+                id: leaf,
+            })
+            .collect(),
+    );
+
+    let rep = audit(
+        &store,
+        TreeRef {
+            id: &root,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    let svk5001 = SignalId::new(SVK_DUPLICATE_KEY).expect("svk");
+    let dups: Vec<_> = rep
+        .findings
+        .iter()
+        .filter(|f| f.signal_id == svk5001)
+        .collect();
+    assert_eq!(dups.len(), MAX_FINDINGS);
+    assert!(
+        dups.iter().all(|f| {
+            f.snippet
+                .as_ref()
+                .is_some_and(|s| s.as_str().chars().count() <= MAX_SNIPPET_CHARS)
+        }),
+        "every SVK5001 snippet must be bounded at creation time"
+    );
+}
+
+/// Regression (#6): Tier-2 `Low` floods past `MAX_FINDINGS` must never evict
+/// Tier-1 `SVK9003`, X25 `SVK1001`, or A7c `SVK5004` findings in `audit`/`diff`.
+#[test]
+fn engine_finding_sink_prioritizes_higher_severity_and_x25_a7c_over_low_flood() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let env_blob = store.add_blob(b"SECRET=1\n".to_vec());
+    let commit = store.add_blob(b"submodule-commit".to_vec());
+
+    // 1. Audit with `.vscode` gitlink (High SVK9003) + MAX_FINDINGS Low `.env`s.
+    let mut test_dirs = Vec::with_capacity(MAX_FINDINGS + 10);
+    for i in 0..(MAX_FINDINGS + 5) {
+        let leaf = store.add_tree(vec![RawEntry {
+            name: b".env".to_vec(),
+            mode: 0o100_644,
+            id: env_blob,
+        }]);
+        test_dirs.push(RawEntry {
+            name: format!("d{i:05}").into_bytes(),
+            mode: 0o040_000,
+            id: leaf,
+        });
+    }
+    let tests_root = store.add_tree(test_dirs);
+    let audit_root = store.add_tree(vec![
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o160_000,
+            id: commit,
+        },
+        RawEntry {
+            name: b"tests".to_vec(),
+            mode: 0o040_000,
+            id: tests_root,
+        },
+    ]);
+    let audited = audit(
+        &store,
+        TreeRef {
+            id: &audit_root,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    let svk9003 = SignalId::new(SVK_UNANALYZED_TREE_ENTRY).expect("svk");
+    assert!(
+        audited
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9003 && f.path.as_bytes() == b".vscode"),
+        "High SVK9003 on .vscode must not be evicted by Low flood"
+    );
+
+    // 2. Diff with modified X25 script (Medium SVK1001) + A7c file->symlink
+    // (High SVK5004) + MAX_FINDINGS new Low `.env` findings in `head`.
+    let pkg = store.add_blob(br#"{"scripts":{"postinstall":"sh run.sh"}}"#.to_vec());
+    let run_v1 = store.add_blob(b"echo v1\n".to_vec());
+    let run_v2 = store.add_blob(b"echo v2\n".to_vec());
+    let a_file = store.add_blob(b"hello\n".to_vec());
+    let link_target = store.add_blob(b"run.sh".to_vec());
+
+    let base = store.add_tree(vec![
+        RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: pkg,
+        },
+        RawEntry {
+            name: b"run.sh".to_vec(),
+            mode: 0o100_644,
+            id: run_v1,
+        },
+        RawEntry {
+            name: b"a.txt".to_vec(),
+            mode: 0o100_644,
+            id: a_file,
+        },
+    ]);
+    let head = store.add_tree(vec![
+        RawEntry {
+            name: b"package.json".to_vec(),
+            mode: 0o100_644,
+            id: pkg,
+        },
+        RawEntry {
+            name: b"run.sh".to_vec(),
+            mode: 0o100_644,
+            id: run_v2,
+        },
+        RawEntry {
+            name: b"a.txt".to_vec(),
+            mode: 0o120_000,
+            id: link_target,
+        },
+        RawEntry {
+            name: b"tests".to_vec(),
+            mode: 0o040_000,
+            id: tests_root,
+        },
+    ]);
+    let diffed = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("svk");
+    let svk5004 = SignalId::new(SVK_SUSPICIOUS_MODE).expect("svk");
+    assert!(
+        diffed
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk1001 && f.path.as_bytes() == b"run.sh"),
+        "X25 Medium SVK1001 must not be evicted by Low flood"
+    );
+    assert!(
+        diffed
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk5004 && f.path.as_bytes() == b"a.txt"),
+        "A7c High SVK5004 must not be evicted by Low flood"
+    );
+
+    // 3. Same-severity High flood: `.vscode/tasks.json` (High SVK1001) +
+    // MAX_FINDINGS + 5 escaping symlinks (High SVK5003). Within `High`,
+    // natural order (`SVK1001 < SVK5003`) must keep `.vscode/tasks.json`.
+    let tasks = store.add_blob(
+        br#"{"version":"2.0.0","tasks":[{"type":"shell","command":"echo synvak-fixture","runOptions":{"runOn":"folderOpen"}}]}"#.to_vec(),
+    );
+    let vscode = store.add_tree(vec![RawEntry {
+        name: b"tasks.json".to_vec(),
+        mode: 0o100_644,
+        id: tasks,
+    }]);
+    let escape_target = store.add_blob(b"../../etc".to_vec());
+    let mut high_flood = Vec::with_capacity(MAX_FINDINGS + 6);
+    high_flood.push(RawEntry {
+        name: b".vscode".to_vec(),
+        mode: 0o040_000,
+        id: vscode,
+    });
+    for i in 0..(MAX_FINDINGS + 5) {
+        high_flood.push(RawEntry {
+            name: format!("l{i:05}").into_bytes(),
+            mode: 0o120_000,
+            id: escape_target,
+        });
+    }
+    let flood_root = store.add_tree(high_flood);
+    let flood_rep = audit(
+        &store,
+        TreeRef {
+            id: &flood_root,
+            oid: "high-flood".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    assert!(
+        flood_rep.findings.iter().any(|f| {
+            f.signal_id == svk1001
+                && f.path.as_bytes() == b".vscode/tasks.json"
+                && f.db_entry_id.as_deref() == Some("ide.vscode.tasks-folder-open")
+        }),
+        "High SVK1001 must not be evicted by a High SVK5003 symlink flood"
+    );
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    assert!(
+        flood_rep
+            .findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"<repository>"),
+        "truncation sentinel must be retained alongside MAX_FINDINGS real findings"
+    );
+}
+
+/// Regression (#8): a binary DAG pointing 32,768 times to one ~64 MiB `TooLong`
+/// tree object (~2 TiB naive expansion) must fail closed on `MAX_TOTAL_TREE_BYTES`
+/// from header sizes after only a handful of reads.
+#[test]
+fn walk_caps_cumulative_tree_bytes_on_dag_amplified_huge_tree() {
+    let mut store = MemTreeStore::new();
+    let blob = store.add_blob(Vec::new());
+    let huge_name = vec![b'a'; 64 * 1024 * 1024 - 64];
+    let mut cur = store.add_tree(vec![RawEntry {
+        name: huge_name,
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    for _ in 0..15 {
+        cur = store.add_tree(vec![
+            RawEntry {
+                name: b"a".to_vec(),
+                mode: 0o040_000,
+                id: cur,
+            },
+            RawEntry {
+                name: b"b".to_vec(),
+                mode: 0o040_000,
+                id: cur,
+            },
+        ]);
+    }
+    store.reset_stats();
+
+    let err = walk(&store, Some(&cur)).expect_err("tree DAG bomb must fail closed");
+    assert_eq!(err, EngineError::MaxObjectBytesExceeded);
+    let max_huge_reads = MAX_TOTAL_TREE_BYTES / (64 * 1024 * 1024 - 64);
+    assert!(
+        store.tree_reads() <= 15 + max_huge_reads + 2,
+        "tree_size must stop reads before amplifying: {} reads",
+        store.tree_reads()
     );
 }

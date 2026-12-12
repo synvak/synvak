@@ -30,6 +30,7 @@ use crate::parsers::{JsonNode, JsonValue};
 ///         "runOn".into(),
 ///     ],
 ///     values: vec![Literal::Str("folderOpen".into())],
+///     ignore_ascii_case: true,
 /// };
 /// assert!(matches_json(&matcher, &doc.root));
 /// # Ok(())
@@ -42,9 +43,15 @@ pub fn matches_json(matcher: &Matcher, root: &JsonNode) -> bool {
         Matcher::KeyExists { selector } => {
             !selector.is_empty() && any_selected(root, selector, is_non_null_non_empty)
         }
-        Matcher::KeyEquals { selector, values } => {
+        Matcher::KeyEquals {
+            selector,
+            values,
+            ignore_ascii_case,
+        } => {
             !selector.is_empty()
-                && any_selected(root, selector, |node| matches_any_literal(node, values))
+                && any_selected(root, selector, |node| {
+                    matches_any_literal(node, values, *ignore_ascii_case)
+                })
         }
         Matcher::KeyNameMatches { selector, names } => {
             !selector.is_empty() && any_selected(root, selector, |node| has_key_name(node, names))
@@ -116,11 +123,17 @@ fn is_non_null_non_empty(node: &JsonNode) -> bool {
     }
 }
 
-fn matches_any_literal(node: &JsonNode, values: &[Literal]) -> bool {
+fn matches_any_literal(node: &JsonNode, values: &[Literal], ignore_ascii_case: bool) -> bool {
     values.iter().any(|lit| match (lit, &node.value) {
         (Literal::Bool(a), JsonValue::Bool(b)) => a == b,
         (Literal::Int(a), JsonValue::Int(b)) => a == b,
-        (Literal::Str(a), JsonValue::Str(b)) => a == b,
+        (Literal::Str(a), JsonValue::Str(b)) => {
+            if ignore_ascii_case {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        }
         _ => false,
     })
 }
@@ -201,26 +214,44 @@ mod tests {
         let task_match = Matcher::KeyEquals {
             selector: s(&["tasks", "[]", "runOptions", "runOn"]),
             values: vec![Literal::Str("folderOpen".into())],
+            ignore_ascii_case: false,
         };
         assert!(matches_json(&task_match, &root));
 
         let bool_match = Matcher::KeyEquals {
             selector: s(&["flags", "*"]),
             values: vec![Literal::Bool(true)],
+            ignore_ascii_case: false,
         };
         assert!(matches_json(&bool_match, &root));
 
         let int_match = Matcher::KeyEquals {
             selector: s(&["flags", "b"]),
             values: vec![Literal::Int(42)],
+            ignore_ascii_case: false,
         };
         assert!(matches_json(&int_match, &root));
 
         let miss = Matcher::KeyEquals {
             selector: s(&["flags", "b"]),
             values: vec![Literal::Int(99)],
+            ignore_ascii_case: false,
         };
         assert!(!matches_json(&miss, &root));
+
+        let mixed = parse(br#"{"runOn": "FolderOpen"}"#);
+        let exact = Matcher::KeyEquals {
+            selector: s(&["runOn"]),
+            values: vec![Literal::Str("folderOpen".into())],
+            ignore_ascii_case: false,
+        };
+        let folded = Matcher::KeyEquals {
+            selector: s(&["runOn"]),
+            values: vec![Literal::Str("folderOpen".into())],
+            ignore_ascii_case: true,
+        };
+        assert!(!matches_json(&exact, &mixed));
+        assert!(matches_json(&folded, &mixed));
     }
 
     #[test]
@@ -257,6 +288,7 @@ mod tests {
         let eq = Matcher::KeyEquals {
             selector: s(&["runOn"]),
             values: vec![Literal::Str("folderOpen".into())],
+            ignore_ascii_case: false,
         };
         assert!(matches_json(&eq, &shadowed));
     }

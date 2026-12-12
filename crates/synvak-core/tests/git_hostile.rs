@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gix::objs::{Kind, Write as _};
 use synvak_core::EngineError;
-use synvak_core::git::{Blob, GixId, GixTreeStore, MAX_TREE_ENTRIES, TreeStore};
+use synvak_core::git::{Blob, GixId, GixTreeStore, MAX_TREE_ENTRIES, TreeStore, walk};
 
 /// Creates an empty bare repository, ignoring the developer's git config.
 fn repo(name: &str, hash: gix::hash::Kind) -> (PathBuf, gix::Repository) {
@@ -545,5 +545,31 @@ fn worktree_file_at_objects_info_alternates_does_not_block_non_bare_repo() {
     assert_eq!(
         GixTreeStore::open(&dir).err(),
         Some(EngineError::GitAlternatesUnsupported)
+    );
+}
+
+#[test]
+fn gix_walk_caps_cumulative_tree_bytes_on_dag_bomb() {
+    let (dir, repo) = sha1_repo("tree_dag_bomb");
+    let blob = write(&repo, Kind::Blob, b"x");
+    let huge_name = vec![b'a'; 16 * 1024 * 1024];
+    let mut cur = write(
+        &repo,
+        Kind::Tree,
+        &raw_tree(&[(b"100644", &huge_name, blob)]),
+    );
+    // 2^5 = 32 paths * 16 MiB = 512 MiB > MAX_TOTAL_TREE_BYTES (256 MiB).
+    for _ in 0..5 {
+        cur = write(
+            &repo,
+            Kind::Tree,
+            &raw_tree(&[(b"40000", b"a", cur), (b"40000", b"b", cur)]),
+        );
+    }
+    let store = GixTreeStore::open(&dir).expect("open");
+    let root = id(&store, cur);
+    assert_eq!(
+        walk(&store, Some(&root)),
+        Err(EngineError::MaxObjectBytesExceeded)
     );
 }

@@ -217,6 +217,14 @@ fn find_error(err: &gix::Error) -> EngineError {
 impl TreeStore for GixTreeStore {
     type Id = GixId;
 
+    fn tree_size(&self, id: &GixId) -> Result<u64, EngineError> {
+        let (kind, size) = self.header(id)?;
+        if kind != Kind::Tree {
+            return Err(EngineError::InvalidGitObject);
+        }
+        Ok(size)
+    }
+
     fn read_tree(
         &self,
         id: &GixId,

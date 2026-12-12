@@ -41,6 +41,14 @@ pub trait TreeStore {
     /// Object id type of this store.
     type Id: Clone + Ord + fmt::Debug;
 
+    /// Returns the declared byte size of a tree object without inflating its body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::MissingGitObject`] if `id` does not exist and
+    /// [`EngineError::InvalidGitObject`] if it is not a tree.
+    fn tree_size(&self, id: &Self::Id) -> Result<u64, EngineError>;
+
     /// Returns the entries of one tree object, one level only, in stored order.
     ///
     /// # Errors

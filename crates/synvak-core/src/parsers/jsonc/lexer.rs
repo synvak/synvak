@@ -172,8 +172,13 @@ impl<'a> Lexer<'a> {
             match self.peek_at(1) {
                 Some(b'/') => {
                     self.advance_ascii(2);
+                    // VS Code breaks `//` on U+2028/U+2029 while node-jsonc-parser
+                    // does not; fail closed so neither dialect can hide a payload.
                     while !matches!(self.peek(), None | Some(b'\n' | b'\r')) {
-                        self.bump_char();
+                        let span = self.span();
+                        if matches!(self.bump_char(), Some('\u{2028}' | '\u{2029}')) {
+                            return Err(JsonError::new(JsonErrorKind::UnexpectedToken, span));
+                        }
                     }
                 }
                 Some(b'*') => self.skip_block_comment()?,
