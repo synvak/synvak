@@ -5,9 +5,9 @@
 //! gitlink) produced zero findings, although a recursive submodule checkout
 //! fills it with another repository's autorun configs.
 
-use synvak_core::analyzers::signals::SVK_UNANALYZED_TREE_ENTRY;
-use synvak_core::git::{MemId, MemTreeStore, RawEntry};
-use synvak_core::{Report, SignalId, TreeRef, audit, diff};
+use synvak_core::analyzers::signals::{SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_TREE_ENTRY};
+use synvak_core::git::{MemId, MemTreeStore, RawEntry, Resolution, TreeIndex, walk};
+use synvak_core::{RepoPath, Report, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
 
 const REG: u16 = 0o100_644;
@@ -248,4 +248,44 @@ fn gitlink_inside_projected_catalog_directory_fails_closed() {
         let rep = run_audit(&store, root);
         assert!(has_svk9003(&rep, b".devcontainer/app"), "{app:?}: {rep:?}");
     }
+}
+
+#[test]
+fn symlink_escaping_through_gitlink_dot_dot_emits_svk5003_while_child_dot_dot_stays_gitlink() {
+    let mut store = MemTreeStore::new();
+    let root = tree(
+        &mut store,
+        &["sub"],
+        &[
+            ("escape", "sub/../../etc/passwd"),
+            ("git_escape", "sub/../.git/hooks/post-checkout"),
+            ("to_root", "sub/./.."),
+            ("child_dotdot", "sub/x/.."),
+        ],
+    );
+    let w = walk(&store, Some(&root)).expect("walk");
+    let idx = TreeIndex::from_walk(&store, &w).expect("index");
+    let p = |s: &str| RepoPath::new(s.as_bytes().to_vec()).expect("path");
+    assert_eq!(idx.resolve(&p("escape")), Resolution::Outside);
+    assert_eq!(idx.resolve(&p("git_escape")), Resolution::Outside);
+    assert_eq!(idx.resolve(&p("to_root")), Resolution::Root);
+    // `sub/x/..` enters `x` inside the submodule, which could be a symlink.
+    assert_eq!(idx.resolve(&p("child_dotdot")), Resolution::EntersGitlink);
+
+    let rep = run_audit(&store, root);
+    let svk5003 = SignalId::new(SVK_SYMLINK_ANOMALY).expect("svk");
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id == svk5003 && f.path.as_bytes() == b"escape"),
+        "sub/../../etc/passwd must emit SVK5003: {:?}",
+        rep.findings
+    );
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id == svk5003 && f.path.as_bytes() == b"git_escape"),
+        "sub/../.git/... must emit SVK5003: {:?}",
+        rep.findings
+    );
 }

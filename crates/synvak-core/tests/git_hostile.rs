@@ -375,3 +375,60 @@ fn replace_refs_cannot_spoof_blobs_or_trees() {
         "audit() must still detect pkg.npm.install-scripts despite refs/replace/"
     );
 }
+
+#[test]
+fn refs_namespace_in_local_config_cannot_redirect_refs() {
+    let (dir, repo) = sha1_repo("refs_namespace");
+    let evil_blob = write(
+        &repo,
+        Kind::Blob,
+        br#"{"name":"x","scripts":{"postinstall":"echo synvak-fixture"}}"#,
+    );
+    let evil_tree = write(
+        &repo,
+        Kind::Tree,
+        &raw_tree(&[(b"100644", b"package.json", evil_blob)]),
+    );
+    let empty_tree = write(&repo, Kind::Tree, &[]);
+    let mk_commit = |tree_oid: gix::ObjectId| {
+        let body = format!("tree {tree_oid}\nauthor a <a> 0 +0000\ncommitter a <a> 0 +0000\n\nm\n");
+        write(&repo, Kind::Commit, body.as_bytes())
+    };
+    let evil_commit = mk_commit(evil_tree);
+    let clean_commit = mk_commit(empty_tree);
+
+    fs::create_dir_all(dir.join("refs/heads")).expect("refs/heads");
+    fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    fs::write(dir.join("refs/heads/main"), format!("{evil_commit}\n")).expect("main");
+
+    let ns = dir.join("refs/namespaces/clean");
+    fs::create_dir_all(ns.join("refs/heads")).expect("ns refs/heads");
+    fs::write(ns.join("HEAD"), "ref: refs/heads/main\n").expect("ns HEAD");
+    fs::write(ns.join("refs/heads/main"), format!("{clean_commit}\n")).expect("ns main");
+
+    let mut cfg = fs::read_to_string(dir.join("config")).expect("read config");
+    cfg.push_str("\n[gitoxide \"core\"]\n\trefsNamespace = clean\n");
+    fs::write(dir.join("config"), cfg).expect("write config");
+
+    let store = GixTreeStore::open(&dir).expect("open");
+    assert_eq!(store.resolve_rev("HEAD"), Ok(id(&store, evil_commit)));
+    assert_eq!(store.resolve_rev("main"), Ok(id(&store, evil_commit)));
+    assert_eq!(
+        store.resolve_rev("refs/heads/main"),
+        Ok(id(&store, evil_commit))
+    );
+}
+
+#[test]
+fn broken_alternates_file_still_reports_alternates_unsupported() {
+    let (alt, _) = sha1_repo("broken_alternates");
+    fs::write(
+        alt.join("objects/info/alternates"),
+        b"/nonexistent/synvak-alternates-target\n",
+    )
+    .expect("alternates");
+    assert_eq!(
+        GixTreeStore::open(&alt).err(),
+        Some(EngineError::GitAlternatesUnsupported)
+    );
+}
