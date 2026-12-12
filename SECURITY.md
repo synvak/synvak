@@ -20,7 +20,7 @@
 
 ## Trust Boundaries (`watch` & CI)
 
-- `synvak watch` (planned for `v0.2.0`) stores trusted state outside `.git/` with `0600` permissions and defends against **remote repository drift** across `git pull`.
+- `synvak watch` (planned for `v0.2.x`–`v0.3.0`) stores trusted state outside `.git/` with `0600` permissions and defends against **remote repository drift** across `git pull`.
 - Local git hooks cannot stop a rogue process running with the user's own OS permissions. Enforcing guarantees against compromised local environments or untrusted PRs requires **remote CI Required Status Checks** on protected branches (`main`).
 
 ## Supply Chain & Releases
