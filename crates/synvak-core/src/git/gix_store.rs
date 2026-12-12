@@ -11,7 +11,10 @@ use std::path::Path;
 use gix::hash::Kind as HashKind;
 use gix::objs::Kind;
 
+mod alternates;
 mod refs;
+
+use self::alternates::{check_no_alternates, precheck_alternates};
 
 use super::store::{Blob, RawEntry, TreeStore};
 use super::tree_parse::parse_tree;
@@ -74,18 +77,20 @@ impl GixTreeStore {
     /// # }
     /// ```
     pub fn open(path: &Path) -> Result<Self, EngineError> {
+        // Check alternates BEFORE `gix::open_opts` so `gix_odb` never eagerly
+        // reads `objects/info/alternates`, probes host directories, or hangs on
+        // a FIFO before we fail closed with `GitAlternatesUnsupported`.
+        precheck_alternates(path)?;
         // `Options::isolated()` leaves `core.useReplaceRefs=true`, honors
-        // repo-local `gitoxide.core.refsNamespace` / `protectWindows`, omits
-        // `allocLimit` under `Trust::Full`, and eagerly resolves alternates
-        // unless object-store slots are bounded explicitly.
-        let opts = gix::open::Options::isolated()
-            .object_store_slots(gix::odb::store::init::Slots::Given(32))
-            .config_overrides([
-                String::from("core.useReplaceRefs=false"),
-                String::from("gitoxide.core.protectWindows=false"),
-                format!("gitoxide.objects.allocLimit={MAX_OBJECT_BYTES}"),
-                format!("gitoxide.objects.cacheLimit={MAX_OBJECT_CACHE_BYTES}"),
-            ]);
+        // repo-local `gitoxide.core.refsNamespace` / `protectWindows`, and
+        // omits `allocLimit` under `Trust::Full`. Override explicitly and keep
+        // default dynamic object-store slots so repos with >32 packs work.
+        let opts = gix::open::Options::isolated().config_overrides([
+            String::from("core.useReplaceRefs=false"),
+            String::from("gitoxide.core.protectWindows=true"),
+            format!("gitoxide.objects.allocLimit={MAX_OBJECT_BYTES}"),
+            format!("gitoxide.objects.cacheLimit={MAX_OBJECT_CACHE_BYTES}"),
+        ]);
         let mut repo = gix::open_opts(path, opts).map_err(|_| EngineError::IoFailure)?;
         // Never allow repo-local `gitoxide.core.refsNamespace` to redirect refs
         // away from what `git` resolves.
@@ -93,8 +98,7 @@ impl GixTreeStore {
         if repo.object_hash() != HashKind::Sha1 {
             return Err(EngineError::Sha256RepoUnsupported);
         }
-        // Check alternates before reading any objects; `Slots::Given` kept
-        // `open_opts` from opening `objects/info/alternates` first.
+        // Defense in depth after `open_opts` resolved the real common objects dir.
         let alternates = repo
             .objects
             .store_ref()
@@ -191,17 +195,6 @@ impl GixTreeStore {
             return Err(EngineError::InvalidGitObject);
         }
         Ok(object.detach().data)
-    }
-}
-
-// Only a clear "not found" means no alternates; any other failure to check
-// (permissions, a symlink loop, a file in the path) fails closed. Today gix
-// itself fails to open such a repository first, so this is defense in depth.
-fn check_no_alternates(path: &Path) -> Result<(), EngineError> {
-    match path.symlink_metadata() {
-        Ok(_) => Err(EngineError::GitAlternatesUnsupported),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(EngineError::IoFailure),
     }
 }
 

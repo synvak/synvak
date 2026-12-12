@@ -278,3 +278,71 @@ fn diff_catches_dangling_catalog_link_weaponized_by_colliding_sibling_dir() {
     );
     assert!(has(&rep, SVK_CASE_COLLISION, b"SCRIPTS", |_| true));
 }
+
+#[test]
+fn diff_subtracts_untouched_preexisting_colliding_dirs_but_flags_changed_ones() {
+    let mut store = MemTreeStore::new();
+    let a = store.add_blob(b"a\n".to_vec());
+    let b = store.add_blob(b"b\n".to_vec());
+    let r1 = store.add_blob(b"v1\n".to_vec());
+    let r2 = store.add_blob(b"v2\n".to_vec());
+
+    let docs_upper = store.add_tree(vec![entry("a.md", REG, a)]);
+    let docs_lower = store.add_tree(vec![entry("b.md", REG, b)]);
+    let docs_lower_v2 = store.add_tree(vec![entry("b.md", REG, b), entry("c.md", REG, r2)]);
+
+    let base = store.add_tree(vec![
+        entry("Docs", DIR, docs_upper),
+        entry("docs", DIR, docs_lower),
+        entry("README.md", REG, r1),
+    ]);
+    let head_readme_only = store.add_tree(vec![
+        entry("Docs", DIR, docs_upper),
+        entry("docs", DIR, docs_lower),
+        entry("README.md", REG, r2),
+    ]);
+    let head_docs_edited = store.add_tree(vec![
+        entry("Docs", DIR, docs_upper),
+        entry("docs", DIR, docs_lower_v2),
+        entry("README.md", REG, r1),
+    ]);
+
+    let db = Db::embedded().expect("db");
+    let quiet = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head_readme_only,
+            oid: "head1".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        quiet.findings.is_empty(),
+        "untouched pre-existing Docs/docs must not fail unrelated PRs: {:?}",
+        quiet.findings
+    );
+
+    let loud = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head_docs_edited,
+            oid: "head2".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        has(&loud, SVK_CASE_COLLISION, b"docs", |_| true),
+        "editing a colliding directory must still emit SVK5002: {:?}",
+        loud.findings
+    );
+}

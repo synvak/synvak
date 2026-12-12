@@ -432,3 +432,91 @@ fn broken_alternates_file_still_reports_alternates_unsupported() {
         Some(EngineError::GitAlternatesUnsupported)
     );
 }
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h = gix::hash::hasher(gix::hash::Kind::Sha1);
+    h.update(data);
+    let digest = h.try_finalize().expect("sha1");
+    digest.as_bytes().try_into().expect("20 bytes")
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
+}
+
+/// Writes a valid v2 packfile + v2 index holding a single small blob (`<= 15` bytes).
+fn write_single_blob_pack(pack_dir: &Path, content: &[u8]) -> gix::ObjectId {
+    assert!(content.len() <= 15);
+    let mut loose = format!("blob {}\0", content.len()).into_bytes();
+    loose.extend_from_slice(content);
+    let oid_bytes = sha1(&loose);
+
+    // Packfile: header + 1 OBJ_BLOB entry + pack SHA-1 trailer.
+    let mut pack = Vec::new();
+    pack.extend_from_slice(b"PACK");
+    pack.extend_from_slice(&2u32.to_be_bytes());
+    pack.extend_from_slice(&1u32.to_be_bytes());
+    let entry_start = pack.len();
+    pack.push((3u8 << 4) | u8::try_from(content.len()).expect("<= 15"));
+    let mut z =
+        gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::BEST_SPEED);
+    z.write_all(content).expect("deflate");
+    z.flush().expect("flush");
+    pack.extend_from_slice(&z.into_inner());
+    let crc = crc32(&pack[entry_start..]);
+    let pack_sha = sha1(&pack);
+    pack.extend_from_slice(&pack_sha);
+
+    // v2 index: magic, version, 256-entry fanout, oid, crc32, offset, pack sha, idx sha.
+    let mut idx = Vec::new();
+    idx.extend_from_slice(b"\xfftOc");
+    idx.extend_from_slice(&2u32.to_be_bytes());
+    for byte in 0u16..256 {
+        let count: u32 = if byte >= u16::from(oid_bytes[0]) {
+            1
+        } else {
+            0
+        };
+        idx.extend_from_slice(&count.to_be_bytes());
+    }
+    idx.extend_from_slice(&oid_bytes);
+    idx.extend_from_slice(&crc.to_be_bytes());
+    idx.extend_from_slice(&12u32.to_be_bytes());
+    idx.extend_from_slice(&pack_sha);
+    let idx_sha = sha1(&idx);
+    idx.extend_from_slice(&idx_sha);
+
+    let hex = gix::ObjectId::from(pack_sha).to_string();
+    fs::create_dir_all(pack_dir).expect("pack dir");
+    fs::write(pack_dir.join(format!("pack-{hex}.pack")), pack).expect("pack");
+    fs::write(pack_dir.join(format!("pack-{hex}.idx")), idx).expect("idx");
+    gix::ObjectId::from(oid_bytes)
+}
+
+#[test]
+fn repositories_with_more_than_32_packfiles_open_and_read_objects() {
+    let (dir, _) = sha1_repo("many_packs");
+    let pack_dir = dir.join("objects/pack");
+    let mut oids = Vec::new();
+    for i in 0..35u8 {
+        let payload = format!("pack-{i:02}\n");
+        oids.push((
+            write_single_blob_pack(&pack_dir, payload.as_bytes()),
+            payload,
+        ));
+    }
+    let store = GixTreeStore::open(&dir).expect("open 35-pack repo");
+    for (oid, expected) in oids {
+        assert_eq!(
+            store.read_blob(&id(&store, oid), 64),
+            Ok(Blob::Full(expected.into_bytes()))
+        );
+    }
+}

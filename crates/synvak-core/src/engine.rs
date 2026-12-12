@@ -265,6 +265,7 @@ fn same_resolved_target<Id: Clone + Ord>(
                     Resolution::Outside | Resolution::Dangling | Resolution::InvalidTarget
                 ) && base.index.resolve_with_budget(path, base_resolve) == h_res
             }
+            (None, None) => base.same_plain_dir_subtree(head, path),
             _ => false,
         },
         _ => false,
