@@ -4,7 +4,9 @@
 mod virtual_paths;
 
 use crate::error::EngineError;
-use crate::git::{Resolution, ResolveBudget, TreeIndex, TreeStore, Walk, WalkEntry, walk};
+use crate::git::{
+    EntryKind, Resolution, ResolveBudget, TreeIndex, TreeStore, Walk, WalkEntry, walk,
+};
 use crate::path::RepoPath;
 
 /// A metadata-only walk of one tree plus its symlink index.
@@ -37,6 +39,47 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             .binary_search_by(|e| e.path.cmp(path))
             .ok()
             .and_then(|i| self.walk.entries.get(i))
+    }
+
+    /// Returns `true` when `path` is a non-empty plain directory (no symlinks,
+    /// gitlinks, unknown modes, or skipped entries under `path/`) whose walked
+    /// entries are byte-for-byte identical in both snapshots.
+    ///
+    /// Used by `diff` so pre-existing colliding directories (`Docs/` + `docs/`)
+    /// do not keep firing `SVK5002` when untouched, while any addition, edit,
+    /// or non-regular entry under the directory still alerts.
+    pub(crate) fn same_plain_dir_subtree(&self, other: &Self, path: &RepoPath) -> bool
+    where
+        Id: PartialEq,
+    {
+        let mut prefix = Vec::with_capacity(path.as_bytes().len() + 1);
+        prefix.extend_from_slice(path.as_bytes());
+        prefix.push(b'/');
+        let a = self.dir_entries(&prefix);
+        let b = other.dir_entries(&prefix);
+        let has_skipped = |snap: &Self| {
+            snap.walk
+                .skipped
+                .iter()
+                .any(|s| s.path == path.as_bytes() || s.path.starts_with(&prefix))
+        };
+        !a.is_empty()
+            && a == b
+            && !has_skipped(self)
+            && !has_skipped(other)
+            && a.iter()
+                .all(|e| matches!(e.kind, EntryKind::Regular | EntryKind::Executable))
+    }
+
+    fn dir_entries(&self, prefix: &[u8]) -> &[WalkEntry<Id>] {
+        let start = self
+            .walk
+            .entries
+            .partition_point(|e| e.path.as_bytes() < prefix);
+        let end = self.walk.entries[start..]
+            .partition_point(|e| e.path.as_bytes().starts_with(prefix))
+            + start;
+        &self.walk.entries[start..end]
     }
 
     /// Follows symlinks from `path` and returns the regular or executable

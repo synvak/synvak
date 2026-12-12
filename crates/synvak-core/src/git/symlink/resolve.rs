@@ -150,6 +150,12 @@ impl TreeIndex {
                     Fold::None => {}
                 }
             }
+            // A component whose `(parent, lower_name)` collides with a
+            // directory merges unpredictably on APFS/NTFS: fail closed before
+            // exact lookup or symlink projection can pick one sibling.
+            if self.ambiguous_dirs.contains(&key) {
+                return Resolution::CaseAmbiguous;
+            }
             // `key` grows one segment at a time, even after a link jump, so any
             // path at or below a too-deep directory passes through its key first.
             if self.too_deep.contains(&key) {
@@ -195,11 +201,25 @@ impl TreeIndex {
                     }
                     return Resolution::Unanalyzed;
                 }
-                Some(StoredNode::Gitlink) if !pending.is_empty() => {
-                    return Resolution::EntersGitlink;
+                Some(StoredNode::Gitlink) => {
+                    // Git always materializes a gitlink as a real directory, so
+                    // an immediate `..` (after `.`/empty segments) ascends to
+                    // its parent, while any child name (`sub/x` or `sub/x/..`)
+                    // enters unwalked submodule contents.
+                    while matches!(pending.front().copied(), Some(b"" | b".")) {
+                        if !budget.consume_one() {
+                            return Resolution::Unanalyzed;
+                        }
+                        pending.pop_front();
+                    }
+                    if let Some(&next) = pending.front()
+                        && next != b".."
+                    {
+                        return Resolution::EntersGitlink;
+                    }
                 }
                 Some(StoredNode::Leaf) if !pending.is_empty() => return Resolution::Dangling,
-                Some(StoredNode::Leaf | StoredNode::Gitlink) => {}
+                Some(StoredNode::Leaf) => {}
                 None if self.dirs.contains(&key) => {}
                 None => return Resolution::Dangling,
             }

@@ -48,6 +48,45 @@ impl TreeIndex {
         }
     }
 
+    /// Precomputes every entry path sharing an ASCII-lowercased name in the
+    /// same parent with at least one directory (`dirs` or `too_deep`).
+    ///
+    /// On case-insensitive hosts (macOS APFS, Windows NTFS), colliding
+    /// directories merge or overwrite siblings, so traversing any of these
+    /// paths must fail closed with [`super::Resolution::CaseAmbiguous`].
+    pub(super) fn compute_ambiguous_dirs(&mut self) {
+        self.ambiguous_dirs.clear();
+        for ((parent, _), names) in &self.folded {
+            if names.len() < 2 {
+                continue;
+            }
+            let full_paths: Vec<Vec<u8>> = names
+                .iter()
+                .map(|name| {
+                    let mut full = Vec::with_capacity(parent.len() + 1 + name.len());
+                    if !parent.is_empty() {
+                        full.extend_from_slice(parent);
+                        full.push(b'/');
+                    }
+                    full.extend_from_slice(name);
+                    full
+                })
+                .collect();
+            if full_paths
+                .iter()
+                .any(|p| self.dirs.contains(p) || self.too_deep.contains(p))
+            {
+                self.ambiguous_dirs.extend(full_paths);
+            }
+        }
+    }
+
+    /// Returns all entry paths participating in a directory-level ASCII case
+    /// collision (e.g. `payload` and `Payload`), sorted deterministically.
+    pub(crate) fn ambiguous_dirs(&self) -> impl Iterator<Item = &[u8]> {
+        self.ambiguous_dirs.iter().map(Vec::as_slice)
+    }
+
     /// Returns `true` when `key` is a walked entry, directory, or skipped
     /// too-deep directory, i.e. exact lookup needs no folding.
     pub(super) fn exists(&self, key: &[u8]) -> bool {

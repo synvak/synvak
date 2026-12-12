@@ -1,5 +1,6 @@
 //! Single-tree deterministic analyzer connecting git walks, symlinks, parsers, and `synvak-db`.
 
+mod collisions;
 pub(crate) mod gitlink;
 mod symlink;
 
@@ -8,13 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use synvak_db::Db;
 use synvak_db::schema::{Entry, Format, Matcher};
 
+use self::collisions::record_case_collisions;
 use self::symlink::{analyze_projected_catalog, analyze_symlink};
 use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_FILE};
 use super::glob::matches_glob;
 use super::heuristics::{PemCache, sensitive_filename_finding_cached};
 use super::signals::{
-    SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_UNANALYZED_FILE,
-    SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding, simple_finding,
+    SVK_DUPLICATE_KEY, SVK_SUSPICIOUS_MODE, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
+    entry_finding, located_finding, simple_finding,
 };
 use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
@@ -168,7 +170,7 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
         }
     }
     if !findings.is_truncated() {
-        record_case_collisions(&walk_res.entries, &mut findings);
+        record_case_collisions(&walk_res.entries, index, &mut findings);
     }
 
     Ok(TreeAnalysis {
@@ -304,33 +306,6 @@ fn has_config_format(entries: &[&Entry]) -> bool {
             Format::Json | Format::Jsonc | Format::Yaml | Format::Toml | Format::Ini
         )
     })
-}
-
-fn record_case_collisions<Id>(entries: &[WalkEntry<Id>], findings: &mut FindingSink) {
-    let mut buckets: BTreeMap<Vec<u8>, Vec<&RepoPath>> = BTreeMap::new();
-    for entry in entries {
-        let lower: Vec<u8> = entry
-            .path
-            .as_bytes()
-            .iter()
-            .map(u8::to_ascii_lowercase)
-            .collect();
-        buckets.entry(lower).or_default().push(&entry.path);
-    }
-    for paths in buckets.values() {
-        if paths.len() >= 2 {
-            for path in paths {
-                if !findings.insert(simple_finding(
-                    Severity::High,
-                    SVK_CASE_COLLISION,
-                    (*path).clone(),
-                    "ASCII case collision with another repository path",
-                )) {
-                    return;
-                }
-            }
-        }
-    }
 }
 
 fn skipped_finding(skipped: &Skipped) -> Result<Finding, EngineError> {

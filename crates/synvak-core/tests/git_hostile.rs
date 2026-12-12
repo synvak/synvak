@@ -377,6 +377,178 @@ fn replace_refs_cannot_spoof_blobs_or_trees() {
 }
 
 #[test]
+fn refs_namespace_in_local_config_cannot_redirect_refs() {
+    let (dir, repo) = sha1_repo("refs_namespace");
+    let evil_blob = write(
+        &repo,
+        Kind::Blob,
+        br#"{"name":"x","scripts":{"postinstall":"echo synvak-fixture"}}"#,
+    );
+    let evil_tree = write(
+        &repo,
+        Kind::Tree,
+        &raw_tree(&[(b"100644", b"package.json", evil_blob)]),
+    );
+    let empty_tree = write(&repo, Kind::Tree, &[]);
+    let mk_commit = |tree_oid: gix::ObjectId| {
+        let body = format!("tree {tree_oid}\nauthor a <a> 0 +0000\ncommitter a <a> 0 +0000\n\nm\n");
+        write(&repo, Kind::Commit, body.as_bytes())
+    };
+    let evil_commit = mk_commit(evil_tree);
+    let clean_commit = mk_commit(empty_tree);
+
+    fs::create_dir_all(dir.join("refs/heads")).expect("refs/heads");
+    fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    fs::write(dir.join("refs/heads/main"), format!("{evil_commit}\n")).expect("main");
+
+    let ns = dir.join("refs/namespaces/clean");
+    fs::create_dir_all(ns.join("refs/heads")).expect("ns refs/heads");
+    fs::write(ns.join("HEAD"), "ref: refs/heads/main\n").expect("ns HEAD");
+    fs::write(ns.join("refs/heads/main"), format!("{clean_commit}\n")).expect("ns main");
+
+    let mut cfg = fs::read_to_string(dir.join("config")).expect("read config");
+    cfg.push_str("\n[gitoxide \"core\"]\n\trefsNamespace = clean\n");
+    fs::write(dir.join("config"), cfg).expect("write config");
+
+    let store = GixTreeStore::open(&dir).expect("open");
+    assert_eq!(store.resolve_rev("HEAD"), Ok(id(&store, evil_commit)));
+    assert_eq!(store.resolve_rev("main"), Ok(id(&store, evil_commit)));
+    assert_eq!(
+        store.resolve_rev("refs/heads/main"),
+        Ok(id(&store, evil_commit))
+    );
+}
+
+#[test]
+fn broken_alternates_file_still_reports_alternates_unsupported() {
+    let (alt, _) = sha1_repo("broken_alternates");
+    fs::write(
+        alt.join("objects/info/alternates"),
+        b"/nonexistent/synvak-alternates-target\n",
+    )
+    .expect("alternates");
+    assert_eq!(
+        GixTreeStore::open(&alt).err(),
+        Some(EngineError::GitAlternatesUnsupported)
+    );
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h = gix::hash::hasher(gix::hash::Kind::Sha1);
+    h.update(data);
+    let digest = h.try_finalize().expect("sha1");
+    digest.as_bytes().try_into().expect("20 bytes")
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
+}
+
+/// Writes a valid v2 packfile + v2 index holding a single small blob (`<= 15` bytes).
+fn write_single_blob_pack(pack_dir: &Path, content: &[u8]) -> gix::ObjectId {
+    assert!(content.len() <= 15);
+    let mut loose = format!("blob {}\0", content.len()).into_bytes();
+    loose.extend_from_slice(content);
+    let oid_bytes = sha1(&loose);
+
+    // Packfile: header + 1 OBJ_BLOB entry + pack SHA-1 trailer.
+    let mut pack = Vec::new();
+    pack.extend_from_slice(b"PACK");
+    pack.extend_from_slice(&2u32.to_be_bytes());
+    pack.extend_from_slice(&1u32.to_be_bytes());
+    let entry_start = pack.len();
+    pack.push((3u8 << 4) | u8::try_from(content.len()).expect("<= 15"));
+    let mut z =
+        gix::zlib::stream::deflate::Write::new(Vec::new(), gix::zlib::Compression::BEST_SPEED);
+    z.write_all(content).expect("deflate");
+    z.flush().expect("flush");
+    pack.extend_from_slice(&z.into_inner());
+    let crc = crc32(&pack[entry_start..]);
+    let pack_sha = sha1(&pack);
+    pack.extend_from_slice(&pack_sha);
+
+    // v2 index: magic, version, 256-entry fanout, oid, crc32, offset, pack sha, idx sha.
+    let mut idx = Vec::new();
+    idx.extend_from_slice(b"\xfftOc");
+    idx.extend_from_slice(&2u32.to_be_bytes());
+    for byte in 0u16..256 {
+        let count: u32 = if byte >= u16::from(oid_bytes[0]) {
+            1
+        } else {
+            0
+        };
+        idx.extend_from_slice(&count.to_be_bytes());
+    }
+    idx.extend_from_slice(&oid_bytes);
+    idx.extend_from_slice(&crc.to_be_bytes());
+    idx.extend_from_slice(&12u32.to_be_bytes());
+    idx.extend_from_slice(&pack_sha);
+    let idx_sha = sha1(&idx);
+    idx.extend_from_slice(&idx_sha);
+
+    let hex = gix::ObjectId::from(pack_sha).to_string();
+    fs::create_dir_all(pack_dir).expect("pack dir");
+    fs::write(pack_dir.join(format!("pack-{hex}.pack")), pack).expect("pack");
+    fs::write(pack_dir.join(format!("pack-{hex}.idx")), idx).expect("idx");
+    gix::ObjectId::from(oid_bytes)
+}
+
+#[test]
+fn repositories_with_more_than_32_packfiles_open_and_read_objects() {
+    let (dir, _) = sha1_repo("many_packs");
+    let pack_dir = dir.join("objects/pack");
+    let mut oids = Vec::new();
+    for i in 0..35u8 {
+        let payload = format!("pack-{i:02}\n");
+        oids.push((
+            write_single_blob_pack(&pack_dir, payload.as_bytes()),
+            payload,
+        ));
+    }
+    let store = GixTreeStore::open(&dir).expect("open 35-pack repo");
+    for (oid, expected) in oids {
+        assert_eq!(
+            store.read_blob(&id(&store, oid), 64),
+            Ok(Blob::Full(expected.into_bytes()))
+        );
+    }
+}
+
+#[test]
+fn worktree_file_at_objects_info_alternates_does_not_block_non_bare_repo() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("git_hostile")
+        .join("worktree_objects_info_alternates");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _repo = gix::init(&dir).expect("init non-bare repo");
+
+    // A regular tracked file at `objects/info/alternates` in the worktree must
+    // not be confused with bare-repo git alternates.
+    fs::create_dir_all(dir.join("objects/info")).expect("worktree objects/info");
+    fs::write(dir.join("objects/info/alternates"), b"harmless\n").expect("worktree file");
+    assert!(
+        GixTreeStore::open(&dir).is_ok(),
+        "worktree objects/info/alternates must not trigger GitAlternatesUnsupported"
+    );
+
+    // Real alternates inside `.git/objects/info/alternates` still fail closed.
+    fs::create_dir_all(dir.join(".git/objects/info")).expect("git objects/info");
+    fs::write(dir.join(".git/objects/info/alternates"), b"/nonexistent\n").expect("real alt");
+    assert_eq!(
+        GixTreeStore::open(&dir).err(),
+        Some(EngineError::GitAlternatesUnsupported)
+    );
+}
+
+#[test]
 fn gix_walk_caps_cumulative_tree_bytes_on_dag_bomb() {
     let (dir, repo) = sha1_repo("tree_dag_bomb");
     let blob = write(&repo, Kind::Blob, b"x");

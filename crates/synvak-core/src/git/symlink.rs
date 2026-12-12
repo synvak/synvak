@@ -100,6 +100,10 @@ pub struct TreeIndex {
     too_deep: BTreeSet<Vec<u8>>,
     /// `(parent, ASCII-lowercased name)` to every real name in `parent`.
     folded: fold::FoldMap,
+    /// Full paths whose `(parent, lower_name)` collides with at least one
+    /// directory (`dirs` or `too_deep`), precomputed once for O(log N) lookups
+    /// without per-step allocations during symlink resolution.
+    ambiguous_dirs: BTreeSet<Vec<u8>>,
 }
 
 impl TreeIndex {
@@ -130,6 +134,7 @@ impl TreeIndex {
             index.register_fold(path.as_bytes());
             index.nodes.insert(path.as_bytes().to_vec(), node.into());
         }
+        index.compute_ambiguous_dirs();
         index
     }
 
@@ -206,6 +211,7 @@ impl TreeIndex {
                 }
             }
         }
+        index.compute_ambiguous_dirs();
         Ok(index)
     }
 }

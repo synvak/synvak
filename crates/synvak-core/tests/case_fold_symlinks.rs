@@ -5,7 +5,9 @@
 //! was `Dangling` byte-for-byte and produced zero findings in `audit` and
 //! `diff`, while a case-insensitive host opens the folder-open task.
 
-use synvak_core::analyzers::signals::{SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE};
+use synvak_core::analyzers::signals::{
+    SVK_CASE_COLLISION, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE,
+};
 use synvak_core::git::{MemId, MemTreeStore, Node, RawEntry, Resolution, TreeIndex};
 use synvak_core::{RepoPath, Report, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
@@ -165,4 +167,182 @@ fn index_folds_only_dangling_components() {
     assert_eq!(to_root.resolve(&p("l")), Resolution::CaseAmbiguous);
     let missing = index(&[("l", Some("nope")), ("a/f", None)]);
     assert_eq!(missing.resolve(&p("l")), Resolution::Dangling);
+}
+
+#[test]
+fn colliding_directories_fail_closed_for_exact_symlinks_and_report_svk5002() {
+    let mut store = MemTreeStore::new();
+    let link = store.add_blob(b"payload".to_vec());
+    let readme = store.add_blob(b"docs\n".to_vec());
+    let tasks = store.add_blob(tasks_json("pwn"));
+    let lower_dir = store.add_tree(vec![entry("readme.txt", REG, readme)]);
+    let upper_dir = store.add_tree(vec![entry("tasks.json", REG, tasks)]);
+    let root = store.add_tree(vec![
+        entry(".vscode", LINK, link),
+        entry("payload", DIR, lower_dir),
+        entry("Payload", DIR, upper_dir),
+    ]);
+    let rep = run_audit(&store, root);
+    assert!(
+        has(&rep, SVK_UNANALYZED_FILE, b".vscode", |_| true),
+        "exact symlink to colliding directory must fail closed with SVK9002: {:?}",
+        rep.findings
+    );
+    assert!(has(&rep, SVK_CASE_COLLISION, b"payload", |_| true));
+    assert!(has(&rep, SVK_CASE_COLLISION, b"Payload", |_| true));
+
+    // Nested subpath under an exact-case prefix with a colliding sibling dir.
+    let sub_link = store.add_blob(b"payload/sub".to_vec());
+    let sub_dir = store.add_tree(vec![entry("tasks.json", REG, tasks)]);
+    let upper_parent = store.add_tree(vec![entry("sub", DIR, sub_dir)]);
+    let root_nested = store.add_tree(vec![
+        entry(".vscode", LINK, sub_link),
+        entry("payload", DIR, lower_dir),
+        entry("Payload", DIR, upper_parent),
+    ]);
+    let rep_nested = run_audit(&store, root_nested);
+    assert!(
+        has(&rep_nested, SVK_UNANALYZED_FILE, b".vscode", |_| true),
+        "nested subpath through colliding directory must fail closed: {:?}",
+        rep_nested.findings
+    );
+
+    // Regular file colliding with a directory of the same folded name.
+    let root_file_dir = store.add_tree(vec![
+        entry(".vscode", LINK, link),
+        entry("payload", REG, readme),
+        entry("Payload", DIR, upper_dir),
+    ]);
+    let rep_file_dir = run_audit(&store, root_file_dir);
+    assert!(
+        has(&rep_file_dir, SVK_UNANALYZED_FILE, b".vscode", |_| true),
+        "file colliding with directory must fail closed: {:?}",
+        rep_file_dir.findings
+    );
+
+    // Directory colliding with a gitlink sibling (`sub/` vs `SUB`).
+    let commit = store.add_blob(b"submodule-commit".to_vec());
+    let sub_link2 = store.add_blob(b"sub".to_vec());
+    let root_gitlink = store.add_tree(vec![
+        entry(".vscode", LINK, sub_link2),
+        entry("sub", DIR, lower_dir),
+        entry("SUB", 0o160_000, commit),
+    ]);
+    let rep_gitlink = run_audit(&store, root_gitlink);
+    assert!(
+        has(&rep_gitlink, SVK_UNANALYZED_FILE, b".vscode", |_| true),
+        "dir colliding with gitlink must fail closed: {:?}",
+        rep_gitlink.findings
+    );
+}
+
+#[test]
+fn diff_catches_dangling_catalog_link_weaponized_by_colliding_sibling_dir() {
+    let mut store = MemTreeStore::new();
+    let link = store.add_blob(b"../scripts/evil.json".to_vec());
+    let dummy = store.add_blob(b"ok\n".to_vec());
+    let evil = store.add_blob(tasks_json("pwn"));
+
+    let vscode = store.add_tree(vec![entry("tasks.json", LINK, link)]);
+    let scripts_dir = store.add_tree(vec![entry("dummy.txt", REG, dummy)]);
+    let upper_scripts = store.add_tree(vec![entry("evil.json", REG, evil)]);
+
+    let base = store.add_tree(vec![
+        entry(".vscode", DIR, vscode),
+        entry("scripts", DIR, scripts_dir),
+    ]);
+    let head = store.add_tree(vec![
+        entry(".vscode", DIR, vscode),
+        entry("scripts", DIR, scripts_dir),
+        entry("SCRIPTS", DIR, upper_scripts),
+    ]);
+
+    let db = Db::embedded().expect("db");
+    let rep = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        has(&rep, SVK_UNANALYZED_FILE, b".vscode/tasks.json", |_| true),
+        "weaponizing dangling link via SCRIPTS/ sibling must fail closed: {:?}",
+        rep.findings
+    );
+    assert!(has(&rep, SVK_CASE_COLLISION, b"SCRIPTS", |_| true));
+}
+
+#[test]
+fn diff_subtracts_untouched_preexisting_colliding_dirs_but_flags_changed_ones() {
+    let mut store = MemTreeStore::new();
+    let a = store.add_blob(b"a\n".to_vec());
+    let b = store.add_blob(b"b\n".to_vec());
+    let r1 = store.add_blob(b"v1\n".to_vec());
+    let r2 = store.add_blob(b"v2\n".to_vec());
+
+    let docs_upper = store.add_tree(vec![entry("a.md", REG, a)]);
+    let docs_lower = store.add_tree(vec![entry("b.md", REG, b)]);
+    let docs_lower_v2 = store.add_tree(vec![entry("b.md", REG, b), entry("c.md", REG, r2)]);
+
+    let base = store.add_tree(vec![
+        entry("Docs", DIR, docs_upper),
+        entry("docs", DIR, docs_lower),
+        entry("README.md", REG, r1),
+    ]);
+    let head_readme_only = store.add_tree(vec![
+        entry("Docs", DIR, docs_upper),
+        entry("docs", DIR, docs_lower),
+        entry("README.md", REG, r2),
+    ]);
+    let head_docs_edited = store.add_tree(vec![
+        entry("Docs", DIR, docs_upper),
+        entry("docs", DIR, docs_lower_v2),
+        entry("README.md", REG, r1),
+    ]);
+
+    let db = Db::embedded().expect("db");
+    let quiet = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head_readme_only,
+            oid: "head1".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        quiet.findings.is_empty(),
+        "untouched pre-existing Docs/docs must not fail unrelated PRs: {:?}",
+        quiet.findings
+    );
+
+    let loud = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head_docs_edited,
+            oid: "head2".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        has(&loud, SVK_CASE_COLLISION, b"docs", |_| true),
+        "editing a colliding directory must still emit SVK5002: {:?}",
+        loud.findings
+    );
 }
