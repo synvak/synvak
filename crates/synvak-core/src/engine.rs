@@ -239,12 +239,10 @@ fn same_resolved_target<Id: Clone + Ord>(
     head_resolve: &mut ResolveBudget,
 ) -> bool {
     match (
-        base.resolve_file_with_budget(path, base_resolve)
-            .map(|e| &e.id),
-        head.resolve_file_with_budget(path, head_resolve)
-            .map(|e| &e.id),
+        base.resolve_file_with_budget(path, base_resolve),
+        head.resolve_file_with_budget(path, head_resolve),
     ) {
-        (Some(b), Some(h)) => b == h,
+        (Some(b), Some(h)) => b.id == h.id && b.kind == h.kind,
         (None, None) => match (base.entry(path), head.entry(path)) {
             (Some(b), Some(h)) if b.id == h.id && b.kind == h.kind => {
                 match b.kind {

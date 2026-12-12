@@ -3,6 +3,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::git::MAX_NESTING_DEPTH;
+use crate::path::RepoPath;
+
 /// Shell-like separators outside quotes.
 const SEPARATORS: &[u8] = b" \t\r\n;|&<>()=`";
 
@@ -149,9 +152,33 @@ pub(super) fn strip_root_prefix(token: &[u8]) -> (&[u8], bool) {
     (token, false)
 }
 
+/// Joins `rel` onto `dir`, folding `.` and `..` lexically; `None` above the root
+/// or beyond [`MAX_NESTING_DEPTH`].
+pub(super) fn join_normalized(dir: &[u8], rel: &[u8]) -> Option<RepoPath> {
+    let mut segments: Vec<&[u8]> = dir
+        .split(|&b| b == b'/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    for seg in rel.split(|&b| b == b'/') {
+        match seg {
+            b"" | b"." => {}
+            b".." => {
+                segments.pop()?;
+            }
+            s => {
+                segments.push(s);
+                if segments.len() > MAX_NESTING_DEPTH + 1 {
+                    return None;
+                }
+            }
+        }
+    }
+    RepoPath::new(segments.join(&b'/')).ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{strip_root_prefix, tokenize};
+    use super::{join_normalized, strip_root_prefix, tokenize};
 
     #[test]
     fn tokenize_splits_operators_and_preserves_quoted_paths() {
@@ -220,6 +247,14 @@ mod tests {
             strip_root_prefix(b"scripts/x.sh"),
             (&b"scripts/x.sh"[..], false)
         );
+    }
+
+    #[test]
+    fn join_normalized_folds_dots_and_rejects_escapes() {
+        let p = join_normalized(b"sub/.vscode", b"../scripts/./x.sh").expect("inside");
+        assert_eq!(p.as_bytes(), b"sub/scripts/x.sh");
+        assert!(join_normalized(b"", b"../x.sh").is_none());
+        assert!(join_normalized(b"", b".").is_none());
     }
 }
 

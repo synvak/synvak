@@ -18,13 +18,15 @@ use std::collections::BTreeSet;
 use synvak_db::Db;
 
 use self::collect::collect_refs;
-use self::tokens::strip_root_prefix;
+use self::tokens::{join_normalized, strip_root_prefix};
 use super::budget::JsonCache;
-use super::signals::{SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, entry_severity, signal_id};
+use super::signals::{
+    SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_severity, signal_id,
+};
 use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
-use crate::git::{MAX_NESTING_DEPTH, MAX_TARGET_BYTES, Resolution, ResolveBudget, TreeStore};
+use crate::git::{MAX_TARGET_BYTES, Resolution, ResolveBudget, TreeStore};
 use crate::path::RepoPath;
 
 /// Most distinct `(script, entry)` references collected from one tree (ADR-0008 §5).
@@ -131,6 +133,27 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
             None,
         ));
     }
+    // Scripts inside gitlinks (submodules) are never walked: sticky `SVK9003`.
+    for config in &head_refs.gitlink_refs {
+        findings.insert(finding(
+            Severity::High,
+            SVK_UNANALYZED_TREE_ENTRY,
+            config.clone(),
+            None,
+            "local script reference enters a gitlink; contents unanalyzed",
+            None,
+        ));
+    }
+    if head_refs.gitlink_saturated {
+        findings.insert(finding(
+            Severity::High,
+            SVK_UNANALYZED_TREE_ENTRY,
+            RepoPath::new(b"<repository>".to_vec())?,
+            None,
+            "gitlink script reference overflow exceeds reporting budget",
+            None,
+        ));
+    }
     for (key, (config, entry)) in &head_refs.refs {
         let unchanged = match (base, &base_refs) {
             (Some(b), Some(br)) => {
@@ -140,7 +163,9 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
                             b.resolve_file_with_budget(&key.0, base_resolve),
                             head.resolve_file_with_budget(&key.0, head_resolve),
                         ),
-                        (Some(be), Some(he)) if be.id == he.id
+                        // Mode changes (e.g. `100644` -> `100755`) can turn a
+                        // dormant referenced script into an executable one.
+                        (Some(be), Some(he)) if be.id == he.id && be.kind == he.kind
                     )
             }
             _ => false,
@@ -159,34 +184,61 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
     Ok(findings)
 }
 
+/// Why resolving one command token failed closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TokenResolveError {
+    /// Budget exhausted, hop cap reached, or case-ambiguous target (`SVK9002`).
+    Overflow,
+    /// Path continues into a gitlink whose submodule contents are unanalyzed (`SVK9003`).
+    Gitlink,
+}
+
 /// Returns the real paths of the files `token` names, relative to the
 /// config's directory and each of its ancestors (or repository root when a
-/// project-root variable prefix was stripped). Returns `Err(())` if the
-/// cumulative byte work budget is exhausted.
+/// project-root variable prefix was stripped), alongside any fail-closed error
+/// encountered along the way so lexical/physical targets are never dropped when
+/// the other resolution fails.
 fn resolve_token<Id: Clone + Ord>(
     snap: &TreeSnapshot<Id>,
     config: &RepoPath,
     token: &[u8],
     work_bytes_left: &mut usize,
     resolve_budget: &mut ResolveBudget,
-) -> Result<Vec<RepoPath>, ()> {
+) -> (Vec<RepoPath>, Option<TokenResolveError>) {
     let (token, root_prefixed) = strip_root_prefix(token);
     let base_cost = token.len().max(1);
     if base_cost > *work_bytes_left {
         *work_bytes_left = 0;
-        return Err(());
+        return (Vec::new(), Some(TokenResolveError::Overflow));
     }
     *work_bytes_left -= base_cost;
-    if token.is_empty() || token.len() > MAX_TARGET_BYTES || token.starts_with(b"/") {
-        return Ok(Vec::new());
+    // Redundant slashes after a root variable (`${workspaceFolder}//x.sh`)
+    // still point inside the repository; bare leading slashes are host-absolute.
+    let token = if root_prefixed {
+        let start = token
+            .iter()
+            .position(|&b| !matches!(b, b'/' | b'\\'))
+            .unwrap_or(token.len());
+        &token[start..]
+    } else {
+        token
+    };
+    if token.is_empty()
+        || token.len() > MAX_TARGET_BYTES
+        || token.contains(&0)
+        || (!root_prefixed && token.starts_with(b"/"))
+    {
+        return (Vec::new(), None);
     }
-    // `\` is a separator for cmd.exe; treating it as `/` over-approximates.
+    // `\` is a separator for cmd.exe; treating it as `/` over-approximates
+    // (including `"\scripts\x.cmd"` produced after splitting `"${workspaceFolder}"\scripts\x.cmd`).
     let token: Vec<u8> = token
         .iter()
         .map(|&b| if b == b'\\' { b'/' } else { b })
         .collect();
 
     let mut found = Vec::new();
+    let mut err = None;
     let mut dir: &[u8] = if root_prefixed {
         b""
     } else {
@@ -200,50 +252,72 @@ fn resolve_token<Id: Clone + Ord>(
         let step_cost = dir.len().saturating_add(token.len()).max(1);
         if step_cost > *work_bytes_left {
             *work_bytes_left = 0;
-            return Err(());
+            return (found, Some(TokenResolveError::Overflow));
         }
         *work_bytes_left -= step_cost;
-        if let Some(candidate) = join_normalized(dir, &token) {
-            match snap.index.resolve_with_budget(&candidate, resolve_budget) {
-                Resolution::Path(real) | Resolution::CaseFolded(real) => {
-                    if let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file())
-                        && !found.contains(&file.path)
-                    {
-                        found.push(file.path.clone());
-                    }
-                }
-                Resolution::Unanalyzed => return Err(()),
-                _ => {}
-            }
+        let mut candidate = Vec::with_capacity(dir.len() + 1 + token.len());
+        if !dir.is_empty() {
+            candidate.extend_from_slice(dir);
+            candidate.push(b'/');
+        }
+        candidate.extend_from_slice(&token);
+        // Union physical resolution (`sh link/../evil.sh`) with lexical
+        // normalization (`node evil.js/`, `node evil.js/.`, `node link/../evil.js`,
+        // `sh node_modules/../evil.sh`) without short-circuiting on error so
+        // `node vendor/x/../../evil.js` reports both the gitlink and `evil.js`.
+        if let Err(e) = record_resolution(
+            snap,
+            snap.index
+                .resolve_raw_with_budget(&candidate, resolve_budget),
+            &mut found,
+        ) {
+            merge_resolve_error(&mut err, e);
+        }
+        if let Some(lexical) = join_normalized(dir, &token)
+            && lexical.as_bytes() != candidate.as_slice()
+            && let Err(e) = record_resolution(
+                snap,
+                snap.index.resolve_with_budget(&lexical, resolve_budget),
+                &mut found,
+            )
+        {
+            merge_resolve_error(&mut err, e);
         }
         if dir.is_empty() {
-            return Ok(found);
+            return (found, err);
         }
     }
 }
 
-/// Joins `rel` onto `dir`, folding `.` and `..` lexically; `None` above the root
-/// or beyond [`MAX_NESTING_DEPTH`].
-fn join_normalized(dir: &[u8], rel: &[u8]) -> Option<RepoPath> {
-    let mut segments: Vec<&[u8]> = dir
-        .split(|&b| b == b'/')
-        .filter(|s| !s.is_empty())
-        .collect();
-    for seg in rel.split(|&b| b == b'/') {
-        match seg {
-            b"" | b"." => {}
-            b".." => {
-                segments.pop()?;
-            }
-            s => {
-                segments.push(s);
-                if segments.len() > MAX_NESTING_DEPTH + 1 {
-                    return None;
-                }
-            }
-        }
+fn merge_resolve_error(slot: &mut Option<TokenResolveError>, next: TokenResolveError) {
+    if *slot != Some(TokenResolveError::Overflow) {
+        *slot = Some(next);
     }
-    RepoPath::new(segments.join(&b'/')).ok()
+}
+
+fn record_resolution<Id: Clone + Ord>(
+    snap: &TreeSnapshot<Id>,
+    res: Resolution,
+    found: &mut Vec<RepoPath>,
+) -> Result<(), TokenResolveError> {
+    match res {
+        Resolution::Path(real) | Resolution::CaseFolded(real) => {
+            if let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file())
+                && !found.contains(&file.path)
+            {
+                found.push(file.path.clone());
+            }
+            Ok(())
+        }
+        Resolution::Unanalyzed | Resolution::TooManyHops | Resolution::CaseAmbiguous => {
+            Err(TokenResolveError::Overflow)
+        }
+        Resolution::EntersGitlink => Err(TokenResolveError::Gitlink),
+        Resolution::Root
+        | Resolution::Outside
+        | Resolution::Dangling
+        | Resolution::InvalidTarget => Ok(()),
+    }
 }
 
 fn finding(
@@ -263,18 +337,5 @@ fn finding(
         db_entry_id,
         message,
         snippet: config.map(RepoPath::to_escaped_text),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::join_normalized;
-
-    #[test]
-    fn join_normalized_folds_dots_and_rejects_escapes() {
-        let p = join_normalized(b"sub/.vscode", b"../scripts/./x.sh").expect("inside");
-        assert_eq!(p.as_bytes(), b"sub/scripts/x.sh");
-        assert!(join_normalized(b"", b"../x.sh").is_none());
-        assert!(join_normalized(b"", b".").is_none());
     }
 }

@@ -13,13 +13,13 @@ use synvak_db::Db;
 use synvak_db::schema::{Entry, Format};
 
 use super::tokens::tokenize;
-use super::{MAX_REF_NODES, MAX_REF_TOKENS, MAX_REF_WORK_BYTES, resolve_token};
+use super::{MAX_REF_NODES, MAX_REF_TOKENS, MAX_REF_WORK_BYTES, TokenResolveError, resolve_token};
 use crate::analyzers::budget::{CachedJson, JsonCache, MAX_FINDINGS};
 use crate::analyzers::matcher::selected_strings;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::matching_entries;
 use crate::error::EngineError;
-use crate::git::{Resolution, ResolveBudget, TreeStore};
+use crate::git::{EntryKind, Resolution, ResolveBudget, TreeStore};
 use crate::parsers::{JsonDocument, JsonMode};
 use crate::path::RepoPath;
 
@@ -37,6 +37,11 @@ pub(super) struct ScriptRefs<'db> {
     pub(super) overflow: BTreeSet<RepoPath>,
     /// Set once more configs overflowed than [`Self::overflow`] retains.
     pub(super) overflow_saturated: bool,
+    /// Configs whose path or referenced script enters a gitlink (`SVK9003`),
+    /// capped at [`MAX_FINDINGS`] paths.
+    pub(super) gitlink_refs: BTreeSet<RepoPath>,
+    /// Set once more configs hit gitlinks than [`Self::gitlink_refs`] retains.
+    pub(super) gitlink_saturated: bool,
     /// Uncached token extractions, one per distinct `(blob, mode, entry)`.
     pub(super) extractions: usize,
 }
@@ -47,6 +52,14 @@ impl ScriptRefs<'_> {
             self.overflow_saturated = true;
         } else {
             self.overflow.insert(config);
+        }
+    }
+
+    fn flag_gitlink(&mut self, config: RepoPath) {
+        if self.gitlink_refs.len() >= MAX_FINDINGS && !self.gitlink_refs.contains(&config) {
+            self.gitlink_saturated = true;
+        } else {
+            self.gitlink_refs.insert(config);
         }
     }
 }
@@ -66,6 +79,9 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
     let projected = snap.project_catalog_paths(db, resolve_budget);
     for link in projected.budget_exceeded {
         out.flag_overflow(link);
+    }
+    for hit in projected.gitlink_hits {
+        out.flag_gitlink(hit);
     }
     let physical = snap
         .walk
@@ -88,19 +104,22 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
             continue;
         }
         // O-01: resolve once and reuse the `Resolution`, preserving fail-closed
-        // overflow whenever the target is unknown (no delegated fail-closed).
+        // state whenever the target is unknown (no delegated fail-closed).
         let file = match snap.index.resolve_with_budget(&config_path, resolve_budget) {
-            Resolution::Path(real) | Resolution::CaseFolded(real) => {
-                let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file()) else {
+            Resolution::Path(real) | Resolution::CaseFolded(real) => match snap.entry(&real) {
+                Some(file) if file.kind.is_checkout_file() => file,
+                Some(entry) if entry.kind == EntryKind::Gitlink => {
+                    out.flag_gitlink(config_path);
                     continue;
-                };
-                file
-            }
-            Resolution::TooManyHops
-            | Resolution::Unanalyzed
-            | Resolution::CaseAmbiguous
-            | Resolution::EntersGitlink => {
+                }
+                _ => continue,
+            },
+            Resolution::TooManyHops | Resolution::Unanalyzed | Resolution::CaseAmbiguous => {
                 out.flag_overflow(config_path);
+                continue;
+            }
+            Resolution::EntersGitlink => {
+                out.flag_gitlink(config_path);
                 continue;
             }
             Resolution::Root
@@ -140,16 +159,13 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                     break 'entries;
                 }
                 tokens_left -= 1;
-                let Ok(scripts) = resolve_token(
+                let (scripts, resolve_err) = resolve_token(
                     snap,
                     &config_path,
                     token,
                     &mut work_bytes_left,
                     resolve_budget,
-                ) else {
-                    out.flag_overflow(config_path.clone());
-                    break 'entries;
-                };
+                );
                 for script in scripts {
                     let key = (script, entry.id.as_str());
                     if out.refs.contains_key(&key) {
@@ -160,6 +176,16 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                         break 'entries;
                     }
                     out.refs.insert(key, (config_path.clone(), entry));
+                }
+                match resolve_err {
+                    None => {}
+                    Some(TokenResolveError::Overflow) => {
+                        out.flag_overflow(config_path.clone());
+                        break 'entries;
+                    }
+                    Some(TokenResolveError::Gitlink) => {
+                        out.flag_gitlink(config_path.clone());
+                    }
                 }
             }
         }

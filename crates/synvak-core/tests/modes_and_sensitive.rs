@@ -287,3 +287,34 @@ fn d2a_pem_in_legacy_regular_mode_is_classified_by_content() {
         ]
     );
 }
+
+#[test]
+fn legacy_mode_transition_with_same_blob_is_not_subtracted_in_diff() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let blob = store.add_blob(b"#!/bin/sh\necho synvak-fixture\n".to_vec());
+    let base = store.add_tree(vec![entry(b"script.sh", 0o100_664, blob)]);
+    let head = store.add_tree(vec![entry(b"script.sh", 0o100_775, blob)]);
+
+    let rep = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_SUSPICIOUS_MODE
+                && f.path.as_bytes() == b"script.sh"),
+        "legacy 100664 -> 100775 transition must not be subtracted: {:?}",
+        rep.findings
+    );
+}
