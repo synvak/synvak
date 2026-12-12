@@ -54,17 +54,34 @@ impl FindingSink {
         self.truncated
     }
 
-    /// Inserts `finding` if under [`MAX_FINDINGS`]; otherwise marks truncation.
+    /// Inserts `finding` if under [`MAX_FINDINGS`]; otherwise marks truncation
+    /// and evicts a strictly lower-severity finding when one is present so
+    /// Tier-2 `Low` floods can never displace higher-severity Tier-1 findings.
     pub fn insert(&mut self, finding: Finding) -> bool {
         if self.findings.contains(&finding) {
             return true;
         }
-        if self.findings.len() >= MAX_FINDINGS {
-            self.truncated = true;
-            return false;
+        if self.findings.len() < MAX_FINDINGS {
+            self.findings.insert(finding);
+            return true;
         }
-        self.findings.insert(finding);
-        true
+        self.truncated = true;
+        if let Some(lowest) = self.findings.first()
+            && finding.severity > lowest.severity
+        {
+            self.findings.pop_first();
+            self.findings.insert(finding);
+            return true;
+        }
+        false
+    }
+
+    /// Inserts all findings from highest to lowest severity so caps past
+    /// [`MAX_FINDINGS`] retain the most severe and fail-closed entries first.
+    pub(crate) fn insert_desc(&mut self, findings: BTreeSet<Finding>) {
+        for finding in findings.into_iter().rev() {
+            self.insert(finding);
+        }
     }
 
     /// Consumes the sink and appends a fail-closed `SVK9002` summary finding

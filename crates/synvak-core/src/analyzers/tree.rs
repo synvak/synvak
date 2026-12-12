@@ -208,7 +208,7 @@ fn analyze_blob<S: TreeStore>(
                         Some(dup.duplicate_span.line),
                         Some(dup.duplicate_span.column),
                         "duplicate JSON object key",
-                        Some(EscapedText::from_untrusted(dup.key.as_bytes())),
+                        Some(EscapedText::from_untrusted_snippet(dup.key.as_bytes())),
                     ));
                 }
                 if doc.duplicates.len() > MAX_DUPLICATE_KEYS_PER_FILE {
@@ -345,6 +345,6 @@ fn skipped_finding(skipped: &Skipped) -> Result<Finding, EngineError> {
         None,
         None,
         "git tree entry skipped during walk",
-        Some(EscapedText::from_untrusted(&skipped.path)),
+        Some(EscapedText::from_untrusted_snippet(&skipped.path)),
     ))
 }
