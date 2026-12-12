@@ -159,7 +159,7 @@ pub fn diff<S: TreeStore>(
                 analyze_snapshot_with_cache(store, bs, db, &mut base_cache, &mut base_resolve)?;
             for f in head_analysis.findings {
                 if FindingSink::is_truncation_sentinel(&f) {
-                    sink.mark_truncated();
+                    sink.mark_truncated(f.severity);
                     continue;
                 }
                 // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never

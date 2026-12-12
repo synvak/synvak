@@ -6,7 +6,7 @@
 //! per path, only the bounded token resolution remains, and it stops in O(1)
 //! once a budget is spent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use synvak_db::Db;
@@ -16,9 +16,12 @@ use super::tokens::tokenize;
 use super::{MAX_REF_NODES, MAX_REF_TOKENS, MAX_REF_WORK_BYTES, TokenResolveError, resolve_token};
 use crate::analyzers::budget::{CachedJson, JsonCache, MAX_FINDINGS};
 use crate::analyzers::matcher::selected_strings;
+use crate::analyzers::signals::unanalyzed_severity_for;
 use crate::analyzers::snapshot::TreeSnapshot;
+use crate::analyzers::tree::gitlink::unanalyzed_severity_for_location;
 use crate::analyzers::tree::matching_entries;
 use crate::error::EngineError;
+use crate::finding::Severity;
 use crate::git::{EntryKind, Resolution, ResolveBudget, TreeStore};
 use crate::parsers::{JsonDocument, JsonMode};
 use crate::path::RepoPath;
@@ -28,40 +31,35 @@ type RefKey<'db> = (RepoPath, &'db str);
 /// Tokens of one `(blob, mode, entry)`; `None` when they exceeded the budget.
 type TokenMemo<'db, Id> = BTreeMap<(Id, JsonMode, &'db str), Option<Rc<Vec<Vec<u8>>>>>;
 
+/// Bounded map of fail-closed config paths paired with max overflow severity.
+#[derive(Default)]
+pub(super) struct BoundedFlags {
+    pub(super) paths: BTreeMap<RepoPath, Severity>,
+    pub(super) saturated: Option<Severity>,
+}
+
+impl BoundedFlags {
+    fn flag(&mut self, config: RepoPath, sev: Severity) {
+        if let Some(existing) = self.paths.get_mut(&config) {
+            *existing = (*existing).max(sev);
+        } else if self.paths.len() >= MAX_FINDINGS {
+            self.saturated = Some(self.saturated.map_or(sev, |cur| cur.max(sev)));
+        } else {
+            self.paths.insert(config, sev);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ScriptRefs<'db> {
     /// `(real script path, entry id)` to the first referencing config and entry.
     pub(super) refs: BTreeMap<RefKey<'db>, (RepoPath, &'db Entry)>,
-    /// Configs whose references exceeded a budget (reported fail-closed),
-    /// capped at [`MAX_FINDINGS`] paths.
-    pub(super) overflow: BTreeSet<RepoPath>,
-    /// Set once more configs overflowed than [`Self::overflow`] retains.
-    pub(super) overflow_saturated: bool,
-    /// Configs whose path or referenced script enters a gitlink (`SVK9003`),
-    /// capped at [`MAX_FINDINGS`] paths.
-    pub(super) gitlink_refs: BTreeSet<RepoPath>,
-    /// Set once more configs hit gitlinks than [`Self::gitlink_refs`] retains.
-    pub(super) gitlink_saturated: bool,
+    /// Configs whose references exceeded a budget (reported fail-closed).
+    pub(super) overflow: BoundedFlags,
+    /// Configs whose path or referenced script enters a gitlink (`SVK9003`).
+    pub(super) gitlink_refs: BoundedFlags,
     /// Uncached token extractions, one per distinct `(blob, mode, entry)`.
     pub(super) extractions: usize,
-}
-
-impl ScriptRefs<'_> {
-    fn flag_overflow(&mut self, config: RepoPath) {
-        if self.overflow.len() >= MAX_FINDINGS && !self.overflow.contains(&config) {
-            self.overflow_saturated = true;
-        } else {
-            self.overflow.insert(config);
-        }
-    }
-
-    fn flag_gitlink(&mut self, config: RepoPath) {
-        if self.gitlink_refs.len() >= MAX_FINDINGS && !self.gitlink_refs.contains(&config) {
-            self.gitlink_saturated = true;
-        } else {
-            self.gitlink_refs.insert(config);
-        }
-    }
 }
 
 pub(super) fn collect_refs<'db, S: TreeStore>(
@@ -78,10 +76,12 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
 
     let projected = snap.project_catalog_paths(db, resolve_budget);
     for link in projected.budget_exceeded {
-        out.flag_overflow(link);
+        let sev = unanalyzed_severity_for_location(db, &link, true);
+        out.overflow.flag(link, sev);
     }
     for hit in projected.gitlink_hits {
-        out.flag_gitlink(hit);
+        let sev = unanalyzed_severity_for_location(db, &hit, true);
+        out.gitlink_refs.flag(hit, sev);
     }
     let physical = snap
         .walk
@@ -103,23 +103,24 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
         if entries.is_empty() {
             continue;
         }
+        let all_sev = unanalyzed_severity_for(&entries);
         // O-01: resolve once and reuse the `Resolution`, preserving fail-closed
         // state whenever the target is unknown (no delegated fail-closed).
         let file = match snap.index.resolve_with_budget(&config_path, resolve_budget) {
             Resolution::Path(real) | Resolution::CaseFolded(real) => match snap.entry(&real) {
                 Some(file) if file.kind.is_checkout_file() => file,
                 Some(entry) if entry.kind == EntryKind::Gitlink => {
-                    out.flag_gitlink(config_path);
+                    out.gitlink_refs.flag(config_path, all_sev);
                     continue;
                 }
                 _ => continue,
             },
             Resolution::TooManyHops | Resolution::Unanalyzed | Resolution::CaseAmbiguous => {
-                out.flag_overflow(config_path);
+                out.overflow.flag(config_path, all_sev);
                 continue;
             }
             Resolution::EntersGitlink => {
-                out.flag_gitlink(config_path);
+                out.gitlink_refs.flag(config_path, all_sev);
                 continue;
             }
             Resolution::Root
@@ -135,10 +136,11 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
         // Never delegate fail-closed to `analyze_tree`: if a trigger-capable
         // config cannot be parsed, X25 must record overflow directly.
         let CachedJson::Parsed(doc) = cache.get_or_parse(store, &file.id, mode)? else {
-            out.flag_overflow(config_path);
+            out.overflow.flag(config_path, all_sev);
             continue;
         };
         'entries: for entry in entries {
+            let entry_sev = unanalyzed_severity_for(&[entry]);
             let key = (file.id.clone(), mode, entry.id.as_str());
             let tokens = if let Some(cached) = memo.get(&key) {
                 cached.clone()
@@ -149,13 +151,13 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                 fresh
             };
             let Some(tokens) = tokens else {
-                out.flag_overflow(config_path.clone());
+                out.overflow.flag(config_path.clone(), entry_sev);
                 break 'entries;
             };
             for token in tokens.iter() {
                 // O(1) per remaining path once the token or byte budget is spent.
                 if tokens_left == 0 || work_bytes_left == 0 {
-                    out.flag_overflow(config_path.clone());
+                    out.overflow.flag(config_path.clone(), entry_sev);
                     break 'entries;
                 }
                 tokens_left -= 1;
@@ -172,7 +174,7 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                         continue;
                     }
                     if out.refs.len() >= MAX_REF_NODES {
-                        out.flag_overflow(config_path.clone());
+                        out.overflow.flag(config_path.clone(), entry_sev);
                         break 'entries;
                     }
                     out.refs.insert(key, (config_path.clone(), entry));
@@ -180,11 +182,11 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                 match resolve_err {
                     None => {}
                     Some(TokenResolveError::Overflow) => {
-                        out.flag_overflow(config_path.clone());
+                        out.overflow.flag(config_path.clone(), entry_sev);
                         break 'entries;
                     }
                     Some(TokenResolveError::Gitlink) => {
-                        out.flag_gitlink(config_path.clone());
+                        out.gitlink_refs.flag(config_path.clone(), entry_sev);
                     }
                 }
             }
@@ -262,8 +264,8 @@ mod tests {
 
         assert_eq!(refs.extractions, 1, "one blob, one entry: one extraction");
         assert_eq!(cache.matcher_evaluations(), 1);
-        assert_eq!(refs.overflow.len(), MAX_FINDINGS);
-        assert!(refs.overflow_saturated);
+        assert_eq!(refs.overflow.paths.len(), MAX_FINDINGS);
+        assert!(refs.overflow.saturated.is_some());
     }
 
     #[test]
@@ -279,7 +281,7 @@ mod tests {
         let refs = collect_refs(&store, &snap, db, &mut cache, &mut budget).expect("refs");
 
         assert_eq!(refs.extractions, 1);
-        assert!(refs.overflow.is_empty());
+        assert!(refs.overflow.paths.is_empty());
         assert_eq!(refs.refs.len(), 3, "each config resolves its own sibling");
     }
 
@@ -306,7 +308,7 @@ mod tests {
         let mut budget = ResolveBudget::with_limit(20);
 
         let refs = collect_refs(&store, &snap, db, &mut cache, &mut budget).expect("refs");
-        assert!(refs.overflow.is_empty());
+        assert!(refs.overflow.paths.is_empty());
         assert_eq!(
             budget.remaining(),
             14,
@@ -318,10 +320,11 @@ mod tests {
         let refs = collect_refs(&store, &snap, db, &mut cache, &mut empty_budget).expect("refs");
         assert!(
             refs.overflow
-                .iter()
+                .paths
+                .keys()
                 .any(|p| p.as_bytes() == b".vscode/tasks.json"),
             "unanalyzed config link must flag overflow: {:?}",
-            refs.overflow
+            refs.overflow.paths
         );
     }
 }
