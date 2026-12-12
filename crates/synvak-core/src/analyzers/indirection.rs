@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use synvak_db::Db;
 
 use self::collect::collect_refs;
-use self::tokens::strip_root_prefix;
+use self::tokens::{join_normalized, strip_root_prefix};
 use super::budget::JsonCache;
 use super::signals::{
     SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_severity, signal_id,
@@ -224,15 +224,17 @@ fn resolve_token<Id: Clone + Ord>(
     if token.is_empty()
         || token.len() > MAX_TARGET_BYTES
         || token.contains(&0)
-        || (!root_prefixed && (token.starts_with(b"/") || token.starts_with(b"\\")))
+        || (!root_prefixed && token.starts_with(b"/"))
     {
         return Ok(Vec::new());
     }
-    // `\` is a separator for cmd.exe; treating it as `/` over-approximates.
+    // `\` is a separator for cmd.exe; treating it as `/` over-approximates
+    // (including `"\scripts\x.cmd"` produced after splitting `"${workspaceFolder}"\scripts\x.cmd`).
     let token: Vec<u8> = token
         .iter()
         .map(|&b| if b == b'\\' { b'/' } else { b })
         .collect();
+    let has_dotdot = token.split(|&b| b == b'/').any(|s| s == b"..");
 
     let mut found = Vec::new();
     let mut dir: &[u8] = if root_prefixed {
@@ -257,31 +259,50 @@ fn resolve_token<Id: Clone + Ord>(
             candidate.push(b'/');
         }
         candidate.extend_from_slice(&token);
-        // Resolve raw segments through `TreeIndex` so `..` applies to physical
-        // symlink targets rather than being lexically collapsed beforehand.
-        match snap
-            .index
-            .resolve_raw_with_budget(&candidate, resolve_budget)
-        {
-            Resolution::Path(real) | Resolution::CaseFolded(real) => {
-                if let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file())
-                    && !found.contains(&file.path)
-                {
-                    found.push(file.path.clone());
-                }
-            }
-            Resolution::Unanalyzed | Resolution::TooManyHops | Resolution::CaseAmbiguous => {
-                return Err(TokenResolveError::Overflow);
-            }
-            Resolution::EntersGitlink => return Err(TokenResolveError::Gitlink),
-            Resolution::Root
-            | Resolution::Outside
-            | Resolution::Dangling
-            | Resolution::InvalidTarget => {}
+        // Union physical resolution (`sh link/../evil.sh`) with lexical `..`
+        // normalization (`node link/../evil.js`, `sh node_modules/../evil.sh`)
+        // so neither symlink semantics nor runtime-created dirs can hide scripts.
+        record_resolution(
+            snap,
+            snap.index
+                .resolve_raw_with_budget(&candidate, resolve_budget),
+            &mut found,
+        )?;
+        if has_dotdot && let Some(lexical) = join_normalized(dir, &token) {
+            record_resolution(
+                snap,
+                snap.index.resolve_with_budget(&lexical, resolve_budget),
+                &mut found,
+            )?;
         }
         if dir.is_empty() {
             return Ok(found);
         }
+    }
+}
+
+fn record_resolution<Id: Clone + Ord>(
+    snap: &TreeSnapshot<Id>,
+    res: Resolution,
+    found: &mut Vec<RepoPath>,
+) -> Result<(), TokenResolveError> {
+    match res {
+        Resolution::Path(real) | Resolution::CaseFolded(real) => {
+            if let Some(file) = snap.entry(&real).filter(|e| e.kind.is_checkout_file())
+                && !found.contains(&file.path)
+            {
+                found.push(file.path.clone());
+            }
+            Ok(())
+        }
+        Resolution::Unanalyzed | Resolution::TooManyHops | Resolution::CaseAmbiguous => {
+            Err(TokenResolveError::Overflow)
+        }
+        Resolution::EntersGitlink => Err(TokenResolveError::Gitlink),
+        Resolution::Root
+        | Resolution::Outside
+        | Resolution::Dangling
+        | Resolution::InvalidTarget => Ok(()),
     }
 }
 

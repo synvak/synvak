@@ -3,6 +3,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::git::MAX_NESTING_DEPTH;
+use crate::path::RepoPath;
+
 /// Shell-like separators outside quotes.
 const SEPARATORS: &[u8] = b" \t\r\n;|&<>()=`";
 
@@ -147,6 +150,30 @@ pub(super) fn strip_root_prefix(token: &[u8]) -> (&[u8], bool) {
         }
     }
     (token, false)
+}
+
+/// Joins `rel` onto `dir`, folding `.` and `..` lexically; `None` above the root
+/// or beyond [`MAX_NESTING_DEPTH`].
+pub(super) fn join_normalized(dir: &[u8], rel: &[u8]) -> Option<RepoPath> {
+    let mut segments: Vec<&[u8]> = dir
+        .split(|&b| b == b'/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    for seg in rel.split(|&b| b == b'/') {
+        match seg {
+            b"" | b"." => {}
+            b".." => {
+                segments.pop()?;
+            }
+            s => {
+                segments.push(s);
+                if segments.len() > MAX_NESTING_DEPTH + 1 {
+                    return None;
+                }
+            }
+        }
+    }
+    RepoPath::new(segments.join(&b'/')).ok()
 }
 
 #[cfg(test)]

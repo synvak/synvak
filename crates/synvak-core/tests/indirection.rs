@@ -605,3 +605,51 @@ fn x25_reports_chmod_to_executable_on_referenced_script_with_same_blob() {
     );
     assert_eq!(paths(&x25(&rep)), vec!["setup.sh"]);
 }
+
+#[test]
+fn x25_unions_lexical_and_physical_dot_dot_and_keeps_quoted_windows_root_paths() {
+    // Runtime-created directories (`node_modules`, `dist`) do not exist in git.
+    for cmd in [
+        br#"{"scripts":{"postinstall":"sh node_modules/../evil.sh"}}"#.as_slice(),
+        br#"{"scripts":{"postinstall":"mkdir -p dist && sh dist/../evil.sh"}}"#.as_slice(),
+    ] {
+        let rep = run_diff(
+            &[("package.json", REG, cmd), ("evil.sh", REG, b"echo v1\n")],
+            &[("package.json", REG, cmd), ("evil.sh", REG, b"echo v2\n")],
+        );
+        assert_eq!(paths(&x25(&rep)), vec!["evil.sh"]);
+    }
+
+    // Node resolves `..` lexically (`link/../evil.js` -> `evil.js`), whereas
+    // `sh` resolves physically (`deep/evil.js`); X25 tracks both.
+    let pkg_node = br#"{"scripts":{"postinstall":"node link/../evil.js"}}"#;
+    let rep_lex = run_diff(
+        &[
+            ("package.json", REG, pkg_node),
+            ("link", LINK, b"deep/sub"),
+            ("deep/sub/keep.txt", REG, b"ok\n"),
+            ("evil.js", REG, b"console.log(1)\n"),
+        ],
+        &[
+            ("package.json", REG, pkg_node),
+            ("link", LINK, b"deep/sub"),
+            ("deep/sub/keep.txt", REG, b"ok\n"),
+            ("evil.js", REG, b"console.log(2)\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_lex)), vec!["evil.js"]);
+
+    // Quoted `${workspaceFolder}` followed by Windows backslash path.
+    let tasks_win = br#"{"tasks":[{"command":"\"${workspaceFolder}\"\\scripts\\x.cmd","runOptions":{"runOn":"folderOpen"}}]}"#;
+    let rep_win = run_diff(
+        &[
+            (".vscode/tasks.json", REG, tasks_win),
+            ("scripts/x.cmd", REG, b"echo v1\n"),
+        ],
+        &[
+            (".vscode/tasks.json", REG, tasks_win),
+            ("scripts/x.cmd", REG, b"echo v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep_win)), vec!["scripts/x.cmd"]);
+}
