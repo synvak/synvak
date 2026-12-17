@@ -7,6 +7,7 @@ use super::{
     MAX_PATHS_PER_RULE, MAX_REASON_CHARS, is_protected_signal,
 };
 use crate::analyzers::glob::is_valid_glob;
+use crate::escape::is_hidden_or_control;
 use crate::finding::{Severity, SignalId};
 
 #[derive(Deserialize)]
@@ -34,6 +35,12 @@ pub(super) fn parse_config(
         return Err(ConfigError::TooLarge);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| ConfigError::InvalidUtf8)?;
+    // `toml` caps dotted-key length and inline-table depth at 80 each, but
+    // combined they nest thousands of levels and overflow the stack, even while
+    // dropping a rejected document. This must run before any `toml` call.
+    if text.contains('{') {
+        return Err(ConfigError::InlineTable);
+    }
     if toml_has_hidden_chars(text) {
         return Err(ConfigError::HiddenChars);
     }
@@ -85,6 +92,9 @@ fn validate_rule(raw: RawIgnoreRule) -> Result<IgnoreRule, ConfigError> {
             Some(id)
         }
     };
+    if db_entry_id.is_none() && raw.paths.is_empty() {
+        return Err(ConfigError::MissingPaths);
+    }
     if raw.paths.len() > MAX_PATHS_PER_RULE {
         return Err(ConfigError::TooManyPaths);
     }
@@ -132,17 +142,7 @@ fn is_valid_db_entry_id(id: &str) -> bool {
 /// LF, TAB, and CRLF line endings) and in all decoded TOML keys/strings.
 fn toml_has_hidden_chars(text: &str) -> bool {
     fn is_forbidden_char(c: char) -> bool {
-        match c {
-            '\n' | '\t' => false,
-            '\0'..='\x1f' | '\x7f'..='\u{9f}' => true,
-            '\u{61c}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}' => true,
-            _ => false,
-        }
+        !matches!(c, '\n' | '\t') && is_hidden_or_control(c)
     }
 
     fn raw_has_hidden(s: &str) -> bool {

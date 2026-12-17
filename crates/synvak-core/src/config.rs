@@ -1,26 +1,19 @@
 //! Hardened `synvak.toml` configuration shield type (`BaseConfig`, ADR-0006, ADR-0007 §3).
 //!
-//! `BaseConfig` can only be constructed from defaults, the `base` git tree in
-//! `diff` mode, or an explicit CLI `--config` file. Untrusted PR `head` trees
-//! and audited repositories can never produce a `BaseConfig`.
+//! A `BaseConfig` is trusted policy: callers must build it only from defaults,
+//! the `base` git tree in `diff` mode, or an explicit CLI `--config` file. The
+//! parser sees plain bytes and cannot tell where they came from, so never pass
+//! it bytes from a PR `head` tree or from an audited repository.
 
 mod error;
 mod parse;
-pub mod tamper;
 
 pub use self::error::ConfigError;
 
 use crate::analyzers::glob::matches_glob;
-use crate::analyzers::snapshot::TreeSnapshot;
-use crate::error::EngineError;
 use crate::finding::{Finding, Severity, SignalId};
-use crate::git::{Blob, TreeStore};
 
 use self::parse::parse_config;
-use self::tamper::{is_config_path, is_config_raw_path};
-
-/// Canonical root-level configuration filename.
-pub const CONFIG_FILENAME: &str = "synvak.toml";
 
 /// Maximum byte size of `synvak.toml` before rejecting fail-closed (64 KiB).
 pub const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
@@ -175,49 +168,6 @@ impl BaseConfig {
             fail_on,
             ignores,
         })
-    }
-
-    /// Loads `synvak.toml` strictly from a `base` [`TreeSnapshot`], failing
-    /// closed on non-file entries, ASCII case collisions, or invalid TOML.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EngineError::InvalidConfig`] if `synvak.toml` is invalid,
-    /// oversized, a non-file entry, or collides in ASCII case; propagates store
-    /// I/O errors directly.
-    pub fn load_from_base_tree<S: TreeStore>(
-        store: &S,
-        base: &TreeSnapshot<S::Id>,
-    ) -> Result<Self, EngineError> {
-        if base
-            .walk
-            .skipped
-            .iter()
-            .any(|s| is_config_raw_path(&s.path))
-        {
-            return Err(EngineError::InvalidConfig);
-        }
-        let matches: Vec<_> = base
-            .walk
-            .entries
-            .iter()
-            .filter(|e| is_config_path(&e.path))
-            .collect();
-        let entry = match matches.as_slice() {
-            [] => return Ok(Self::default()),
-            [only] => *only,
-            _ => return Err(EngineError::InvalidConfig),
-        };
-        if entry.path.as_bytes() != CONFIG_FILENAME.as_bytes() || !entry.kind.is_checkout_file() {
-            return Err(EngineError::InvalidConfig);
-        }
-        if store.blob_size(&entry.id)? > MAX_CONFIG_FILE_BYTES {
-            return Err(EngineError::InvalidConfig);
-        }
-        let Blob::Full(bytes) = store.read_blob(&entry.id, MAX_CONFIG_FILE_BYTES)? else {
-            return Err(EngineError::InvalidConfig);
-        };
-        Self::parse_from_base(&bytes).map_err(|_| EngineError::InvalidConfig)
     }
 
     /// Returns where this configuration was loaded from.

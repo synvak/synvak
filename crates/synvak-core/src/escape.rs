@@ -137,11 +137,18 @@ fn push_escaped_char(out: &mut String, ch: char) {
 }
 
 fn is_dangerous_char(ch: char) -> bool {
+    // Backslash is visible, but escaping it keeps a literal `\\x1b` from
+    // passing for an escaped ESC.
+    ch == '\\' || is_hidden_or_control(ch)
+}
+
+/// Whether `ch` is a control, bidi, or invisible character. Shared with the
+/// `synvak.toml` validator so both always agree on what a reviewer cannot see.
+pub(crate) fn is_hidden_or_control(ch: char) -> bool {
     let code = ch as u32;
     matches!(
         code,
         0x0000..=0x001F // C0 controls (ESC, CR, BS, LF, etc.)
-            | 0x005C // Backslash, so a literal `\\x1b` cannot pass for an escaped ESC
             | 0x007F..=0x009F // DEL and C1 controls (8-bit CSI/OSC 52)
             | 0x00AD // Soft hyphen (Default_Ignorable)
             | 0x034F // Combining grapheme joiner

@@ -12,6 +12,8 @@ pub enum ConfigError {
     InvalidUtf8,
     /// File contained forbidden control, bidi, or invisible characters.
     HiddenChars,
+    /// File contained `{`; inline tables are not part of the schema.
+    InlineTable,
     /// TOML syntax error, wrong field type, or unknown field (`deny_unknown_fields`).
     Syntax,
     /// `fail_on` was not one of `none|info|low|medium|high|critical`.
@@ -20,6 +22,9 @@ pub enum ConfigError {
     TooManyRules,
     /// An `[[ignore]]` rule specified neither `signal_id` nor `db_entry_id`.
     EmptyRule,
+    /// An `[[ignore]]` rule with only a `signal_id` had no `paths`, which would
+    /// silence that signal in the whole repository.
+    MissingPaths,
     /// An `[[ignore]]` rule specified an invalid or wildcard `signal_id`.
     InvalidSignalId,
     /// An `[[ignore]]` rule attempted to suppress a protected `SVK9xxx` signal.
@@ -42,12 +47,16 @@ impl fmt::Display for ConfigError {
             Self::TooLarge => "synvak.toml exceeds 64 KiB size limit",
             Self::InvalidUtf8 => "synvak.toml is not valid UTF-8",
             Self::HiddenChars => "synvak.toml contains forbidden control or invisible characters",
+            Self::InlineTable => {
+                "synvak.toml must not contain '{'; write rules as [[ignore]] tables"
+            }
             Self::Syntax => "synvak.toml syntax or schema error",
             Self::InvalidFailOn => {
                 "synvak.toml fail_on must be none, info, low, medium, high, or critical"
             }
             Self::TooManyRules => "synvak.toml exceeds maximum ignore rules",
             Self::EmptyRule => "synvak.toml ignore rule must specify signal_id or db_entry_id",
+            Self::MissingPaths => "synvak.toml ignore rule with only signal_id requires paths",
             Self::InvalidSignalId => "synvak.toml ignore rule has invalid signal_id",
             Self::ProtectedSignal => {
                 "synvak.toml cannot suppress SVK9xxx fail-closed or policy signals"
