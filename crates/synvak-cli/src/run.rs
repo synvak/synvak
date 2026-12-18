@@ -46,7 +46,8 @@ impl Failure {
                 EngineError::UnknownRevision
                 | EngineError::MissingGitObject
                 | EngineError::Sha256RepoUnsupported
-                | EngineError::GitAlternatesUnsupported,
+                | EngineError::GitAlternatesUnsupported
+                | EngineError::InvalidConfig(_),
             )
             | Self::UnknownExplainId => 2,
             Self::Engine(_) | Self::Database => 3,
@@ -179,7 +180,7 @@ pub fn fails(report: &Report, fail_on: Option<Severity>) -> bool {
 mod tests {
     use super::{Failure, Host, use_color};
     use crate::args::ColorChoice;
-    use synvak_core::EngineError;
+    use synvak_core::{ConfigError, EngineError};
 
     #[test]
     fn color_policy() {
@@ -212,5 +213,9 @@ mod tests {
         );
         assert_eq!(Failure::Database.exit_code(), 3);
         assert_eq!(Failure::UnknownExplainId.exit_code(), 2);
+        assert_eq!(
+            Failure::Engine(EngineError::InvalidConfig(ConfigError::Syntax)).exit_code(),
+            2
+        );
     }
 }

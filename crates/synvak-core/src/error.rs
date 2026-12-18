@@ -3,6 +3,8 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::config::ConfigError;
+
 /// Deterministic, OS-independent error variants produced by the analysis engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EngineError {
@@ -30,10 +32,15 @@ pub enum EngineError {
     GitAlternatesUnsupported,
     /// A revision is not a full object id or an existing reference name.
     UnknownRevision,
+    /// `synvak.toml` failed strict schema, size, or tree-entry validation.
+    InvalidConfig(ConfigError),
 }
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::InvalidConfig(err) = self {
+            return err.fmt(f);
+        }
         let msg = match self {
             Self::InvalidRepoPath => "invalid repository path",
             Self::InvalidSignalId => "invalid signal identifier",
@@ -47,6 +54,7 @@ impl fmt::Display for EngineError {
             Self::MaxObjectBytesExceeded => "maximum git object size exceeded",
             Self::GitAlternatesUnsupported => "git alternates are not supported",
             Self::UnknownRevision => "unknown revision",
+            Self::InvalidConfig(_) => unreachable!("handled above"),
         };
         f.write_str(msg)
     }
@@ -57,6 +65,7 @@ impl Error for EngineError {}
 #[cfg(test)]
 mod tests {
     use super::EngineError;
+    use crate::config::ConfigError;
 
     // Display strings are an output contract (ADR-0009): changing one must
     // fail this test so the change is deliberate.
@@ -93,6 +102,10 @@ mod tests {
                 "git alternates are not supported",
             ),
             (EngineError::UnknownRevision, "unknown revision"),
+            (
+                EngineError::InvalidConfig(ConfigError::TooLarge),
+                "synvak.toml exceeds 64 KiB size limit",
+            ),
         ];
         for (err, expected) in cases {
             assert_eq!(err.to_string(), expected);
