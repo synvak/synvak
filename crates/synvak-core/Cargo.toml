@@ -16,6 +16,8 @@ exclude = ["tests/fixtures_analyze.rs"]
 
 [dependencies]
 synvak-db = { version = "0.1.7", path = "../synvak-db" }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 # Isolated, read-only object access (ADR-0007). `sha256` is enabled only so
 # SHA-256 repositories open and can be rejected with a typed error.
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }

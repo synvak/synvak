@@ -44,7 +44,9 @@ pub fn matches_glob(pattern: &str, path: &RepoPath, case_sensitive: bool) -> boo
     match_segments(&pat_segs, &path_segs, case_sensitive)
 }
 
-fn is_valid_glob(glob: &str) -> bool {
+/// Returns `true` if `glob` conforms to the closed path glob grammar (ADR-0005 §3).
+#[must_use]
+pub fn is_valid_glob(glob: &str) -> bool {
     const FORBIDDEN: &[u8] = b"{}[]?!\\";
     if glob.is_empty()
         || glob
