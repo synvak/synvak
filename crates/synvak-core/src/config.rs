@@ -7,13 +7,22 @@
 
 mod error;
 mod parse;
+mod tamper;
 
 pub use self::error::ConfigError;
+pub use self::tamper::config_tamper_findings;
 
 use crate::analyzers::glob::matches_glob;
+use crate::analyzers::snapshot::TreeSnapshot;
+use crate::error::EngineError;
 use crate::finding::{Finding, Severity, SignalId};
+use crate::git::{Blob, TreeStore};
 
 use self::parse::parse_config;
+use self::tamper::{first_segment, is_config_path, is_config_raw_path, is_plain_policy_file};
+
+/// Canonical root-level policy filename inside a repository.
+pub const CONFIG_FILENAME: &str = "synvak.toml";
 
 /// Maximum byte size of `synvak.toml` before rejecting fail-closed (64 KiB).
 pub const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
@@ -168,6 +177,65 @@ impl BaseConfig {
             fail_on,
             ignores,
         })
+    }
+
+    /// Loads `synvak.toml` strictly from a `base` [`TreeSnapshot`], failing
+    /// closed on non-file entries, ASCII case collisions, skipped paths, or
+    /// invalid TOML.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::InvalidConfig`] if `synvak.toml` is invalid,
+    /// oversized, a non-file entry, skipped during the walk, or collides in
+    /// ASCII case; propagates store I/O errors directly.
+    pub fn load_from_base_tree<S: TreeStore>(
+        store: &S,
+        base: &TreeSnapshot<S::Id>,
+    ) -> Result<Self, EngineError> {
+        if base
+            .walk
+            .skipped
+            .iter()
+            .any(|s| is_config_raw_path(&s.path))
+        {
+            return Err(EngineError::InvalidConfig(ConfigError::UnreadableEntry));
+        }
+        let matches: Vec<_> = base
+            .walk
+            .entries
+            .iter()
+            .filter(|e| is_config_path(&e.path))
+            .collect();
+        let entry = match matches.as_slice() {
+            [] => return Ok(Self::default()),
+            [only] => *only,
+            many => {
+                let has_case_variant = many
+                    .iter()
+                    .any(|e| first_segment(e.path.as_bytes()) != CONFIG_FILENAME.as_bytes());
+                let err = if has_case_variant {
+                    ConfigError::CaseCollision
+                } else {
+                    ConfigError::NotRegularFile
+                };
+                return Err(EngineError::InvalidConfig(err));
+            }
+        };
+        if first_segment(entry.path.as_bytes()) != CONFIG_FILENAME.as_bytes() {
+            return Err(EngineError::InvalidConfig(ConfigError::CaseCollision));
+        }
+        if entry.path.as_bytes() != CONFIG_FILENAME.as_bytes() || !is_plain_policy_file(entry.kind)
+        {
+            return Err(EngineError::InvalidConfig(ConfigError::NotRegularFile));
+        }
+        // Check declared size before inflating the blob to bound memory.
+        if store.blob_size(&entry.id)? > MAX_CONFIG_FILE_BYTES {
+            return Err(EngineError::InvalidConfig(ConfigError::TooLarge));
+        }
+        let Blob::Full(bytes) = store.read_blob(&entry.id, MAX_CONFIG_FILE_BYTES)? else {
+            return Err(EngineError::InvalidConfig(ConfigError::TooLarge));
+        };
+        Self::parse_from_base(&bytes).map_err(EngineError::InvalidConfig)
     }
 
     /// Returns where this configuration was loaded from.

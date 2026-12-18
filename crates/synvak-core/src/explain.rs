@@ -7,9 +7,9 @@
 use synvak_db::{Db, Entry};
 
 use crate::analyzers::signals::{
-    SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME,
-    SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
-    entry_severity,
+    SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_TAMPER, SVK_DUPLICATE_KEY,
+    SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE,
+    SVK_UNANALYZED_TREE_ENTRY, entry_severity,
 };
 use crate::finding::Severity;
 
@@ -122,6 +122,15 @@ pub const SIGNALS: &[SignalInfo] = &[
         description: "A tree entry was not walked: its name is invalid, it is a nested `.git`, \
             or it is nested deeper than the limit. Its contents were not analyzed.",
         severity: "high, or critical when the path matches an active auto+none entry",
+    },
+    SignalInfo {
+        id: SVK_CONFIG_TAMPER,
+        status: SignalStatus::Active,
+        title: "synvak.toml policy file modified in diff",
+        description: "A diff added, modified, removed, or replaced `synvak.toml` (including \
+            ASCII case variants, symlinks, gitlinks, or directory replacements). Policy changes \
+            are never applied to the PR that introduces them and always require review.",
+        severity: "high",
     },
 ];
 

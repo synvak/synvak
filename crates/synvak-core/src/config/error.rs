@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fmt;
 
 /// Deterministic validation error for `synvak.toml` (maps to exit 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConfigError {
     /// File exceeded [`crate::config::MAX_CONFIG_FILE_BYTES`].
     TooLarge,
@@ -39,6 +39,12 @@ pub enum ConfigError {
     EmptyReason,
     /// An `[[ignore]]` `reason` exceeded [`crate::config::MAX_REASON_CHARS`].
     ReasonTooLong,
+    /// `synvak.toml` in a git tree was not a plain regular file (e.g. symlink, gitlink, or directory).
+    NotRegularFile,
+    /// `synvak.toml` in a git tree had non-canonical ASCII casing or collided with another variant.
+    CaseCollision,
+    /// `synvak.toml` in a git tree was skipped during the tree walk and could not be read.
+    UnreadableEntry,
 }
 
 impl fmt::Display for ConfigError {
@@ -66,6 +72,9 @@ impl fmt::Display for ConfigError {
             Self::InvalidPathGlob => "synvak.toml ignore rule has invalid path glob",
             Self::EmptyReason => "synvak.toml ignore rule requires a non-empty reason",
             Self::ReasonTooLong => "synvak.toml ignore rule reason exceeds maximum length",
+            Self::NotRegularFile => "synvak.toml must be a regular file",
+            Self::CaseCollision => "synvak.toml has non-canonical casing or a case collision",
+            Self::UnreadableEntry => "synvak.toml tree entry could not be analyzed",
         };
         f.write_str(msg)
     }
