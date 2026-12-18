@@ -1,5 +1,7 @@
 //! Unified `diff` / `audit` analysis engine (ADR-0004, ADR-0009).
 
+mod subtract;
+
 use std::collections::BTreeSet;
 
 use synvak_db::Db;
@@ -7,13 +9,14 @@ use synvak_db::Db;
 use crate::analyzers::budget::{FindingSink, JsonCache};
 use crate::analyzers::heuristics::mode_transition_findings;
 use crate::analyzers::indirection::indirection_findings_with_caches;
-use crate::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot_with_cache;
+use crate::config::{BaseConfig, config_tamper_findings};
 use crate::error::EngineError;
-use crate::finding::{Finding, SignalId};
-use crate::git::{EntryKind, Resolution, ResolveBudget, TreeStore};
-use crate::path::RepoPath;
+use crate::finding::Finding;
+use crate::git::{ResolveBudget, TreeStore};
+
+use self::subtract::{is_unanalyzed_signal, same_resolved_target};
 
 /// Analysis mode recorded in [`ScopeHeader`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +87,9 @@ pub struct ScopeHeader {
     pub files_skipped: u64,
     /// Lowercase hex SHA-256 of the canonical `synvak-db.json` snapshot.
     pub db_sha256: String,
-    /// Configuration source (`"default"` in v0.1).
+    /// Configuration source: `"default"`, or `"base"` when `synvak.toml` was
+    /// loaded from the `base` tree in `diff` mode. Always `"default"` when
+    /// `base` equals `head`, because nothing is analyzed or loaded then.
     pub config_source: &'static str,
     /// Deterministic warnings from the analysis inputs.
     pub warnings: Vec<ReportWarning>,
@@ -102,11 +107,14 @@ pub struct Report {
 /// Runs a differential analysis between `base` (`None` for an empty tree) and `head`.
 ///
 /// Findings already present in `base` are subtracted so only newly introduced
-/// or escalated findings in `head` are reported.
+/// or escalated findings in `head` are reported. In `diff` mode, `synvak.toml`
+/// is read only from `base` (never `head`) and its `[[ignore]]` rules are
+/// applied last; `audit` always uses the default policy (ADR-0007 §1, §3).
 ///
 /// # Errors
 ///
-/// Returns [`EngineError`] if reading or walking either tree fails.
+/// Returns [`EngineError`] if reading or walking either tree fails, or
+/// [`EngineError::InvalidConfig`] if the `base` `synvak.toml` is invalid.
 pub fn diff<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,
@@ -145,12 +153,19 @@ pub fn diff<S: TreeStore>(
     let mut base_cache = JsonCache::new();
     let mut head_resolve = ResolveBudget::new();
     let mut base_resolve = ResolveBudget::new();
-    let head_snap = TreeSnapshot::read(store, Some(head.id))?;
-    let head_analysis =
-        analyze_snapshot_with_cache(store, &head_snap, db, &mut head_cache, &mut head_resolve)?;
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
+    // Policy comes only from `base`: a PR editing `synvak.toml` can neither
+    // suppress its own findings nor hide the `SVK9004` tamper alert. Loaded
+    // before any analysis so an invalid policy fails fast.
+    let config = match &base_snap {
+        Some(bs) => BaseConfig::load_from_base_tree(store, bs)?,
+        None => BaseConfig::default(),
+    };
+    let head_snap = TreeSnapshot::read(store, Some(head.id))?;
+    let head_analysis =
+        analyze_snapshot_with_cache(store, &head_snap, db, &mut head_cache, &mut head_resolve)?;
     let mut sink = FindingSink::new();
     match &base_snap {
         None => sink.insert_prioritized(head_analysis.findings),
@@ -191,7 +206,11 @@ pub fn diff<S: TreeStore>(
         &mut head_resolve,
     )?);
     sink.insert_prioritized(mode_transition_findings(base_snap.as_ref(), &head_snap));
-    let findings = sink.finish()?;
+    sink.insert_prioritized(config_tamper_findings(base_snap.as_ref(), &head_snap));
+    // Suppress after `finish()` so protected `SVK9xxx` results (including the
+    // truncation sentinel) are already materialized and can never be dropped.
+    let mut findings = sink.finish()?;
+    findings.retain(|f| !config.is_suppressed(f));
 
     Ok(Report {
         scope: ScopeHeader {
@@ -201,7 +220,7 @@ pub fn diff<S: TreeStore>(
             files_scanned: head_analysis.files_scanned,
             files_skipped: head_analysis.files_skipped,
             db_sha256,
-            config_source: "default",
+            config_source: config.source().as_str(),
             warnings: Vec::new(),
         },
         findings,
@@ -219,51 +238,6 @@ pub fn audit<S: TreeStore>(
     db: &Db,
 ) -> Result<Report, EngineError> {
     diff(store, None, head, db)
-}
-
-fn is_unanalyzed_signal(id: &SignalId) -> bool {
-    matches!(id.as_str(), SVK_UNANALYZED_FILE | SVK_UNANALYZED_TREE_ENTRY)
-}
-
-/// Returns `true` when `path` resolves to the exact same immutable target in both trees.
-///
-/// Missing entries (`None == None`), directory symlinks, and `Unanalyzed` or
-/// `TooManyHops` resolutions are never treated as equal: both are budget
-/// truncations ("unknown"), and a host following more links than
-/// `MAX_SYMLINK_HOPS` may reach content added only in `head`.
-fn same_resolved_target<Id: Clone + Ord>(
-    base: &TreeSnapshot<Id>,
-    head: &TreeSnapshot<Id>,
-    path: &RepoPath,
-    base_resolve: &mut ResolveBudget,
-    head_resolve: &mut ResolveBudget,
-) -> bool {
-    match (
-        base.resolve_file_with_budget(path, base_resolve),
-        head.resolve_file_with_budget(path, head_resolve),
-    ) {
-        (Some(b), Some(h)) => b.id == h.id && b.kind == h.kind,
-        (None, None) => match (base.entry(path), head.entry(path)) {
-            (Some(b), Some(h)) if b.id == h.id && b.kind == h.kind => {
-                match b.kind {
-                    // Non-file unknown modes have host-dependent checkout behavior.
-                    EntryKind::Unknown(_) => return false,
-                    EntryKind::Symlink => {}
-                    _ => return true,
-                }
-                let h_res = head.index.resolve_with_budget(path, head_resolve);
-                // `CaseFolded`/`CaseAmbiguous` links reach host-dependent
-                // content, so like directory links they are never "unchanged".
-                matches!(
-                    h_res,
-                    Resolution::Outside | Resolution::Dangling | Resolution::InvalidTarget
-                ) && base.index.resolve_with_budget(path, base_resolve) == h_res
-            }
-            (None, None) => base.same_plain_dir_subtree(head, path),
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,186 @@
+#![forbid(unsafe_code)]
+
+//! Integration and adversarial regression tests for applying `BaseConfig`
+//! inside `diff` / `audit` (ADR-0007 §1, §3).
+
+use synvak_core::analyzers::signals::SVK_CONFIG_TAMPER;
+use synvak_core::git::{MemId, MemTreeStore, RawEntry};
+use synvak_core::{ConfigError, Db, EngineError, Report, TreeRef, audit, diff};
+
+const ENVRC_ENTRY: &str = "shell.direnv.envrc";
+
+const IGNORE_ENVRC: &[u8] = b"[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+reason = \"direnv reviewed by maintainers\"\n";
+
+const IGNORE_TAMPER: &[u8] = b"[[ignore]]\n\
+signal_id = \"SVK9004\"\n\
+reason = \"try to silence tamper alert\"\n";
+
+fn regular(name: &[u8], id: MemId) -> RawEntry<MemId> {
+    RawEntry {
+        name: name.to_vec(),
+        mode: 0o100_644,
+        id,
+    }
+}
+
+fn tref<'a>(id: &'a MemId, oid: &str) -> TreeRef<'a, MemId> {
+    TreeRef {
+        id,
+        oid: oid.into(),
+    }
+}
+
+fn run_diff(store: &MemTreeStore, base: &MemId, head: &MemId) -> Report {
+    let db = Db::embedded().expect("embedded db");
+    diff(store, Some(tref(base, "base")), tref(head, "head"), db).expect("diff")
+}
+
+fn has_entry(report: &Report, entry: &str) -> bool {
+    report
+        .findings
+        .iter()
+        .any(|f| f.db_entry_id.as_deref() == Some(entry))
+}
+
+fn has_tamper(report: &Report) -> bool {
+    report
+        .findings
+        .iter()
+        .any(|f| f.signal_id.as_str() == SVK_CONFIG_TAMPER)
+}
+
+#[test]
+fn base_ignore_rule_suppresses_matching_head_finding() {
+    let mut store = MemTreeStore::new();
+    let cfg = store.add_blob(IGNORE_ENVRC.to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let base = store.add_tree(vec![regular(b"synvak.toml", cfg)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"synvak.toml", cfg),
+    ]);
+
+    let rep = run_diff(&store, &base, &head);
+
+    assert_eq!(rep.scope.config_source, "base");
+    assert!(!has_entry(&rep, ENVRC_ENTRY), "base rule must suppress");
+    assert!(!has_tamper(&rep), "unchanged synvak.toml is not tampering");
+}
+
+#[test]
+fn diff_without_config_reports_default_source() {
+    let mut store = MemTreeStore::new();
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let base = store.add_tree(vec![regular(b"README.md", readme)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"README.md", readme),
+    ]);
+
+    let rep = run_diff(&store, &base, &head);
+
+    assert_eq!(rep.scope.config_source, "default");
+    assert!(has_entry(&rep, ENVRC_ENTRY));
+}
+
+/// Adversarial: a PR adds `synvak.toml` with an ignore rule for its own payload.
+/// The rule comes from `head`, so it must not apply, and `SVK9004` must fire.
+#[test]
+fn head_added_ignore_rule_never_suppresses_its_own_pr() {
+    let mut store = MemTreeStore::new();
+    let cfg = store.add_blob(IGNORE_ENVRC.to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let base = store.add_tree(vec![regular(b"README.md", readme)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"README.md", readme),
+        regular(b"synvak.toml", cfg),
+    ]);
+
+    let rep = run_diff(&store, &base, &head);
+
+    assert_eq!(rep.scope.config_source, "default");
+    assert!(has_entry(&rep, ENVRC_ENTRY), "head rule must not suppress");
+    assert!(has_tamper(&rep), "adding synvak.toml must emit SVK9004");
+}
+
+/// Adversarial: a PR rewrites an existing `synvak.toml` to add an ignore rule.
+#[test]
+fn head_modified_ignore_rule_never_suppresses_its_own_pr() {
+    let mut store = MemTreeStore::new();
+    let base_cfg = store.add_blob(b"fail_on = \"high\"\n".to_vec());
+    let head_cfg = store.add_blob(IGNORE_ENVRC.to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let base = store.add_tree(vec![regular(b"synvak.toml", base_cfg)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"synvak.toml", head_cfg),
+    ]);
+
+    let rep = run_diff(&store, &base, &head);
+
+    assert_eq!(rep.scope.config_source, "base");
+    assert!(has_entry(&rep, ENVRC_ENTRY), "head rule must not suppress");
+    assert!(has_tamper(&rep), "modifying synvak.toml must emit SVK9004");
+}
+
+/// Adversarial: a `base` rule trying to silence `SVK9004` makes the whole
+/// `diff` fail closed instead of hiding a later tamper alert.
+#[test]
+fn base_rule_targeting_tamper_signal_fails_closed() {
+    let mut store = MemTreeStore::new();
+    let base_cfg = store.add_blob(IGNORE_TAMPER.to_vec());
+    let head_cfg = store.add_blob(b"fail_on = \"critical\"\n".to_vec());
+    let base = store.add_tree(vec![regular(b"synvak.toml", base_cfg)]);
+    let head = store.add_tree(vec![regular(b"synvak.toml", head_cfg)]);
+    let db = Db::embedded().expect("embedded db");
+
+    let err = diff(&store, Some(tref(&base, "base")), tref(&head, "head"), db)
+        .expect_err("protected-signal rule must fail");
+
+    assert_eq!(
+        err,
+        EngineError::InvalidConfig(ConfigError::ProtectedSignal)
+    );
+}
+
+/// `audit` never reads policy from the audited repository (ADR-0007 §1).
+#[test]
+fn audit_ignores_repository_synvak_toml() {
+    let mut store = MemTreeStore::new();
+    let cfg = store.add_blob(IGNORE_ENVRC.to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"synvak.toml", cfg),
+    ]);
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = audit(&store, tref(&head, "head"), db).expect("audit");
+
+    assert_eq!(rep.scope.config_source, "default");
+    assert!(has_entry(&rep, ENVRC_ENTRY));
+}
+
+/// An invalid `base` policy fails closed with a configuration error (exit 2).
+#[test]
+fn invalid_base_config_fails_closed() {
+    let mut store = MemTreeStore::new();
+    let bad = store.add_blob(b"unknown_key = 1\n".to_vec());
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let base = store.add_tree(vec![regular(b"synvak.toml", bad)]);
+    let head = store.add_tree(vec![
+        regular(b"synvak.toml", bad),
+        regular(b"README.md", readme),
+    ]);
+    let db = Db::embedded().expect("embedded db");
+
+    let err = diff(&store, Some(tref(&base, "base")), tref(&head, "head"), db)
+        .expect_err("invalid base config must fail");
+
+    assert_eq!(err, EngineError::InvalidConfig(ConfigError::Syntax));
+}
