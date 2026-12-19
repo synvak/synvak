@@ -12,9 +12,10 @@ use synvak_core::git::GixTreeStore;
 use synvak_core::output::{
     TextOptions, render_explain_json, render_explain_text, render_json, render_text,
 };
-use synvak_core::{Db, EngineError, Report, Severity, TreeRef};
+use synvak_core::{BaseConfig, Db, EngineError, Report, Severity, TreeRef};
 
 use crate::args::{ColorChoice, Command, Format, Invocation};
+use crate::config_file::load_cli_config;
 
 /// The outcome of a successful run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub enum Failure {
     Engine(EngineError),
     /// The embedded database failed to load; CI makes this unreachable in releases.
     Database,
+    /// The explicit `--config` path does not exist.
+    ConfigNotFound,
     /// `explain` was given an id that is neither a signal nor a db entry.
     UnknownExplainId,
 }
@@ -49,6 +52,7 @@ impl Failure {
                 | EngineError::GitAlternatesUnsupported
                 | EngineError::InvalidConfig(_),
             )
+            | Self::ConfigNotFound
             | Self::UnknownExplainId => 2,
             Self::Engine(_) | Self::Database => 3,
         }
@@ -60,6 +64,7 @@ impl fmt::Display for Failure {
         match self {
             Self::Engine(err) => err.fmt(f),
             Self::Database => f.write_str("embedded database is invalid"),
+            Self::ConfigNotFound => f.write_str("config file not found"),
             Self::UnknownExplainId => f.write_str("unknown signal or db entry id"),
         }
     }
@@ -106,7 +111,12 @@ pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> 
         Command::Audit { rev } => (None, rev.as_str()),
         Command::Diff { base, head } => (Some(base.as_str()), head.as_str()),
     };
-    let report = analyze(&invocation.repo, base, head)?;
+    let cli_config = invocation
+        .config
+        .as_deref()
+        .map(load_cli_config)
+        .transpose()?;
+    let report = analyze(&invocation.repo, base, head, cli_config.as_ref())?;
     let document = match invocation.format {
         Format::Json => render_json(&report),
         Format::Text => render_text(
@@ -116,9 +126,10 @@ pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> 
             },
         ),
     };
+    let threshold = effective_fail_on(invocation.fail_on, report.policy_fail_on);
     Ok(Outcome {
         document,
-        exit_code: u8::from(fails(&report, invocation.fail_on)),
+        exit_code: u8::from(fails(&report, threshold)),
     })
 }
 
@@ -138,7 +149,12 @@ const fn success(document: String) -> Outcome {
     }
 }
 
-fn analyze(repo: &Path, base: Option<&str>, head: &str) -> Result<Report, Failure> {
+fn analyze(
+    repo: &Path,
+    base: Option<&str>,
+    head: &str,
+    cli_config: Option<&BaseConfig>,
+) -> Result<Report, Failure> {
     let db = Db::embedded().map_err(|_| Failure::Database)?;
     let store = GixTreeStore::open(repo).map_err(Failure::Engine)?;
     // A revision is reported by the object id it names and analyzed by its tree.
@@ -156,7 +172,7 @@ fn analyze(repo: &Path, base: Option<&str>, head: &str) -> Result<Report, Failur
         id: tree,
         oid: oid.clone(),
     });
-    synvak_core::diff(&store, base, head, db).map_err(Failure::Engine)
+    synvak_core::diff_with_config(&store, base, head, db, cli_config).map_err(Failure::Engine)
 }
 
 /// `--color=auto` colors only a terminal, and `NO_COLOR` vetoes only `auto`:
@@ -170,6 +186,19 @@ pub const fn use_color(choice: ColorChoice, host: Host) -> bool {
     }
 }
 
+/// Resolves the active `--fail-on` threshold: an explicit CLI `--fail-on`
+/// (including `--fail-on=none`) overrides policy `fail_on`.
+#[must_use]
+pub const fn effective_fail_on(
+    cli: Option<Option<Severity>>,
+    policy: Option<Severity>,
+) -> Option<Severity> {
+    match cli {
+        Some(explicit) => explicit,
+        None => policy,
+    }
+}
+
 /// Whether any finding meets the `--fail-on` threshold.
 #[must_use]
 pub fn fails(report: &Report, fail_on: Option<Severity>) -> bool {
@@ -178,9 +207,9 @@ pub fn fails(report: &Report, fail_on: Option<Severity>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, Host, use_color};
+    use super::{Failure, Host, effective_fail_on, use_color};
     use crate::args::ColorChoice;
-    use synvak_core::{ConfigError, EngineError};
+    use synvak_core::{ConfigError, EngineError, Severity};
 
     #[test]
     fn color_policy() {
@@ -213,9 +242,30 @@ mod tests {
         );
         assert_eq!(Failure::Database.exit_code(), 3);
         assert_eq!(Failure::UnknownExplainId.exit_code(), 2);
+        assert_eq!(Failure::ConfigNotFound.exit_code(), 2);
+        assert_eq!(Failure::ConfigNotFound.to_string(), "config file not found");
         assert_eq!(
             Failure::Engine(EngineError::InvalidConfig(ConfigError::Syntax)).exit_code(),
             2
+        );
+    }
+
+    #[test]
+    fn effective_fail_on_precedence() {
+        assert_eq!(effective_fail_on(None, None), None);
+        assert_eq!(
+            effective_fail_on(None, Some(Severity::High)),
+            Some(Severity::High)
+        );
+        assert_eq!(effective_fail_on(Some(None), Some(Severity::High)), None);
+        assert_eq!(effective_fail_on(Some(None), None), None);
+        assert_eq!(
+            effective_fail_on(Some(Some(Severity::Low)), Some(Severity::High)),
+            Some(Severity::Low)
+        );
+        assert_eq!(
+            effective_fail_on(Some(Some(Severity::Critical)), None),
+            Some(Severity::Critical)
         );
     }
 }

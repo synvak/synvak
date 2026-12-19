@@ -30,6 +30,7 @@ fn audit_and_diff_defaults() {
     assert_eq!(audit.fail_on, None);
     assert_eq!(audit.color, ColorChoice::Auto);
     assert_eq!(audit.repo, PathBuf::from("."));
+    assert_eq!(audit.config, None);
     assert_eq!(
         ok(&["diff", "main"]).command,
         Command::Diff {
@@ -72,21 +73,38 @@ fn options_in_both_forms_and_any_position() {
         }
     );
     assert_eq!(inv.format, Format::Json);
-    assert_eq!(inv.fail_on, Some(Severity::High));
+    assert_eq!(inv.fail_on, Some(Some(Severity::High)));
     assert_eq!(inv.color, ColorChoice::Never);
     assert_eq!(inv.repo, PathBuf::from("some/repo"));
     assert_eq!(ok(&["audit", "--repo=r"]).repo, PathBuf::from("r"));
-    assert_eq!(ok(&["audit", "--fail-on=none"]).fail_on, None);
+    assert_eq!(ok(&["audit", "--fail-on=none"]).fail_on, Some(None));
+    assert_eq!(
+        ok(&["audit", "--config", "policy.toml"]).config,
+        Some(PathBuf::from("policy.toml"))
+    );
+    assert_eq!(
+        ok(&["diff", "main", "--config=a=b.toml"]).config,
+        Some(PathBuf::from("a=b.toml"))
+    );
 }
 
 #[test]
 fn double_dash_ends_options() {
+    let weird = ok(&["audit", "--", "--weird-ref"]);
     assert_eq!(
-        ok(&["audit", "--", "--weird-ref"]).command,
+        weird.command,
         Command::Audit {
             rev: "--weird-ref".into()
         }
     );
+    let cfg_ref = ok(&["audit", "--", "--config"]);
+    assert_eq!(
+        cfg_ref.command,
+        Command::Audit {
+            rev: "--config".into()
+        }
+    );
+    assert_eq!(cfg_ref.config, None);
 }
 
 #[test]
@@ -102,12 +120,25 @@ fn help_and_version_win() {
 #[test]
 fn usage_errors_are_typed_and_stable() {
     assert_eq!(parse(Vec::new()), Err(UsageError::MissingCommand));
-    let cases: [(&[&str], &str); 10] = [
+    let cases: [(&[&str], &str); 14] = [
         (&["scan"], "unknown command 'scan'"),
         (&["audit", "-x"], "unknown option '-x'"),
         (&["audit", "--format"], "option '--format' requires a value"),
         (&["audit", "--repo"], "option '--repo' requires a value"),
         (&["audit", "--repo="], "option '--repo' requires a value"),
+        (&["audit", "--config"], "option '--config' requires a value"),
+        (
+            &["audit", "--config="],
+            "option '--config' requires a value",
+        ),
+        (
+            &["audit", "--config", ""],
+            "option '--config' requires a value",
+        ),
+        (
+            &["audit", "--config", "a.toml", "--config=b.toml"],
+            "option '--config' given more than once",
+        ),
         (
             &["audit", "--format=xml"],
             "invalid value 'xml' for option '--format'",
@@ -143,6 +174,8 @@ fn repo_path_may_be_non_utf8_but_other_arguments_may_not() {
     let raw = OsString::from_vec(b"repo-\xff".to_vec());
     let inv = parse(vec!["audit".into(), "--repo".into(), raw.clone()]).expect("valid");
     assert_eq!(inv.repo, PathBuf::from(raw.clone()));
+    let cfg_inv = parse(vec!["audit".into(), "--config".into(), raw.clone()]).expect("valid");
+    assert_eq!(cfg_inv.config, Some(PathBuf::from(raw.clone())));
     assert_eq!(
         parse(vec!["audit".into(), raw]),
         Err(UsageError::NonUtf8Argument)

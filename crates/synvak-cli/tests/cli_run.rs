@@ -221,3 +221,239 @@ fn explain_of_an_unknown_id_exits_two() {
     assert_eq!(run.stdout, "");
     assert_eq!(run.stderr, "synvak: unknown signal or db entry id\n");
 }
+
+fn write_cfg(name: &str, contents: &[u8]) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("cli_run/cfg")
+        .join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create cfg dir");
+    }
+    fs::write(&path, contents).expect("write cfg");
+    path
+}
+
+fn synvak_with_cfg(repo: &Path, args: &[&str], cfg: &Path) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_synvak"))
+        .args(args)
+        .arg("--config")
+        .arg(cfg)
+        .arg("--repo")
+        .arg(repo)
+        .env_remove("NO_COLOR")
+        .output()
+        .expect("run synvak");
+    Run {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
+        stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
+    }
+}
+
+const DOT_ENV: (&str, &[u8]) = (".env", b"SECRET=1\n");
+const CFG_HIGH: &[u8] = b"fail_on = \"high\"\n";
+const CFG_NONE: &[u8] = b"fail_on = \"none\"\n";
+const CFG_HIGH_IGNORE_ENVRC: &[u8] = b"fail_on = \"high\"\n\
+[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+reason = \"approved\"\n";
+
+#[test]
+fn base_config_fail_on_controls_diff_exit_code() {
+    let repo = Repo::new("base-fail-on");
+    repo.commit("base", &[README, ("synvak.toml", CFG_HIGH)]);
+    repo.commit("head-med", &[README, ("synvak.toml", CFG_HIGH), DOT_ENV]);
+    repo.commit("head-high", &[README, ("synvak.toml", CFG_HIGH), ENVRC]);
+
+    assert_eq!(synvak(&repo.dir, &["diff", "base", "head-med"]).code, 0);
+    assert_eq!(synvak(&repo.dir, &["diff", "base", "head-high"]).code, 1);
+}
+
+#[test]
+fn cli_fail_on_overrides_base_config_including_none() {
+    let repo = Repo::new("cli-override-fail-on");
+    repo.commit("base-high", &[README, ("synvak.toml", CFG_HIGH)]);
+    repo.commit("base-none", &[README, ("synvak.toml", CFG_NONE)]);
+    repo.commit("head-med", &[README, ("synvak.toml", CFG_HIGH), DOT_ENV]);
+    repo.commit("head-high", &[README, ("synvak.toml", CFG_HIGH), ENVRC]);
+    repo.commit(
+        "head-high-from-none",
+        &[README, ("synvak.toml", CFG_NONE), ENVRC],
+    );
+
+    assert_eq!(
+        synvak(
+            &repo.dir,
+            &["diff", "base-high", "head-high", "--fail-on=none"]
+        )
+        .code,
+        0
+    );
+    assert_eq!(
+        synvak(
+            &repo.dir,
+            &["diff", "base-high", "head-high", "--fail-on=critical"]
+        )
+        .code,
+        0
+    );
+    assert_eq!(
+        synvak(
+            &repo.dir,
+            &["diff", "base-high", "head-med", "--fail-on=medium"]
+        )
+        .code,
+        1
+    );
+    assert_eq!(
+        synvak(&repo.dir, &["diff", "base-none", "head-high-from-none"]).code,
+        0
+    );
+    assert_eq!(
+        synvak(
+            &repo.dir,
+            &["diff", "base-none", "head-high-from-none", "--fail-on=high"]
+        )
+        .code,
+        1
+    );
+}
+
+#[test]
+fn head_tampering_synvak_toml_cannot_lower_base_fail_on() {
+    let repo = Repo::new("head-tamper-fail-on");
+    repo.commit("base", &[README, ("synvak.toml", CFG_HIGH)]);
+    repo.commit("head", &[README, ("synvak.toml", CFG_NONE), ENVRC]);
+
+    let run = synvak(&repo.dir, &["diff", "base", "head", "--format=json"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.contains("\"config_source\":\"base\""));
+    assert!(run.stdout.contains("\"signal_id\":\"SVK9004\""));
+    assert!(run.stdout.contains("shell.direnv.envrc"));
+}
+
+#[test]
+fn head_added_synvak_toml_fail_on_is_never_applied() {
+    let repo = Repo::new("head-added-fail-on");
+    repo.commit("base", &[README]);
+    repo.commit("head", &[README, ("synvak.toml", CFG_HIGH), ENVRC]);
+
+    let run = synvak(&repo.dir, &["diff", "base", "head", "--format=json"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("\"config_source\":\"default\""));
+    assert!(run.stdout.contains("\"signal_id\":\"SVK9004\""));
+}
+
+#[test]
+fn audit_ignores_repo_synvak_toml_and_honors_explicit_cli_config() {
+    let repo = Repo::new("audit-cli-config");
+    repo.commit(
+        "main",
+        &[ENVRC, ("synvak.toml", b"fail_on = \"critical\"\n")],
+    );
+
+    let default_run = synvak(&repo.dir, &["audit", "main", "--format=json"]);
+    assert_eq!(default_run.code, 0);
+    assert!(default_run.stdout.contains("\"config_source\":\"default\""));
+    assert!(default_run.stdout.contains("shell.direnv.envrc"));
+
+    let strict_path = write_cfg("strict.toml", CFG_HIGH);
+    let strict_run = synvak_with_cfg(&repo.dir, &["audit", "main", "--format=json"], &strict_path);
+    assert_eq!(strict_run.code, 1);
+    assert!(strict_run.stdout.contains("\"config_source\":\"cli\""));
+    assert!(
+        !strict_run
+            .stdout
+            .contains(&strict_path.to_string_lossy().into_owned())
+    );
+
+    let ignore_path = write_cfg("ignore.toml", CFG_HIGH_IGNORE_ENVRC);
+    let ignore_run = synvak_with_cfg(&repo.dir, &["audit", "main", "--format=json"], &ignore_path);
+    assert_eq!(ignore_run.code, 0);
+    assert!(ignore_run.stdout.contains("\"config_source\":\"cli\""));
+    assert!(!ignore_run.stdout.contains("shell.direnv.envrc"));
+}
+
+#[test]
+fn diff_with_cli_config_overrides_base_but_keeps_svk9004_active() {
+    let repo = Repo::new("diff-cli-config");
+    repo.commit("base", &[README, ("synvak.toml", b"unknown_key = 1\n")]);
+    repo.commit("head", &[README, ("synvak.toml", CFG_NONE), ENVRC]);
+    let cfg = write_cfg("diff-override.toml", CFG_HIGH_IGNORE_ENVRC);
+
+    let run = synvak_with_cfg(&repo.dir, &["diff", "base", "head", "--format=json"], &cfg);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.contains("\"config_source\":\"cli\""));
+    assert!(run.stdout.contains("\"signal_id\":\"SVK9004\""));
+    assert!(!run.stdout.contains("shell.direnv.envrc"));
+
+    let relaxed = synvak_with_cfg(
+        &repo.dir,
+        &["diff", "base", "head", "--format=json", "--fail-on=none"],
+        &cfg,
+    );
+    assert_eq!(relaxed.code, 0);
+    assert!(relaxed.stdout.contains("\"signal_id\":\"SVK9004\""));
+}
+
+#[test]
+fn cli_config_errors_fail_closed_with_exit_two_and_no_stdout() {
+    let repo = Repo::new("cli-config-errors");
+    repo.commit("main", &[README]);
+
+    let missing = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_run/cfg/missing.toml");
+    let oversized = write_cfg("oversized.toml", &vec![b'#'; 65_537]);
+    let invalid = write_cfg("invalid.toml", b"unknown = 1\n");
+    let protected = write_cfg(
+        "protected.toml",
+        b"[[ignore]]\nsignal_id = \"SVK9004\"\nreason = \"silence tamper\"\n",
+    );
+
+    let cases: [(&Path, &str); 5] = [
+        (&missing, "synvak: config file not found\n"),
+        (&repo.dir, "synvak: synvak.toml must be a regular file\n"),
+        (
+            &oversized,
+            "synvak: synvak.toml exceeds 64 KiB size limit\n",
+        ),
+        (&invalid, "synvak: synvak.toml syntax or schema error\n"),
+        (
+            &protected,
+            "synvak: synvak.toml cannot suppress SVK9xxx fail-closed or policy signals\n",
+        ),
+    ];
+    for (cfg, expected_err) in cases {
+        let run = synvak_with_cfg(&repo.dir, &["audit", "main"], cfg);
+        assert_eq!(run.code, 2, "{}", cfg.display());
+        assert_eq!(run.stdout, "");
+        assert_eq!(run.stderr, expected_err);
+    }
+
+    let same_run = synvak_with_cfg(&repo.dir, &["diff", "main", "main"], &invalid);
+    assert_eq!(same_run.code, 2);
+    assert_eq!(same_run.stdout, "");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_config_rejects_char_device_without_oom() {
+    let repo = Repo::new("cli-config-dev-zero");
+    repo.commit("main", &[README]);
+    let run = synvak_with_cfg(&repo.dir, &["audit", "main"], Path::new("/dev/zero"));
+    assert_eq!(run.code, 2);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "synvak: synvak.toml must be a regular file\n");
+}
+
+#[test]
+fn cli_config_output_is_host_path_independent() {
+    let repo = Repo::new("cli-config-determinism");
+    repo.commit("main", &[ENVRC]);
+    let cfg_a = write_cfg("cfg_a/alpha.toml", CFG_HIGH);
+    let cfg_b = write_cfg("cfg_b/beta.toml", CFG_HIGH);
+
+    let run_a = synvak_with_cfg(&repo.dir, &["audit", "main", "--format=json"], &cfg_a);
+    let run_b = synvak_with_cfg(&repo.dir, &["audit", "main", "--format=json"], &cfg_b);
+    assert_eq!(run_a.code, 1);
+    assert_eq!(run_a.stdout, run_b.stdout);
+}

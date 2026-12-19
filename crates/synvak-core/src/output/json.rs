@@ -33,6 +33,7 @@ use crate::finding::Finding;
 ///         warnings: Vec::new(),
 ///     },
 ///     findings: BTreeSet::new(),
+///     policy_fail_on: None,
 /// };
 /// let doc = render_json(&report);
 /// assert!(doc.starts_with('{') && doc.ends_with("}\n"));
