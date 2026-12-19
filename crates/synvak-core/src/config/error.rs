@@ -45,6 +45,8 @@ pub enum ConfigError {
     CaseCollision,
     /// `synvak.toml` in a git tree was skipped during the tree walk and could not be read.
     UnreadableEntry,
+    /// An `[[ignore]]` rule specified an invalid `expires` date (must be `YYYY-MM-DD`).
+    InvalidExpiry,
 }
 
 impl fmt::Display for ConfigError {
@@ -75,6 +77,9 @@ impl fmt::Display for ConfigError {
             Self::NotRegularFile => "synvak.toml must be a regular file",
             Self::CaseCollision => "synvak.toml has non-canonical casing or a case collision",
             Self::UnreadableEntry => "synvak.toml tree entry could not be analyzed",
+            Self::InvalidExpiry => {
+                "synvak.toml ignore rule has invalid expires date (expected YYYY-MM-DD)"
+            }
         };
         f.write_str(msg)
     }

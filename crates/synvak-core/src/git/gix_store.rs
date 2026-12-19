@@ -12,6 +12,7 @@ use gix::hash::Kind as HashKind;
 use gix::objs::Kind;
 
 mod alternates;
+mod commit_time;
 mod refs;
 
 use self::alternates::{check_no_alternates, precheck_alternates};
@@ -134,13 +135,28 @@ impl GixTreeStore {
     /// [`EngineError::MaxObjectBytesExceeded`] past [`MAX_OBJECT_BYTES`], and
     /// [`EngineError::IoFailure`] if reading fails.
     pub fn resolve_tree(&self, id: &GixId) -> Result<GixId, EngineError> {
+        self.resolve_tree_and_time(id).map(|(tree, _)| tree)
+    }
+
+    /// Resolves `id` to its tree and, when peeling lands on a commit, the
+    /// commit's UTC `committer` timestamp in Unix epoch seconds.
+    ///
+    /// Direct tree objects and commits with an unparseable `committer` header
+    /// return `None` for the timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::resolve_tree`].
+    pub fn resolve_tree_and_time(&self, id: &GixId) -> Result<(GixId, Option<i64>), EngineError> {
         let mut current = *id;
         for _ in 0..=MAX_TAG_PEELS {
             match self.header(&current)? {
-                (Kind::Tree, _) => return Ok(current),
+                (Kind::Tree, _) => return Ok((current, None)),
                 (Kind::Commit, size) => {
                     let data = self.read_object(&current, Kind::Commit, size, MAX_OBJECT_BYTES)?;
-                    return self.first_line_id(&data, b"tree ");
+                    let tree = self.first_line_id(&data, b"tree ")?;
+                    let time = commit_time::parse_committer_time(&data);
+                    return Ok((tree, time));
                 }
                 (Kind::Tag, size) => {
                     let data = self.read_object(&current, Kind::Tag, size, MAX_OBJECT_BYTES)?;
