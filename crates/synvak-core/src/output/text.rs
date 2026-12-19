@@ -40,6 +40,7 @@ pub struct TextOptions {
 ///         warnings: Vec::new(),
 ///     },
 ///     findings: BTreeSet::new(),
+///     policy_fail_on: None,
 /// };
 /// let doc = render_text(&report, TextOptions::default());
 /// assert!(doc.starts_with("synvak audit: no findings\n"));

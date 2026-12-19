@@ -106,6 +106,7 @@ pub(crate) mod fixtures {
                 warnings: vec![ReportWarning::BaseEqualsHead],
             },
             findings,
+            policy_fail_on: None,
         }
     }
 }

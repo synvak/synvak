@@ -5,7 +5,10 @@
 
 use synvak_core::analyzers::signals::SVK_CONFIG_TAMPER;
 use synvak_core::git::{MemId, MemTreeStore, RawEntry};
-use synvak_core::{ConfigError, Db, EngineError, Report, TreeRef, audit, diff};
+use synvak_core::{
+    BaseConfig, ConfigError, Db, EngineError, Report, ReportWarning, Severity, TreeRef, audit,
+    audit_with_config, diff, diff_with_config,
+};
 
 const ENVRC_ENTRY: &str = "shell.direnv.envrc";
 
@@ -183,4 +186,123 @@ fn invalid_base_config_fails_closed() {
         .expect_err("invalid base config must fail");
 
     assert_eq!(err, EngineError::InvalidConfig(ConfigError::Syntax));
+}
+
+#[test]
+fn diff_exposes_base_policy_fail_on_and_ignores_head_fail_on() {
+    let mut store = MemTreeStore::new();
+    let base_cfg = store.add_blob(b"fail_on = \"high\"\n".to_vec());
+    let head_cfg = store.add_blob(b"fail_on = \"none\"\n".to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let base = store.add_tree(vec![regular(b"synvak.toml", base_cfg)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"synvak.toml", head_cfg),
+    ]);
+
+    let rep = run_diff(&store, &base, &head);
+
+    assert_eq!(rep.scope.config_source, "base");
+    assert_eq!(rep.policy_fail_on, Some(Severity::High));
+    assert!(has_tamper(&rep));
+    assert!(has_entry(&rep, ENVRC_ENTRY));
+}
+
+#[test]
+fn audit_with_config_applies_cli_policy_and_ignores_repo_config() {
+    let mut store = MemTreeStore::new();
+    let repo_cfg = store.add_blob(b"fail_on = \"none\"\n".to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"synvak.toml", repo_cfg),
+    ]);
+    let cli_cfg = BaseConfig::parse_from_cli(
+        b"fail_on = \"high\"\n\
+[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+reason = \"reviewed\"\n",
+    )
+    .expect("cli cfg");
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = audit_with_config(&store, tref(&head, "head"), db, Some(&cli_cfg)).expect("audit");
+
+    assert_eq!(rep.scope.config_source, "cli");
+    assert_eq!(rep.policy_fail_on, Some(Severity::High));
+    assert!(!has_entry(&rep, ENVRC_ENTRY));
+    assert!(!has_tamper(&rep));
+}
+
+/// Adversarial: overriding `base` policy via `--config` must NOT disable
+/// `SVK9004` tamper detection when a PR modifies `synvak.toml`.
+#[test]
+fn diff_with_config_overrides_base_policy_but_still_emits_svk9004() {
+    let mut store = MemTreeStore::new();
+    let bad_base = store.add_blob(b"unknown_key = 1\n".to_vec());
+    let head_cfg = store.add_blob(IGNORE_ENVRC.to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let base = store.add_tree(vec![regular(b"synvak.toml", bad_base)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"synvak.toml", head_cfg),
+    ]);
+    let cli_cfg = BaseConfig::parse_from_cli(
+        b"fail_on = \"high\"\n\
+[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+reason = \"reviewed\"\n",
+    )
+    .expect("cli cfg");
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = diff_with_config(
+        &store,
+        Some(tref(&base, "base")),
+        tref(&head, "head"),
+        db,
+        Some(&cli_cfg),
+    )
+    .expect("diff");
+
+    assert_eq!(rep.scope.config_source, "cli");
+    assert_eq!(rep.policy_fail_on, Some(Severity::High));
+    assert!(!has_entry(&rep, ENVRC_ENTRY));
+    assert!(has_tamper(&rep));
+}
+
+#[test]
+fn diff_with_config_equal_base_and_head_reports_cli_source_and_fail_on() {
+    let mut store = MemTreeStore::new();
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let tree = store.add_tree(vec![regular(b"README.md", readme)]);
+    let cli_cfg = BaseConfig::parse_from_cli(b"fail_on = \"high\"\n").expect("cli cfg");
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = diff_with_config(
+        &store,
+        Some(tref(&tree, "same")),
+        tref(&tree, "same"),
+        db,
+        Some(&cli_cfg),
+    )
+    .expect("diff");
+
+    assert_eq!(rep.scope.config_source, "cli");
+    assert_eq!(rep.policy_fail_on, Some(Severity::High));
+    assert!(rep.findings.is_empty());
+    assert_eq!(rep.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
+}
+
+#[test]
+fn audit_without_config_reports_none_policy_fail_on() {
+    let mut store = MemTreeStore::new();
+    let repo_cfg = store.add_blob(b"fail_on = \"critical\"\n".to_vec());
+    let head = store.add_tree(vec![regular(b"synvak.toml", repo_cfg)]);
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = audit(&store, tref(&head, "head"), db).expect("audit");
+
+    assert_eq!(rep.scope.config_source, "default");
+    assert_eq!(rep.policy_fail_on, None);
 }

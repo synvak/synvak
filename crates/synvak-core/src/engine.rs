@@ -1,8 +1,9 @@
 //! Unified `diff` / `audit` analysis engine (ADR-0004, ADR-0009).
 
+mod report;
 mod subtract;
 
-use std::collections::BTreeSet;
+pub use self::report::{AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef};
 
 use synvak_db::Db;
 
@@ -13,96 +14,9 @@ use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::config::{BaseConfig, config_tamper_findings};
 use crate::error::EngineError;
-use crate::finding::Finding;
 use crate::git::{ResolveBudget, TreeStore};
 
 use self::subtract::{is_unanalyzed_signal, same_resolved_target};
-
-/// Analysis mode recorded in [`ScopeHeader`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnalysisMode {
-    /// Full-tree audit (`audit(head) = diff(empty_tree, head)`).
-    Audit,
-    /// Differential analysis between `base` and `head` trees.
-    Diff,
-}
-
-impl AnalysisMode {
-    /// Returns the canonical lowercase mode string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Audit => "audit",
-            Self::Diff => "diff",
-        }
-    }
-}
-
-/// Deterministic warning derived strictly from analysis inputs (ADR-0006, ADR-0009 §3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ReportWarning {
-    /// `base` and `head` resolved to the same object id, so the diff is empty.
-    BaseEqualsHead,
-}
-
-impl ReportWarning {
-    /// Returns the canonical warning message.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::BaseEqualsHead => "base_oid equals head_oid; diff is empty",
-        }
-    }
-
-    /// Returns the stable machine-readable warning code used in `json` output.
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::BaseEqualsHead => "base_equals_head",
-        }
-    }
-}
-
-/// Tree reference passed to [`diff`] and [`audit`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeRef<'a, Id> {
-    /// Tree object id in the [`TreeStore`].
-    pub id: &'a Id,
-    /// Canonical object identifier string reported in [`ScopeHeader`].
-    pub oid: String,
-}
-
-/// Mandatory scope metadata attached to every [`Report`] (ADR-0009 §2).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopeHeader {
-    /// `audit` or `diff`.
-    pub mode: AnalysisMode,
-    /// Base object id (`None` in `audit` mode).
-    pub base_oid: Option<String>,
-    /// Head object id.
-    pub head_oid: String,
-    /// Number of walked entries scanned in the target tree.
-    pub files_scanned: u64,
-    /// Number of tree entries skipped during the target tree walk.
-    pub files_skipped: u64,
-    /// Lowercase hex SHA-256 of the canonical `synvak-db.json` snapshot.
-    pub db_sha256: String,
-    /// Configuration source: `"default"`, or `"base"` when `synvak.toml` was
-    /// loaded from the `base` tree in `diff` mode. Always `"default"` when
-    /// `base` equals `head`, because nothing is analyzed or loaded then.
-    pub config_source: &'static str,
-    /// Deterministic warnings from the analysis inputs.
-    pub warnings: Vec<ReportWarning>,
-}
-
-/// Complete deterministic analysis output ready for rendering.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Report {
-    /// Scope metadata header.
-    pub scope: ScopeHeader,
-    /// Sorted, deduplicated findings.
-    pub findings: BTreeSet<Finding>,
-}
 
 /// Runs a differential analysis between `base` (`None` for an empty tree) and `head`.
 ///
@@ -120,6 +34,30 @@ pub fn diff<S: TreeStore>(
     base: Option<TreeRef<'_, S::Id>>,
     head: TreeRef<'_, S::Id>,
     db: &Db,
+) -> Result<Report, EngineError> {
+    diff_with_config(store, base, head, db, None)
+}
+
+/// Runs a differential analysis between `base` (`None` for an empty tree) and
+/// `head`, optionally applying an explicit `config_override` (such as CLI
+/// `--config`).
+///
+/// When `config_override` is `Some(cfg)`, `cfg` supplies suppressions,
+/// `policy_fail_on`, and `scope.config_source` instead of reading `synvak.toml`
+/// from `base`. `SVK9004` tamper detection still runs in `diff` mode so a PR
+/// cannot smuggle a modified `synvak.toml` into `main` unseen.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading or walking either tree fails, or
+/// [`EngineError::InvalidConfig`] if `config_override` is `None` and the
+/// `base` `synvak.toml` is invalid.
+pub fn diff_with_config<S: TreeStore>(
+    store: &S,
+    base: Option<TreeRef<'_, S::Id>>,
+    head: TreeRef<'_, S::Id>,
+    db: &Db,
+    config_override: Option<&BaseConfig>,
 ) -> Result<Report, EngineError> {
     let mode = if base.is_some() {
         AnalysisMode::Diff
@@ -140,10 +78,11 @@ pub fn diff<S: TreeStore>(
                 files_scanned: 0,
                 files_skipped: 0,
                 db_sha256,
-                config_source: "default",
+                config_source: config_override.map_or("default", |c| c.source().as_str()),
                 warnings: vec![ReportWarning::BaseEqualsHead],
             },
-            findings: BTreeSet::new(),
+            findings: std::collections::BTreeSet::new(),
+            policy_fail_on: config_override.and_then(BaseConfig::fail_on),
         });
     }
 
@@ -156,12 +95,19 @@ pub fn diff<S: TreeStore>(
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
-    // Policy comes only from `base`: a PR editing `synvak.toml` can neither
-    // suppress its own findings nor hide the `SVK9004` tamper alert. Loaded
-    // before any analysis so an invalid policy fails fast.
-    let config = match &base_snap {
-        Some(bs) => BaseConfig::load_from_base_tree(store, bs)?,
-        None => BaseConfig::default(),
+    // Policy comes only from an explicit CLI override or `base`: a PR editing
+    // `synvak.toml` can neither suppress its own findings nor hide `SVK9004`.
+    // Loaded before any analysis so an invalid policy fails fast.
+    let loaded_config;
+    let config: &BaseConfig = match config_override {
+        Some(cfg) => cfg,
+        None => {
+            loaded_config = match &base_snap {
+                Some(bs) => BaseConfig::load_from_base_tree(store, bs)?,
+                None => BaseConfig::default(),
+            };
+            &loaded_config
+        }
     };
     let head_snap = TreeSnapshot::read(store, Some(head.id))?;
     let head_analysis =
@@ -224,6 +170,7 @@ pub fn diff<S: TreeStore>(
             warnings: Vec::new(),
         },
         findings,
+        policy_fail_on: config.fail_on(),
     })
 }
 
@@ -237,7 +184,22 @@ pub fn audit<S: TreeStore>(
     head: TreeRef<'_, S::Id>,
     db: &Db,
 ) -> Result<Report, EngineError> {
-    diff(store, None, head, db)
+    diff_with_config(store, None, head, db, None)
+}
+
+/// Runs a full-tree audit on `head` with an optional explicit [`BaseConfig`]
+/// (such as CLI `--config`). Never reads `synvak.toml` from `head`.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading or walking `head` fails.
+pub fn audit_with_config<S: TreeStore>(
+    store: &S,
+    head: TreeRef<'_, S::Id>,
+    db: &Db,
+    config_override: Option<&BaseConfig>,
+) -> Result<Report, EngineError> {
+    diff_with_config(store, None, head, db, config_override)
 }
 
 #[cfg(test)]

@@ -15,7 +15,10 @@ pub mod parsers;
 pub mod path;
 
 pub use config::{BaseConfig, ConfigError, ConfigSource, IgnoreRule};
-pub use engine::{AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef, audit, diff};
+pub use engine::{
+    AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef, audit, audit_with_config, diff,
+    diff_with_config,
+};
 pub use error::EngineError;
 pub use escape::EscapedText;
 pub use finding::{Finding, Severity, SignalId};

@@ -67,12 +67,17 @@ pub struct Invocation {
     pub command: Command,
     /// Output format.
     pub format: Format,
-    /// Lowest severity that makes the run exit 1; `None` never fails on findings.
-    pub fail_on: Option<Severity>,
+    /// Explicit `--fail-on` override from the CLI:
+    /// - `None`: flag omitted (fall back to policy `fail_on`, or never fail)
+    /// - `Some(None)`: explicit `--fail-on=none` (override policy to never fail)
+    /// - `Some(Some(sev))`: explicit `--fail-on=<sev>` (override policy)
+    pub fail_on: Option<Option<Severity>>,
     /// Color policy for `text` output.
     pub color: ColorChoice,
     /// Repository to open (default: the current directory).
     pub repo: PathBuf,
+    /// Optional explicit `synvak.toml` policy file passed via `--config`.
+    pub config: Option<PathBuf>,
 }
 
 /// Options seen so far; `None` means "not given", so duplicates are detectable.
@@ -82,6 +87,7 @@ struct Seen {
     fail_on: Option<Option<Severity>>,
     color: Option<ColorChoice>,
     repo: Option<PathBuf>,
+    config: Option<PathBuf>,
 }
 
 /// Parses `args` (without the program name).
@@ -126,6 +132,11 @@ where
         if arg == "--repo" || arg.as_encoded_bytes().starts_with(b"--repo=") {
             let value = inline_or_next(&arg, &mut args, "--repo")?;
             set(&mut seen.repo, PathBuf::from(value), "--repo")?;
+            continue;
+        }
+        if arg == "--config" || arg.as_encoded_bytes().starts_with(b"--config=") {
+            let value = inline_or_next(&arg, &mut args, "--config")?;
+            set(&mut seen.config, PathBuf::from(value), "--config")?;
             continue;
         }
         let text = utf8(&arg)?;
@@ -185,9 +196,10 @@ fn finish(command: Command, seen: Seen) -> Invocation {
     Invocation {
         command,
         format: seen.format.unwrap_or(Format::Text),
-        fail_on: seen.fail_on.unwrap_or(None),
+        fail_on: seen.fail_on,
         color: seen.color.unwrap_or(ColorChoice::Auto),
         repo: seen.repo.unwrap_or_else(|| PathBuf::from(".")),
+        config: seen.config,
     }
 }
 
@@ -221,7 +233,11 @@ fn inline_or_next(
     name: &'static str,
 ) -> Result<OsString, UsageError> {
     if arg == name {
-        return rest.next().ok_or(UsageError::MissingValue(name));
+        let next = rest.next().ok_or(UsageError::MissingValue(name))?;
+        if next.is_empty() {
+            return Err(UsageError::MissingValue(name));
+        }
+        return Ok(next);
     }
     let text = utf8(arg)?;
     let value = text.split_once('=').map_or("", |(_, v)| v);

@@ -23,7 +23,7 @@ pub enum UsageError {
     MissingOperand(&'static str),
     /// More operands than the command accepts.
     UnexpectedOperand(EscapedText),
-    /// An argument other than `--repo`'s value is not valid UTF-8.
+    /// An argument other than `--repo` or `--config` values is not valid UTF-8.
     NonUtf8Argument,
 }
 

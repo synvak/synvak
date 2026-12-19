@@ -4,6 +4,7 @@
 //! run logic, kept out of `main.rs` so integration tests can exercise them.
 
 pub mod args;
+mod config_file;
 pub mod run;
 
 /// Usage text printed for `--help`, and after a usage error on `stderr`.
@@ -24,13 +25,15 @@ Options:
   --format <text|json>  Output format on stdout (default: text)
   --fail-on <SEVERITY>  Exit 1 if a finding is at least SEVERITY:
                         none, info, low, medium, high, critical
-                        (default: none)
+                        (default: policy fail_on, or none)
+  --config <PATH>       Use an explicit synvak.toml policy file
+                        (overrides base synvak.toml; required for audit)
   --color <WHEN>        Color text output: never, auto, always
                         (default: auto; NO_COLOR disables auto)
   --repo <PATH>         Repository to analyze (default: .)
   -h, --help            Print this help
   -V, --version         Print the version
 
-Exit codes: 0 ok, 1 findings at or above --fail-on, 2 usage or
+Exit codes: 0 ok, 1 findings at or above --fail-on, 2 usage, config, or
 repository error, 3 fatal I/O error.
 ";
