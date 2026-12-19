@@ -17,7 +17,7 @@ pub mod path;
 pub use config::{BaseConfig, ConfigError, ConfigSource, IgnoreRule};
 pub use engine::{
     AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef, audit, audit_with_config, diff,
-    diff_with_config,
+    diff_with_config, diff_with_policy,
 };
 pub use error::EngineError;
 pub use escape::EscapedText;

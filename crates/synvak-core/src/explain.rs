@@ -7,7 +7,7 @@
 use synvak_db::{Db, Entry};
 
 use crate::analyzers::signals::{
-    SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_TAMPER, SVK_DUPLICATE_KEY,
+    SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_DUPLICATE_KEY,
     SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE,
     SVK_UNANALYZED_TREE_ENTRY, entry_severity,
 };
@@ -131,6 +131,15 @@ pub const SIGNALS: &[SignalInfo] = &[
             ASCII case variants, symlinks, gitlinks, or directory replacements). Policy changes \
             are never applied to the PR that introduces them and always require review.",
         severity: "high",
+    },
+    SignalInfo {
+        id: SVK_CONFIG_EXPIRY,
+        status: SignalStatus::Active,
+        title: "synvak.toml ignore rule expired, over-cap, or unverifiable",
+        description: "An `[[ignore]]` rule with `expires` is past its expiry date, exceeds the \
+            365-day maximum relative to the base commit committer date, or has no base commit \
+            date to validate against. The rule is not applied (fail-closed).",
+        severity: "medium",
     },
 ];
 
