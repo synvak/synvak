@@ -5,12 +5,18 @@
 //! parser sees plain bytes and cannot tell where they came from, so never pass
 //! it bytes from a PR `head` tree or from an audited repository.
 
+mod date;
 mod error;
 mod parse;
 mod tamper;
 
+use std::collections::BTreeSet;
+
+pub use self::date::MAX_EXPIRY_DAYS;
 pub use self::error::ConfigError;
 pub use self::tamper::config_tamper_findings;
+
+use self::date::{ExpiryDate, ExpiryStatus, config_expiry_findings};
 
 use crate::analyzers::glob::matches_glob;
 use crate::analyzers::snapshot::TreeSnapshot;
@@ -76,6 +82,7 @@ pub struct IgnoreRule {
     pub(crate) signal_id: Option<SignalId>,
     pub(crate) db_entry_id: Option<String>,
     pub(crate) paths: Vec<String>,
+    pub(crate) expires: Option<ExpiryDate>,
     pub(crate) reason: String,
 }
 
@@ -98,16 +105,39 @@ impl IgnoreRule {
         &self.paths
     }
 
+    /// Optional inclusive UTC expiry date (`YYYY-MM-DD`).
+    #[must_use]
+    pub fn expires(&self) -> Option<&str> {
+        self.expires.as_ref().map(ExpiryDate::as_str)
+    }
+
     /// Mandatory human justification recorded with the rule.
     #[must_use]
     pub fn reason(&self) -> &str {
         &self.reason
     }
 
-    /// Returns `true` if `finding` matches this rule and is not a protected `SVK9xxx` signal.
+    pub(crate) fn expiry_status(&self, ref_time: Option<i64>) -> ExpiryStatus {
+        self.expires
+            .as_ref()
+            .map_or(ExpiryStatus::Active, |date| date.evaluate(ref_time))
+    }
+
+    /// Returns `true` if `finding` matches this rule, is not protected, and
+    /// has no `expires` constraint (fail-closed without `ref_time`).
     #[must_use]
     pub fn matches(&self, finding: &Finding) -> bool {
+        self.matches_at(finding, None)
+    }
+
+    /// Returns `true` if `finding` matches this rule at UTC `ref_time`
+    /// (Unix epoch seconds) and is not a protected `SVK9xxx` signal.
+    #[must_use]
+    pub fn matches_at(&self, finding: &Finding, ref_time: Option<i64>) -> bool {
         if is_protected_signal(&finding.signal_id) {
+            return false;
+        }
+        if self.expiry_status(ref_time) != ExpiryStatus::Active {
             return false;
         }
         if let Some(sig) = self.signal_id
@@ -256,10 +286,28 @@ impl BaseConfig {
         &self.ignores
     }
 
-    /// Returns `true` if any rule suppresses `finding` (never `true` for `SVK9xxx`).
+    /// Returns `true` if any rule suppresses `finding` without a `ref_time`
+    /// (rules with `expires` never suppress without a base commit date).
     #[must_use]
     pub fn is_suppressed(&self, finding: &Finding) -> bool {
+        self.is_suppressed_at(finding, None)
+    }
+
+    /// Returns `true` if any rule suppresses `finding` at UTC `ref_time`
+    /// (never `true` for `SVK9xxx`).
+    #[must_use]
+    pub fn is_suppressed_at(&self, finding: &Finding, ref_time: Option<i64>) -> bool {
         !is_protected_signal(&finding.signal_id)
-            && self.ignores.iter().any(|rule| rule.matches(finding))
+            && self
+                .ignores
+                .iter()
+                .any(|rule| rule.matches_at(finding, ref_time))
+    }
+
+    /// Emits deduplicated `SVK9005` (`Medium`) findings for rules whose
+    /// `expires` date is expired, over-cap, or unverifiable without `ref_time`.
+    #[must_use]
+    pub fn expiry_findings(&self, ref_time: Option<i64>) -> BTreeSet<Finding> {
+        config_expiry_findings(&self.ignores, ref_time)
     }
 }

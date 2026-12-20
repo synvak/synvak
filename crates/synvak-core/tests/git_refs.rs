@@ -156,3 +156,69 @@ fn hostile_reference_files_fail_closed() {
     assert_eq!(resolve(&store, "a"), Err(EngineError::InvalidGitObject));
     assert_eq!(resolve(&store, "junk"), Err(EngineError::InvalidGitObject));
 }
+
+#[test]
+fn resolve_tree_and_time_extracts_utc_committer_time_only() {
+    let (dir, repo, _tree, _commit) = repo("commit-time");
+    let tree = repo.objects.write_buf(Kind::Tree, b"").expect("tree");
+    let body = format!(
+        "tree {tree}\n\
+author A <a@example.invalid> 111 -0500\n\
+committer B <b@example.invalid> 1780272000 +0900\n\n\
+committer C <c@example.invalid> 999999999 +0000\n"
+    );
+    let commit = repo
+        .objects
+        .write_buf(Kind::Commit, body.as_bytes())
+        .expect("commit");
+    let annotated = tag(&repo, commit, "commit");
+    let store = GixTreeStore::open(&dir).expect("open");
+
+    let commit_id = store.resolve_rev(&commit.to_string()).expect("commit id");
+    assert_eq!(
+        store
+            .resolve_tree_and_time(&commit_id)
+            .map(|(t, time)| (t.to_string(), time)),
+        Ok((tree.to_string(), Some(1_780_272_000)))
+    );
+
+    let tag_id = store.resolve_rev(&annotated.to_string()).expect("tag id");
+    assert_eq!(
+        store
+            .resolve_tree_and_time(&tag_id)
+            .map(|(t, time)| (t.to_string(), time)),
+        Ok((tree.to_string(), Some(1_780_272_000)))
+    );
+
+    let tree_id = store.resolve_rev(&tree.to_string()).expect("tree id");
+    assert_eq!(
+        store
+            .resolve_tree_and_time(&tree_id)
+            .map(|(t, time)| (t.to_string(), time)),
+        Ok((tree.to_string(), None))
+    );
+}
+
+#[test]
+fn resolve_tree_and_time_ignores_spoofed_committer_line_in_body() {
+    let (dir, repo, _tree, _commit) = repo("commit-time-spoof");
+    let tree = repo.objects.write_buf(Kind::Tree, b"").expect("tree");
+    let body = format!(
+        "tree {tree}\n\
+author A <a@example.invalid> 0 +0000\n\n\
+committer Spoof <s@example.invalid> 1780272000 +0000\n"
+    );
+    let commit = repo
+        .objects
+        .write_buf(Kind::Commit, body.as_bytes())
+        .expect("commit");
+    let store = GixTreeStore::open(&dir).expect("open");
+    let commit_id = store.resolve_rev(&commit.to_string()).expect("commit id");
+
+    assert_eq!(
+        store
+            .resolve_tree_and_time(&commit_id)
+            .map(|(t, time)| (t.to_string(), time)),
+        Ok((tree.to_string(), None))
+    );
+}

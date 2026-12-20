@@ -36,6 +36,10 @@ impl Repo {
 
     /// Writes a commit of a flat tree of regular files and points `branch` at it.
     fn commit(&self, branch: &str, files: &[(&str, &[u8])]) -> String {
+        self.commit_at(branch, files, 0, "+0000")
+    }
+
+    fn commit_at(&self, branch: &str, files: &[(&str, &[u8])], unix_secs: i64, tz: &str) -> String {
         let mut files = files.to_vec();
         files.sort_by_key(|(name, _)| *name);
         let mut tree = Vec::new();
@@ -49,7 +53,8 @@ impl Repo {
             .objects
             .write_buf(Kind::Tree, &tree)
             .expect("tree");
-        let body = format!("tree {tree}\nauthor {SIG}\ncommitter {SIG}\n\nc\n");
+        let sig = format!("A <a@example.invalid> {unix_secs} {tz}");
+        let body = format!("tree {tree}\nauthor {SIG}\ncommitter {sig}\n\nc\n");
         let commit = self
             .repo
             .objects
@@ -456,4 +461,99 @@ fn cli_config_output_is_host_path_independent() {
     let run_b = synvak_with_cfg(&repo.dir, &["audit", "main", "--format=json"], &cfg_b);
     assert_eq!(run_a.code, 1);
     assert_eq!(run_a.stdout, run_b.stdout);
+}
+
+#[test]
+fn expires_rule_suppresses_within_window_using_base_commit_committer_date() {
+    let repo = Repo::new("expires-active");
+    let cfg = b"fail_on = \"high\"\n\
+[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+expires = \"2027-06-01\"\n\
+reason = \"approved for one year\"\n";
+    // base: 2026-06-01T23:59:59Z (delta == 365 days, inclusive)
+    repo.commit_at("base", &[("synvak.toml", cfg)], 1_780_358_399, "+0000");
+    // head: 2099-01-01T00:00:00Z (attacker head timestamp must be ignored)
+    repo.commit_at(
+        "head",
+        &[("synvak.toml", cfg), ENVRC],
+        4_070_908_800,
+        "+0000",
+    );
+
+    let run = synvak(&repo.dir, &["diff", "base", "head", "--format=json"]);
+    assert_eq!(run.code, 0);
+    assert!(!run.stdout.contains("shell.direnv.envrc"));
+    assert!(!run.stdout.contains("SVK9005"));
+}
+
+#[test]
+fn expired_rule_in_base_emits_svk9005_and_restores_finding() {
+    let repo = Repo::new("expires-expired");
+    let cfg = b"fail_on = \"high\"\n\
+[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+expires = \"2026-06-01\"\n\
+reason = \"expired exception\"\n";
+    // base: 2026-06-02T00:00:00Z (delta == -1 day)
+    repo.commit_at("base", &[("synvak.toml", cfg)], 1_780_358_400, "+0000");
+    repo.commit_at(
+        "head",
+        &[("synvak.toml", cfg), ENVRC],
+        1_780_358_400,
+        "+0000",
+    );
+
+    let run = synvak(&repo.dir, &["diff", "base", "head", "--format=json"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.contains("shell.direnv.envrc"));
+    assert!(run.stdout.contains("\"signal_id\":\"SVK9005\""));
+}
+
+#[test]
+fn audit_with_cli_config_disables_expiring_rule_and_emits_svk9005() {
+    let repo = Repo::new("expires-audit-cli");
+    repo.commit_at("main", &[ENVRC], 1_780_272_000, "+0000");
+    let cfg = write_cfg(
+        "expiring-cli.toml",
+        b"[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+expires = \"2027-01-01\"\n\
+reason = \"needs base date\"\n",
+    );
+
+    let run = synvak_with_cfg(&repo.dir, &["audit", "main", "--format=json"], &cfg);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("shell.direnv.envrc"));
+    assert!(run.stdout.contains("\"signal_id\":\"SVK9005\""));
+    assert!(!run.stdout.contains(&cfg.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn diff_with_raw_base_tree_oid_emits_svk9005_and_does_not_suppress() {
+    let repo = Repo::new("expires-raw-tree");
+    let cfg = b"[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+expires = \"2027-01-01\"\n\
+reason = \"cannot verify on raw tree\"\n";
+    let base_commit = repo.commit_at("base", &[("synvak.toml", cfg)], 1_780_272_000, "+0000");
+    repo.commit_at(
+        "head",
+        &[("synvak.toml", cfg), ENVRC],
+        1_780_272_000,
+        "+0000",
+    );
+
+    let base_oid = gix::ObjectId::from_hex(base_commit.as_bytes()).expect("oid");
+    let store = synvak_core::git::GixTreeStore::open(&repo.dir).expect("open");
+    let base_id = store.parse_id(&base_oid.to_string()).expect("parse id");
+    let base_tree_oid = store.resolve_tree(&base_id).expect("tree").to_string();
+
+    let run = synvak(
+        &repo.dir,
+        &["diff", &base_tree_oid, "head", "--format=json"],
+    );
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("shell.direnv.envrc"));
+    assert!(run.stdout.contains("\"signal_id\":\"SVK9005\""));
 }

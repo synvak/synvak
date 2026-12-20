@@ -24,6 +24,8 @@ pub const SVK_UNANALYZED_FILE: &str = "SVK9002";
 pub const SVK_UNANALYZED_TREE_ENTRY: &str = "SVK9003";
 /// `synvak.toml` policy file added, modified, removed, or replaced in a `diff`.
 pub const SVK_CONFIG_TAMPER: &str = "SVK9004";
+/// `synvak.toml` `[[ignore]]` rule expired, exceeds 365 days, or lacks a base commit date.
+pub const SVK_CONFIG_EXPIRY: &str = "SVK9005";
 
 /// Constructs a validated [`SignalId`] from a built-in `SVK` constant.
 #[must_use]
@@ -159,9 +161,9 @@ pub fn is_sensitive_filename(name: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_TAMPER, SVK_DUPLICATE_KEY,
-        SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE,
-        SVK_UNANALYZED_TREE_ENTRY, is_sensitive_filename, signal_id,
+        SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER,
+        SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY,
+        SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, is_sensitive_filename, signal_id,
     };
 
     #[test]
@@ -201,6 +203,7 @@ mod tests {
             SVK_UNANALYZED_FILE,
             SVK_UNANALYZED_TREE_ENTRY,
             SVK_CONFIG_TAMPER,
+            SVK_CONFIG_EXPIRY,
         ] {
             assert_eq!(signal_id(raw).as_str(), raw);
             // `synvak explain` must describe every id the engine can emit.

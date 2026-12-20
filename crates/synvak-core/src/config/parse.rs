@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 
+use super::date::ExpiryDate;
 use super::{
     ConfigError, IgnoreRule, MAX_CONFIG_FILE_BYTES, MAX_GLOB_LEN, MAX_IGNORE_RULES,
     MAX_PATHS_PER_RULE, MAX_REASON_CHARS, is_protected_signal,
@@ -25,6 +26,7 @@ struct RawIgnoreRule {
     db_entry_id: Option<String>,
     #[serde(default)]
     paths: Vec<String>,
+    expires: Option<String>,
     reason: String,
 }
 
@@ -103,10 +105,12 @@ fn validate_rule(raw: RawIgnoreRule) -> Result<IgnoreRule, ConfigError> {
             return Err(ConfigError::InvalidPathGlob);
         }
     }
+    let expires = raw.expires.as_deref().map(ExpiryDate::parse).transpose()?;
     Ok(IgnoreRule {
         signal_id,
         db_entry_id,
         paths: raw.paths,
+        expires,
         reason: reason.to_owned(),
     })
 }

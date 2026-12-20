@@ -59,6 +59,26 @@ pub fn diff_with_config<S: TreeStore>(
     db: &Db,
     config_override: Option<&BaseConfig>,
 ) -> Result<Report, EngineError> {
+    diff_with_policy(store, base, head, db, config_override, None)
+}
+
+/// Runs a differential analysis with an optional explicit policy override and
+/// deterministic UTC reference timestamp (Unix epoch seconds) for evaluating
+/// `[[ignore]]` `expires` dates (ADR-0006, ADR-0007 §3).
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if reading or walking either tree fails, or
+/// [`EngineError::InvalidConfig`] if `config_override` is `None` and the
+/// `base` `synvak.toml` is invalid.
+pub fn diff_with_policy<S: TreeStore>(
+    store: &S,
+    base: Option<TreeRef<'_, S::Id>>,
+    head: TreeRef<'_, S::Id>,
+    db: &Db,
+    config_override: Option<&BaseConfig>,
+    ref_time: Option<i64>,
+) -> Result<Report, EngineError> {
     let mode = if base.is_some() {
         AnalysisMode::Diff
     } else {
@@ -153,10 +173,11 @@ pub fn diff_with_config<S: TreeStore>(
     )?);
     sink.insert_prioritized(mode_transition_findings(base_snap.as_ref(), &head_snap));
     sink.insert_prioritized(config_tamper_findings(base_snap.as_ref(), &head_snap));
+    sink.insert_prioritized(config.expiry_findings(ref_time));
     // Suppress after `finish()` so protected `SVK9xxx` results (including the
     // truncation sentinel) are already materialized and can never be dropped.
     let mut findings = sink.finish()?;
-    findings.retain(|f| !config.is_suppressed(f));
+    findings.retain(|f| !config.is_suppressed_at(f, ref_time));
 
     Ok(Report {
         scope: ScopeHeader {

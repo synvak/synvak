@@ -160,19 +160,22 @@ fn analyze(
     // A revision is reported by the object id it names and analyzed by its tree.
     let resolve = |rev: &str| -> Result<_, EngineError> {
         let id = store.resolve_rev(rev)?;
-        Ok((id.to_string(), store.resolve_tree(&id)?))
+        let (tree, time) = store.resolve_tree_and_time(&id)?;
+        Ok((id.to_string(), tree, time))
     };
     let base = base.map(resolve).transpose().map_err(Failure::Engine)?;
-    let (head_oid, head_tree) = resolve(head).map_err(Failure::Engine)?;
+    let (head_oid, head_tree, _) = resolve(head).map_err(Failure::Engine)?;
     let head = TreeRef {
         id: &head_tree,
         oid: head_oid,
     };
-    let base = base.as_ref().map(|(oid, tree)| TreeRef {
+    let ref_time = base.as_ref().and_then(|(_, _, time)| *time);
+    let base = base.as_ref().map(|(oid, tree, _)| TreeRef {
         id: tree,
         oid: oid.clone(),
     });
-    synvak_core::diff_with_config(&store, base, head, db, cli_config).map_err(Failure::Engine)
+    synvak_core::diff_with_policy(&store, base, head, db, cli_config, ref_time)
+        .map_err(Failure::Engine)
 }
 
 /// `--color=auto` colors only a terminal, and `NO_COLOR` vetoes only `auto`:
