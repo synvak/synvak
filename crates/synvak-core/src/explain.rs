@@ -8,8 +8,8 @@ use synvak_db::{Db, Entry};
 
 use crate::analyzers::signals::{
     SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_DUPLICATE_KEY,
-    SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE,
-    SVK_UNANALYZED_TREE_ENTRY, entry_severity,
+    SVK_GITATTRIBUTES_EVASION, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY,
+    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_severity,
 };
 use crate::finding::Severity;
 
@@ -105,6 +105,16 @@ pub const SIGNALS: &[SignalInfo] = &[
             Filename checks catch accidental commits only; renaming a secret file evades them.",
         severity: "high for private key material in a `.pem` file, medium for other sensitive \
             filenames or unreadable `.pem` files, low under test/fixture directories",
+    },
+    SignalInfo {
+        id: SVK_GITATTRIBUTES_EVASION,
+        status: SignalStatus::Active,
+        title: "gitattributes review evasion or driver hook (A9)",
+        description: "A `.gitattributes` rule configures a custom git driver (`filter=`, `diff=`, \
+            `merge=`) or hides/collapses files from diff review (`-diff`, `binary`, \
+            `linguist-generated`, `linguist-vendored`).",
+        severity: "high for custom driver hooks or hiding code/config/broad paths, medium for \
+            LFS/union drivers or narrow non-asset paths, low for routine binary asset extensions",
     },
     SignalInfo {
         id: SVK_UNANALYZED_FILE,
