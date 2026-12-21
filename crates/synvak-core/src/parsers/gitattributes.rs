@@ -1,5 +1,9 @@
 //! Linear, bounded `.gitattributes` parser (ADR-0006, ADR-0008).
 
+mod quote;
+
+use quote::{Quoted, parse_quoted};
+
 /// Maximum byte size for a single `.gitattributes` file (256 KiB).
 pub const MAX_GITATTRIBUTES_BYTES: u64 = 262_144;
 
@@ -136,95 +140,39 @@ fn trim_attr_ws(mut s: &[u8]) -> &[u8] {
 }
 
 fn parse_pattern(line: &[u8], line_no: u32) -> Result<(bool, Vec<u8>, &[u8]), GitAttributesError> {
-    if let Some(after_macro) = line.strip_prefix(b"[attr]") {
-        let end = find_ws(after_macro);
-        let name = &after_macro[..end];
-        if name.is_empty() || name[0] == b'-' || name[0] == b'!' {
-            return Err(GitAttributesError::InvalidSyntax { line: line_no });
+    // Decode first: Git tests the `[attr]` prefix on the unquoted pattern.
+    let (pattern, rest) = match (line[0] == b'"').then(|| parse_quoted(line, line_no)) {
+        Some(Ok(Quoted::Decoded(pat, rest))) => (pat, rest),
+        Some(Err(e)) => return Err(e),
+        Some(Ok(Quoted::Literal)) | None => {
+            let end = find_ws(line);
+            (line[..end].to_vec(), &line[end..])
         }
-        return Ok((true, name.to_vec(), &after_macro[end..]));
-    }
-
-    if line[0] == b'"' {
-        return parse_quoted_pattern(line, line_no);
-    }
-
-    let end = find_ws(line);
-    Ok((false, line[..end].to_vec(), &line[end..]))
-}
-
-fn parse_quoted_pattern(
-    line: &[u8],
-    line_no: u32,
-) -> Result<(bool, Vec<u8>, &[u8]), GitAttributesError> {
-    let mut out = Vec::new();
-    let mut i = 1usize;
-    while i < line.len() {
-        match line[i] {
-            b'"' => {
-                let rest = &line[i + 1..];
-                if !rest.is_empty() && !is_attr_ws(rest[0]) {
-                    return Err(GitAttributesError::InvalidSyntax { line: line_no });
-                }
-                return Ok((false, out, rest));
+    };
+    match pattern.strip_prefix(b"[attr]") {
+        Some(name) => {
+            if name.is_empty() || name[0] == b'-' || name[0] == b'!' {
+                return Err(GitAttributesError::InvalidSyntax { line: line_no });
             }
-            b'\\' => {
-                i += 1;
-                if i >= line.len() {
-                    return Err(GitAttributesError::InvalidSyntax { line: line_no });
-                }
-                let (byte, step) = decode_c_escape(&line[i..], line_no)?;
-                if byte == 0 {
-                    return Err(GitAttributesError::InvalidSyntax { line: line_no });
-                }
-                out.push(byte);
-                i += step;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
+            Ok((true, name.to_vec(), rest))
         }
+        None => Ok((false, pattern, rest)),
     }
-    Err(GitAttributesError::InvalidSyntax { line: line_no })
-}
-
-fn decode_c_escape(slice: &[u8], line_no: u32) -> Result<(u8, usize), GitAttributesError> {
-    match slice[0] {
-        b'a' => Ok((0x07, 1)),
-        b'b' => Ok((0x08, 1)),
-        b'f' => Ok((0x0C, 1)),
-        b'n' => Ok((b'\n', 1)),
-        b'r' => Ok((b'\r', 1)),
-        b't' => Ok((b'\t', 1)),
-        b'v' => Ok((0x0B, 1)),
-        b'0'..=b'3' if slice.len() >= 3 && is_octal(slice[1]) && is_octal(slice[2]) => {
-            let val = u16::from(slice[0] - b'0') * 64
-                + u16::from(slice[1] - b'0') * 8
-                + u16::from(slice[2] - b'0');
-            let byte = u8::try_from(val)
-                .map_err(|_| GitAttributesError::InvalidSyntax { line: line_no })?;
-            Ok((byte, 3))
-        }
-        other => Ok((other, 1)),
-    }
-}
-
-#[inline]
-const fn is_octal(b: u8) -> bool {
-    matches!(b, b'0'..=b'7')
 }
 
 fn parse_attrs(mut rest: &[u8], line_no: u32) -> Result<Vec<GitAttr>, GitAttributesError> {
     let mut attrs = Vec::new();
+    let mut tokens = 0usize;
     loop {
         rest = trim_leading_ws(rest);
         if rest.is_empty() {
             break;
         }
-        if attrs.len() >= MAX_ATTRS_PER_LINE {
+        // Count every token, valid or not, so skipped junk cannot evade the budget.
+        if tokens >= MAX_ATTRS_PER_LINE {
             return Err(GitAttributesError::BudgetExceeded { line: line_no });
         }
+        tokens += 1;
         let end = find_ws(rest);
         let tok = &rest[..end];
         rest = &rest[end..];
@@ -236,29 +184,25 @@ fn parse_attrs(mut rest: &[u8], line_no: u32) -> Result<Vec<GitAttr>, GitAttribu
 }
 
 fn parse_attr_token(tok: &[u8]) -> Option<GitAttr> {
-    if let Some(name) = tok.strip_prefix(b"-") {
-        return (!name.is_empty()).then(|| GitAttr {
-            name: name.to_vec(),
-            state: AttrState::Unset,
-        });
+    // Git drops any `=value` after a `-` or `!` prefix, keeping only the name.
+    let (body, prefixed) = match tok.split_first() {
+        Some((b'-', rest)) => (rest, Some(AttrState::Unset)),
+        Some((b'!', rest)) => (rest, Some(AttrState::Unspecified)),
+        _ => (tok, None),
+    };
+    let eq = body.iter().position(|&b| b == b'=');
+    let name = &body[..eq.unwrap_or(body.len())];
+    if name.is_empty() {
+        return None;
     }
-    if let Some(name) = tok.strip_prefix(b"!") {
-        return (!name.is_empty()).then(|| GitAttr {
-            name: name.to_vec(),
-            state: AttrState::Unspecified,
-        });
-    }
-    if let Some(eq) = tok.iter().position(|&b| b == b'=') {
-        let name = &tok[..eq];
-        let val = &tok[eq + 1..];
-        return (!name.is_empty()).then(|| GitAttr {
-            name: name.to_vec(),
-            state: AttrState::Value(val.to_vec()),
-        });
-    }
-    (!tok.is_empty()).then(|| GitAttr {
-        name: tok.to_vec(),
-        state: AttrState::Set,
+    let state = match (prefixed, eq) {
+        (Some(state), _) => state,
+        (None, Some(eq)) => AttrState::Value(body[eq + 1..].to_vec()),
+        (None, None) => AttrState::Set,
+    };
+    Some(GitAttr {
+        name: name.to_vec(),
+        state,
     })
 }
 
