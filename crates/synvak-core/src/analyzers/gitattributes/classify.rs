@@ -1,13 +1,11 @@
-//! Dangerous attribute classification and bounded macro expansion for A9.
+//! Dangerous attribute classification and bounded rule extraction for A9.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use super::macros::MacroTable;
 use super::scope::{BUILTIN_DIFF_DRIVERS, hiding_severity};
 use crate::finding::Severity;
 use crate::parsers::{AttrState, GitAttr, GitAttrRule, GitAttributesDoc};
-
-/// Maximum deduplicated dangerous attributes retained per `[attr]` macro.
-pub(super) const MAX_ATTRS_PER_MACRO: usize = 64;
 
 /// Maximum deduplicated dangerous rules extracted per `.gitattributes` file.
 pub(super) const MAX_EXTRACTED_RULES_PER_FILE: usize = 4_096;
@@ -21,7 +19,7 @@ pub(super) enum DangerKind {
     ReviewHiding,
 }
 
-/// Deduplicated dangerous attribute stored in a root `[attr]` macro entry.
+/// Classified dangerous attribute (before it is bound to a rule line).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct MacroAttr {
     pub attr: &'static str,
@@ -39,6 +37,8 @@ pub(super) struct DangerousRule {
     pub kind: DangerKind,
     pub severity: Severity,
     pub line: u32,
+    /// Position of the source rule in `GitAttributesDoc::rules` (links back to its tokens).
+    pub index: u32,
 }
 
 /// Bounded extraction output for one `.gitattributes` document.
@@ -48,45 +48,7 @@ pub(super) struct ExtractedRules {
     pub truncated: bool,
 }
 
-/// Root-level `[attr]` macro table mapping macro name to deduplicated dangerous attrs.
-pub(super) type MacroTable = BTreeMap<Vec<u8>, BTreeSet<MacroAttr>>;
-
-/// Merges root-level `[attr]` macros from `doc` into `macros`, supporting bounded
-/// transitive expansion in declaration order (`m1` -> `m2`) with deduplication.
-pub(super) fn merge_root_macros(doc: &GitAttributesDoc, macros: &mut MacroTable) {
-    for rule in &doc.rules {
-        if !rule.is_macro {
-            continue;
-        }
-        let mut hits = BTreeSet::new();
-        for attr in &rule.attrs {
-            if hits.len() >= MAX_ATTRS_PER_MACRO {
-                break;
-            }
-            if let Some(hit) = classify_attr(attr, b"*") {
-                hits.insert(hit);
-            } else if attr.state == AttrState::Set
-                && let Some(prev) = macros.get(&attr.name)
-            {
-                for item in prev {
-                    if hits.len() >= MAX_ATTRS_PER_MACRO {
-                        break;
-                    }
-                    hits.insert(item.clone());
-                }
-            }
-        }
-        if !hits.is_empty() {
-            let entry = macros.entry(rule.pattern.clone()).or_default();
-            for item in hits {
-                if entry.len() >= MAX_ATTRS_PER_MACRO {
-                    break;
-                }
-                entry.insert(item);
-            }
-        }
-    }
-}
+type SeenOnLine = BTreeSet<(&'static str, Option<Vec<u8>>, DangerKind)>;
 
 /// Extracts bounded, deduplicated dangerous rules from `doc`, expanding `root_macros`.
 pub(super) fn extract_dangerous_rules(
@@ -97,15 +59,13 @@ pub(super) fn extract_dangerous_rules(
     let mut out = Vec::new();
     let mut truncated = false;
 
-    for rule in &doc.rules {
-        if rule.is_macro {
-            if is_root && !collect_rule_attrs(rule, Some(root_macros), &mut out) {
-                truncated = true;
-                break;
-            }
+    for (index, rule) in doc.rules.iter().enumerate() {
+        // Git only honours `[attr]` definitions in the root file.
+        if rule.is_macro && !is_root {
             continue;
         }
-        if !collect_rule_attrs(rule, Some(root_macros), &mut out) {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        if !collect_rule_attrs(rule, index, root_macros, &mut out) {
             truncated = true;
             break;
         }
@@ -127,9 +87,11 @@ pub(super) fn extract_dangerous_rules(
     }
 }
 
+/// Returns `false` when the per-file rule cap or the macro expansion cap was hit.
 fn collect_rule_attrs(
     rule: &GitAttrRule,
-    macros: Option<&MacroTable>,
+    index: u32,
+    macros: &MacroTable,
     out: &mut Vec<DangerousRule>,
 ) -> bool {
     let scope_pattern = if rule.is_macro {
@@ -137,43 +99,19 @@ fn collect_rule_attrs(
     } else {
         rule.pattern.as_slice()
     };
-    let mut seen_on_line: BTreeSet<(&'static str, Option<Vec<u8>>, DangerKind)> = BTreeSet::new();
-
-    for attr in &rule.attrs {
-        if let Some(hit) = classify_attr(attr, scope_pattern) {
-            if !push_dedup(rule, hit, &mut seen_on_line, out) {
-                return false;
-            }
-            continue;
-        }
-        if let Some(table) = macros
-            && attr.state == AttrState::Set
-            && let Some(expanded) = table.get(&attr.name)
-        {
-            for item in expanded {
-                let severity = match item.kind {
-                    DangerKind::DriverHook => item.severity,
-                    DangerKind::ReviewHiding => hiding_severity(scope_pattern),
-                };
-                let hit = MacroAttr {
-                    attr: item.attr,
-                    value: item.value.clone(),
-                    kind: item.kind,
-                    severity,
-                };
-                if !push_dedup(rule, hit, &mut seen_on_line, out) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    let mut seen_on_line = SeenOnLine::new();
+    // Expansion happens here, at lookup time, so macro definition order is irrelevant.
+    macros.expand(&rule.attrs, |attr| {
+        classify_attr(attr, scope_pattern)
+            .is_none_or(|hit| push_dedup(rule, index, hit, &mut seen_on_line, out))
+    })
 }
 
 fn push_dedup(
     rule: &GitAttrRule,
+    index: u32,
     hit: MacroAttr,
-    seen: &mut BTreeSet<(&'static str, Option<Vec<u8>>, DangerKind)>,
+    seen: &mut SeenOnLine,
     out: &mut Vec<DangerousRule>,
 ) -> bool {
     if !seen.insert((hit.attr, hit.value.clone(), hit.kind)) {
@@ -189,6 +127,7 @@ fn push_dedup(
         kind: hit.kind,
         severity: hit.severity,
         line: rule.line,
+        index,
     });
     true
 }

@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::classify::{ExtractedRules, MacroTable, extract_dangerous_rules};
+use super::classify::{ExtractedRules, extract_dangerous_rules};
+use super::macros::MacroTable;
 use crate::analyzers::signals::{SVK_UNANALYZED_FILE, located_finding, simple_finding};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::error::EngineError;

@@ -2,14 +2,20 @@
 
 mod cache;
 mod classify;
+mod macros;
 mod scope;
+mod suppress;
 
 pub use self::cache::MAX_TOTAL_GITATTRIBUTES_BYTES;
+pub use self::suppress::MAX_FINDINGS_PER_GITATTRIBUTES;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use self::cache::{GitAttrCache, resolve_and_parse};
-use self::classify::{DangerKind, DangerousRule, MacroTable, merge_root_macros};
+use self::classify::{DangerKind, DangerousRule};
+use self::macros::MacroTable;
+use self::suppress::{BaseSide, Ctx, FileOutcome, compute_outcome, dir_of, dirty_ancestor_dirs};
 use super::budget::FindingSink;
 use super::signals::{
     SVK_GITATTRIBUTES_EVASION, SVK_UNANALYZED_FILE, located_finding, simple_finding,
@@ -21,13 +27,11 @@ use crate::finding::{Finding, Severity};
 use crate::git::{ResolveBudget, TreeStore, WalkEntry};
 use crate::path::RepoPath;
 
-/// Maximum `SVK5006` findings emitted per `.gitattributes` file before failing closed.
-pub const MAX_FINDINGS_PER_GITATTRIBUTES: usize = 64;
-
 const GITATTRIBUTES_NAME: &[u8] = b".gitattributes";
 
-type BaselineKey = (Vec<u8>, &'static str, Option<Vec<u8>>, DangerKind);
-type EmittedKey<'a> = (&'a [u8], &'static str, Option<&'a [u8]>, DangerKind, u32);
+type Entries<'a, Id> = BTreeMap<&'a [u8], &'a WalkEntry<Id>>;
+/// `(head blob, base blob, is_root, dirty descendants)` -> memoized per-file result.
+type OutcomeMemo<Id> = BTreeMap<(Id, Option<Id>, bool, bool), Rc<FileOutcome>>;
 
 /// Analyzes `.gitattributes` files across `base` and `head`, inserting newly
 /// introduced or escalated `SVK5006` directives and sticky `SVK9002` failures
@@ -66,11 +70,43 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
     }
     let base_entries = base.map(collect_gitattributes_entries).unwrap_or_default();
 
-    let head_macros = load_root_macros(store, head, &head_entries, &mut head_cache, head_resolve)?;
+    let (head_macros, overflowed) =
+        load_root_macros(store, head, &head_entries, &mut head_cache, head_resolve)?;
+    for path in overflowed {
+        // A dropped macro attribute is unanalyzed content: fail closed, never "unchanged".
+        sink.insert(simple_finding(
+            Severity::High,
+            SVK_UNANALYZED_FILE,
+            path,
+            ".gitattributes macro definition exceeds attribute budget",
+        ));
+    }
     let base_macros = match base {
-        Some(bs) => load_root_macros(store, bs, &base_entries, &mut base_cache, base_resolve)?,
+        Some(bs) => load_root_macros(store, bs, &base_entries, &mut base_cache, base_resolve)?.0,
         None => MacroTable::new(),
     };
+    let macros_equal = head_macros == base_macros;
+    let macro_names: BTreeSet<Vec<u8>> = head_macros
+        .names()
+        .chain(base_macros.names())
+        .cloned()
+        .collect();
+    let ctx = Ctx {
+        macro_names: &macro_names,
+        macros_equal,
+    };
+
+    let tainted = macro_tainted_paths(
+        store,
+        head,
+        &head_entries,
+        &base_entries,
+        &base_macros.changed_in(&head_macros),
+        &mut head_cache,
+        head_resolve,
+    )?;
+    let dirty_dirs = dirty_ancestor_dirs(&head_entries, &base_entries, &tainted);
+    let mut memo: OutcomeMemo<S::Id> = BTreeMap::new();
 
     for (&path_bytes, head_entry) in &head_entries {
         let is_root = !path_bytes.contains(&b'/');
@@ -87,16 +123,8 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
                 }
             };
 
-        // Fast-path only after `head` parsed cleanly and no root macros changed.
-        if let Some(be) = base_entry
-            && head_entry.kind.is_checkout_file()
-            && be.kind.is_checkout_file()
-            && head_entry.id == be.id
-            && head_macros == base_macros
-        {
-            continue;
-        }
-
+        // Extraction is cached per `Id`; truncation must surface before any
+        // fast path so `diff(T, T)` and `audit(T)` agree (unknown, never unchanged).
         let extracted = head_cache.get_or_extract(&head_blob_id, &head_doc, &head_macros, is_root);
         if extracted.truncated {
             sink.insert(simple_finding(
@@ -106,74 +134,112 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
                 ".gitattributes rules exceed extraction budget",
             ));
         }
+        let dirty_descendants = dirty_dirs.contains(dir_of(path_bytes));
+
+        if let Some(be) = base_entry
+            && head_entry.kind.is_checkout_file()
+            && be.kind.is_checkout_file()
+            && head_entry.id == be.id
+            && macros_equal
+            && !dirty_descendants
+        {
+            continue;
+        }
         if extracted.rules.is_empty() {
             continue;
         }
 
-        let base_baseline = match (base, base_entry) {
+        let base_side = match (base, base_entry) {
             (Some(bs), Some(be)) => {
-                match resolve_and_parse(store, bs, be, &mut base_cache, base_resolve)? {
-                    Ok((base_blob_id, base_doc)) => {
-                        let base_ext = base_cache.get_or_extract(
-                            &base_blob_id,
-                            &base_doc,
-                            &base_macros,
-                            is_root,
-                        );
-                        baseline_map(&base_ext.rules)
-                    }
-                    // Fail-closed: unanalyzed base never suppresses head findings.
-                    Err(_) => BTreeMap::new(),
-                }
+                // Fail-closed: unanalyzed base never suppresses head findings.
+                resolve_and_parse(store, bs, be, &mut base_cache, base_resolve)?.ok()
             }
-            _ => BTreeMap::new(),
+            _ => None,
+        };
+        let key = (
+            head_blob_id.clone(),
+            base_side.as_ref().map(|(id, _)| id.clone()),
+            is_root,
+            dirty_descendants,
+        );
+        let outcome = if let Some(hit) = memo.get(&key) {
+            Rc::clone(hit)
+        } else {
+            let base_ext = base_side.as_ref().map(|(id, doc)| {
+                (
+                    Rc::clone(doc),
+                    base_cache.get_or_extract(id, doc, &base_macros, is_root),
+                )
+            });
+            let side = base_ext.as_ref().map(|(doc, ext)| BaseSide {
+                doc,
+                rules: &ext.rules,
+            });
+            let computed = Rc::new(compute_outcome(
+                &head_doc,
+                &extracted.rules,
+                side.as_ref(),
+                dirty_descendants,
+                &ctx,
+            ));
+            memo.insert(key, Rc::clone(&computed));
+            computed
         };
 
-        let mut emitted = 0usize;
-        let mut emitted_keys: BTreeSet<EmittedKey<'_>> = BTreeSet::new();
-        for rule in &extracted.rules {
-            if !base_baseline.is_empty() {
-                let key = (
-                    rule.pattern.clone(),
-                    rule.attr,
-                    rule.value.clone(),
-                    rule.kind,
-                );
-                if base_baseline
-                    .get(&key)
-                    .is_some_and(|&base_sev| base_sev >= rule.severity)
-                {
-                    continue;
-                }
-            }
-            let dedup = (
-                rule.pattern.as_slice(),
-                rule.attr,
-                rule.value.as_deref(),
-                rule.kind,
-                rule.line,
-            );
-            if !emitted_keys.insert(dedup) {
-                continue;
-            }
-            if emitted >= MAX_FINDINGS_PER_GITATTRIBUTES {
-                sink.insert(simple_finding(
-                    Severity::High,
-                    SVK_UNANALYZED_FILE,
-                    head_entry.path.clone(),
-                    ".gitattributes findings exceed per-file reporting budget",
-                ));
-                break;
-            }
+        // Only the path is per-occurrence; everything else came from the memo.
+        for rule in &outcome.rules {
             sink.insert(rule_finding(&head_entry.path, rule));
-            emitted += 1;
+        }
+        if outcome.over_budget {
+            sink.insert(simple_finding(
+                Severity::High,
+                SVK_UNANALYZED_FILE,
+                head_entry.path.clone(),
+                ".gitattributes findings exceed per-file reporting budget",
+            ));
         }
     }
 
     Ok(())
 }
 
-fn collect_gitattributes_entries<Id>(snap: &TreeSnapshot<Id>) -> BTreeMap<&[u8], &WalkEntry<Id>> {
+/// Unchanged non-root files whose macro uses changed meaning: their (unchanged)
+/// text can no longer be assumed to override ancestors the way it did in base.
+fn macro_tainted_paths<'a, S: TreeStore>(
+    store: &S,
+    snap: &TreeSnapshot<S::Id>,
+    head: &Entries<'a, S::Id>,
+    base: &Entries<'a, S::Id>,
+    changed: &BTreeSet<Vec<u8>>,
+    cache: &mut GitAttrCache<S::Id>,
+    resolve_budget: &mut ResolveBudget,
+) -> Result<BTreeSet<&'a [u8]>, EngineError> {
+    let mut out = BTreeSet::new();
+    if changed.is_empty() {
+        return Ok(out);
+    }
+    for (&path, entry) in head {
+        let unchanged = base
+            .get(path)
+            .is_some_and(|b| b.id == entry.id && b.kind == entry.kind);
+        if !path.contains(&b'/') || !unchanged {
+            continue;
+        }
+        if !entry.kind.is_checkout_file() {
+            out.insert(path);
+        } else if let Ok((_, doc)) = resolve_and_parse(store, snap, entry, cache, resolve_budget)?
+            && doc
+                .rules
+                .iter()
+                .any(|r| !r.is_macro && r.attrs.iter().any(|a| changed.contains(&a.name)))
+        {
+            out.insert(path);
+        }
+    }
+    Ok(out)
+}
+
+fn collect_gitattributes_entries<Id>(snap: &TreeSnapshot<Id>) -> Entries<'_, Id> {
     snap.walk
         .entries
         .iter()
@@ -187,34 +253,27 @@ fn is_gitattributes_raw(raw: &[u8]) -> bool {
     base.eq_ignore_ascii_case(GITATTRIBUTES_NAME)
 }
 
+/// Builds the root macro table and lists root files whose macros overflowed the cap.
 fn load_root_macros<S: TreeStore>(
     store: &S,
     snap: &TreeSnapshot<S::Id>,
-    entries: &BTreeMap<&[u8], &WalkEntry<S::Id>>,
+    entries: &Entries<'_, S::Id>,
     cache: &mut GitAttrCache<S::Id>,
     resolve_budget: &mut ResolveBudget,
-) -> Result<MacroTable, EngineError> {
+) -> Result<(MacroTable, Vec<RepoPath>), EngineError> {
     let mut macros = MacroTable::new();
+    let mut overflowed = Vec::new();
     for (&path_bytes, entry) in entries {
         if path_bytes.contains(&b'/') {
             continue;
         }
-        if let Ok((_, doc)) = resolve_and_parse(store, snap, entry, cache, resolve_budget)? {
-            merge_root_macros(&doc, &mut macros);
+        if let Ok((_, doc)) = resolve_and_parse(store, snap, entry, cache, resolve_budget)?
+            && macros.merge_doc(&doc)
+        {
+            overflowed.push(entry.path.clone());
         }
     }
-    Ok(macros)
-}
-
-fn baseline_map(rules: &[DangerousRule]) -> BTreeMap<BaselineKey, Severity> {
-    let mut map: BTreeMap<BaselineKey, Severity> = BTreeMap::new();
-    for r in rules {
-        let key = (r.pattern.clone(), r.attr, r.value.clone(), r.kind);
-        map.entry(key)
-            .and_modify(|s| *s = (*s).max(r.severity))
-            .or_insert(r.severity);
-    }
-    map
+    Ok((macros, overflowed))
 }
 
 fn rule_finding(path: &RepoPath, rule: &DangerousRule) -> Finding {

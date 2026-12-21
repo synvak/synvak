@@ -37,10 +37,11 @@ pub(super) const BUILTIN_DIFF_DRIVERS: &[&[u8]] = &[
 const BINARY_ASSET_EXTS: &[&[u8]] = &[
     b".png", b".jpg", b".jpeg", b".gif", b".webp", b".ico", b".bmp", b".tiff", b".tif", b".pdf",
     b".woff", b".woff2", b".ttf", b".otf", b".eot", b".mp3", b".mp4", b".wav", b".ogg", b".webm",
-    b".zip", b".gz", b".tar", b".bz2", b".xz", b".7z", b".rar", b".jar", b".war", b".class",
-    b".pyc", b".so", b".dll", b".dylib", b".exe", b".bin", b".wasm", b".sqlite", b".db", b".docx",
+    b".zip", b".gz", b".tar", b".bz2", b".xz", b".7z", b".rar", b".sqlite", b".db", b".docx",
     b".xlsx", b".pptx",
 ];
+// Executable/bytecode artifacts (.wasm .jar .war .class .pyc .so .dll .dylib .exe .bin) are
+// deliberately absent: hiding their diffs conceals runnable code, so they must not be Low.
 
 /// Extensions indicating code, scripts, CI, or structured configs.
 const CODE_OR_CONFIG_EXTS: &[&[u8]] = &[
@@ -67,7 +68,12 @@ const SENSITIVE_PATH_MARKERS: &[&[u8]] = &[
 
 /// Derives hiding severity (`High`/`Medium`/`Low`) from a `.gitattributes` pattern.
 pub(super) fn hiding_severity(pattern: &[u8]) -> Severity {
-    let lower: Vec<u8> = pattern.iter().map(u8::to_ascii_lowercase).collect();
+    // Git's wildmatch treats `\x` as literal `x`, so `a.j\s` matches `a.js`; classify the
+    // unescaped form or an attacker can dodge the extension checks with a backslash.
+    let lower: Vec<u8> = unescape(pattern)
+        .iter()
+        .map(u8::to_ascii_lowercase)
+        .collect();
     let s = lower.as_slice();
     if is_broad_pattern(s)
         || CODE_OR_CONFIG_EXTS.iter().any(|ext| s.ends_with(ext))
@@ -87,6 +93,22 @@ pub(super) fn hiding_severity(pattern: &[u8]) -> Severity {
         return Severity::High;
     }
     Severity::Medium
+}
+
+/// Drops each `\` and keeps the byte after it; a trailing lone `\` is kept.
+fn unescape(pattern: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pattern.len());
+    let mut iter = pattern.iter().copied();
+    while let Some(b) = iter.next() {
+        if b == b'\\'
+            && let Some(next) = iter.next()
+        {
+            out.push(next);
+        } else {
+            out.push(b);
+        }
+    }
+    out
 }
 
 fn is_broad_pattern(pat: &[u8]) -> bool {

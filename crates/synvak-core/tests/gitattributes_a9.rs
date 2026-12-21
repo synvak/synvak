@@ -393,3 +393,265 @@ fn adversarial_macro_expansion_bomb_stays_bounded_and_fast() {
             && f.severity == Severity::High
     }));
 }
+
+fn a9_lines(rep: &synvak_core::engine::Report, path: &[u8]) -> Vec<(u32, Severity)> {
+    rep.findings
+        .iter()
+        .filter(|f| f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION && f.path.as_bytes() == path)
+        .map(|f| (f.line.unwrap_or(0), f.severity))
+        .collect()
+}
+
+fn root_diff(base: &str, head: &str) -> synvak_core::engine::Report {
+    let mut s = MemTreeStore::new();
+    let bb = s.add_blob(base.as_bytes().to_vec());
+    let hb = s.add_blob(head.as_bytes().to_vec());
+    let b = s.add_tree(vec![file(b".gitattributes", bb)]);
+    let h = s.add_tree(vec![file(b".gitattributes", hb)]);
+    diff(
+        &s,
+        Some(tref(&b, "b")),
+        tref(&h, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff")
+}
+
+#[test]
+fn forward_referenced_macro_expands_regardless_of_definition_order() {
+    let head = "[attr]a b\n[attr]b -diff\n*.js a\n";
+    let mut s = MemTreeStore::new();
+    let hb = s.add_blob(head.as_bytes().to_vec());
+    let h = s.add_tree(vec![file(b".gitattributes", hb)]);
+    let rep = audit(&s, tref(&h, "h"), Db::embedded().expect("db")).expect("audit");
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, sev)| l == 3 && sev == Severity::High)
+    );
+    let d = root_diff("[attr]b -diff\n", head);
+    assert!(a9_lines(&d, b".gitattributes").iter().any(|&(l, _)| l == 3));
+}
+
+#[test]
+fn cyclic_macros_terminate_and_still_expand() {
+    let rep = root_diff("", "[attr]a b\n[attr]b a -diff\n*.js a\n");
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 3)
+    );
+}
+
+#[test]
+fn macro_attribute_overflow_fails_closed() {
+    let body: String = (0..70).map(|i| format!(" x{i}")).collect();
+    let rep = root_diff("", &format!("[attr]big{body}\n"));
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_UNANALYZED_FILE)
+    );
+}
+
+#[test]
+fn reorder_attack_is_not_subtracted() {
+    let rep = root_diff("*.js -diff\n*.js diff\n", "*.js diff\n*.js -diff\n");
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 2)
+    );
+}
+
+#[test]
+fn removing_a_later_overriding_line_is_not_subtracted() {
+    let rep = root_diff("*.js -diff\n*.js diff\n", "*.js -diff\n");
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 1)
+    );
+}
+
+#[test]
+fn deleting_an_overriding_subdir_file_is_not_subtracted() {
+    let mut s = MemTreeStore::new();
+    let root = s.add_blob(b"*.js -diff\n".to_vec());
+    let sub = s.add_blob(b"*.js diff\n".to_vec());
+    let readme = s.add_blob(b"x".to_vec());
+    let sub_with = s.add_tree(vec![file(b".gitattributes", sub)]);
+    let sub_without = s.add_tree(vec![file(b"README", readme)]);
+    let b = s.add_tree(vec![file(b".gitattributes", root), dir(b"sub", sub_with)]);
+    let h = s.add_tree(vec![
+        file(b".gitattributes", root),
+        dir(b"sub", sub_without),
+    ]);
+    let rep = diff(
+        &s,
+        Some(tref(&b, "b")),
+        tref(&h, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 1),
+        "{:#?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn unchanged_root_without_descendant_changes_stays_subtracted() {
+    let mut s = MemTreeStore::new();
+    let root = s.add_blob(b"*.js -diff\n".to_vec());
+    let sub = s.add_blob(b"*.md foo\n".to_vec());
+    let sub_t = s.add_tree(vec![file(b".gitattributes", sub)]);
+    let t = s.add_tree(vec![file(b".gitattributes", root), dir(b"sub", sub_t)]);
+    let rep = diff(
+        &s,
+        Some(tref(&t, "b")),
+        tref(&t, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert!(a9_lines(&rep, b".gitattributes").is_empty());
+}
+
+#[test]
+fn benign_macro_override_change_is_not_subtracted() {
+    // Base: `keep` restores `diff` after the hiding line. Head: `keep` no longer does.
+    let base = "[attr]keep diff\n*.js -diff\n*.js keep\n";
+    let head = "[attr]keep foo\n*.js -diff\n*.js keep\n";
+    let rep = root_diff(base, head);
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 2)
+    );
+}
+
+#[test]
+fn unchanged_subdir_using_redefined_macro_makes_ancestor_dirty() {
+    let mut s = MemTreeStore::new();
+    let base_root = s.add_blob(b"[attr]keep diff\n*.js -diff\n".to_vec());
+    let head_root = s.add_blob(b"[attr]keep foo\n*.js -diff\n".to_vec());
+    let sub = s.add_blob(b"*.js keep\n".to_vec());
+    let sub_t = s.add_tree(vec![file(b".gitattributes", sub)]);
+    let b = s.add_tree(vec![file(b".gitattributes", base_root), dir(b"sub", sub_t)]);
+    let h = s.add_tree(vec![file(b".gitattributes", head_root), dir(b"sub", sub_t)]);
+    let rep = diff(
+        &s,
+        Some(tref(&b, "b")),
+        tref(&h, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 2)
+    );
+}
+
+#[test]
+fn audit_equals_diff_from_empty_for_reordered_and_macro_content() {
+    let content = "[attr]a b\n[attr]b -diff\n*.js diff\n*.js -diff\n*.rs a\n";
+    let mut s = MemTreeStore::new();
+    let hb = s.add_blob(content.as_bytes().to_vec());
+    let h = s.add_tree(vec![file(b".gitattributes", hb)]);
+    let a = audit(&s, tref(&h, "h"), Db::embedded().expect("db")).expect("audit");
+    let d = diff(&s, None, tref(&h, "h"), Db::embedded().expect("db")).expect("diff");
+    assert_eq!(a.findings, d.findings);
+}
+
+#[test]
+fn backslash_escaped_pattern_keeps_code_severity() {
+    let mut s = MemTreeStore::new();
+    let hb = s.add_blob(b"a.j\\s -diff\nmain.js -diff\nfoo\\ -diff\n".to_vec());
+    let h = s.add_tree(vec![file(b".gitattributes", hb)]);
+    let rep = audit(&s, tref(&h, "h"), Db::embedded().expect("db")).expect("audit");
+    let lines = a9_lines(&rep, b".gitattributes");
+    assert!(lines.contains(&(1, Severity::High)), "{lines:?}");
+    assert!(lines.contains(&(2, Severity::High)), "{lines:?}");
+}
+
+#[test]
+fn executable_and_bytecode_extensions_are_not_low() {
+    let exts = [
+        "wasm", "jar", "war", "class", "pyc", "so", "dll", "dylib", "exe", "bin",
+    ];
+    let content: String = exts.iter().map(|e| format!("*.{e} -diff\n")).collect();
+    let mut s = MemTreeStore::new();
+    let hb = s.add_blob(content.into_bytes());
+    let h = s.add_tree(vec![file(b".gitattributes", hb)]);
+    let rep = audit(&s, tref(&h, "h"), Db::embedded().expect("db")).expect("audit");
+    let lines = a9_lines(&rep, b".gitattributes");
+    assert_eq!(lines.len(), exts.len());
+    assert!(lines.iter().all(|&(_, sev)| sev > Severity::Low));
+}
+
+#[test]
+fn unchanged_truncated_blob_emits_svk9002_in_audit_and_diff() {
+    let mut content = String::from("[attr]m1 -diff filter=a filter=b\n");
+    for i in 0..4000 {
+        content.push_str(&format!("*.a{i} m1\n"));
+    }
+    let mut s = MemTreeStore::new();
+    let blob = s.add_blob(content.into_bytes());
+    let t = s.add_tree(vec![file(b".gitattributes", blob)]);
+    // The engine short-circuits identical trees, so give base an unrelated extra file.
+    let extra = s.add_blob(b"x".to_vec());
+    let base_t = s.add_tree(vec![file(b".gitattributes", blob), file(b"README", extra)]);
+    let count = |rep: &synvak_core::engine::Report| {
+        rep.findings
+            .iter()
+            .filter(|f| {
+                f.signal_id.as_str() == SVK_UNANALYZED_FILE
+                    && f.path.as_bytes() == b".gitattributes"
+                    && f.message == ".gitattributes rules exceed extraction budget"
+            })
+            .count()
+    };
+    let a = audit(&s, tref(&t, "h"), Db::embedded().expect("db")).expect("audit");
+    let d = diff(
+        &s,
+        Some(tref(&base_t, "b")),
+        tref(&t, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert_eq!(count(&a), 1);
+    assert_eq!(count(&d), 1);
+}
+
+#[test]
+fn many_paths_sharing_one_large_blob_pair_are_reported_consistently() {
+    let mut head = String::new();
+    for i in 0..4000 {
+        head.push_str(&format!("*.a{i} -diff\n"));
+    }
+    let base = format!("{head}*.zzz -diff\n");
+    let mut s = MemTreeStore::new();
+    let hb = s.add_blob(head.into_bytes());
+    let bb = s.add_blob(base.into_bytes());
+    let ht = s.add_tree(vec![file(b".gitattributes", hb)]);
+    let bt = s.add_tree(vec![file(b".gitattributes", bb)]);
+    let names: Vec<Vec<u8>> = (0..5000).map(|i| format!("d{i:06}").into_bytes()).collect();
+    let h = s.add_tree(names.iter().map(|n| dir(n, ht)).collect());
+    let b = s.add_tree(names.iter().map(|n| dir(n, bt)).collect());
+    let rep = diff(
+        &s,
+        Some(tref(&b, "b")),
+        tref(&h, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    // Every `-diff` line except the last is followed by another `diff` mention, so it
+    // cannot be proven unchanged and is reported (capped) for each path identically.
+    let first = a9_lines(&rep, b"d000000/.gitattributes");
+    assert!(!first.is_empty());
+    assert!(first.iter().all(|&(l, _)| l <= 4000));
+}
