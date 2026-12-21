@@ -71,3 +71,61 @@ fn adversarial_invalid_tokens_count_against_attr_budget() {
         Err(GitAttributesError::BudgetExceeded { line: 1 })
     );
 }
+
+fn macro_name(input: &[u8]) -> Result<Option<Vec<u8>>, GitAttributesError> {
+    let doc = parse_gitattributes(input)?;
+    Ok(doc
+        .rules
+        .iter()
+        .find(|r| r.is_macro)
+        .map(|r| r.pattern.clone()))
+}
+
+#[test]
+fn adversarial_quoted_macro_leading_space_is_skipped() -> TestResult {
+    // git: `"[attr] foo" -diff` defines macro `foo` (leading blanks skipped)
+    assert_eq!(
+        macro_name(b"\"[attr] foo\" -diff\n")?,
+        Some(b"foo".to_vec())
+    );
+    Ok(())
+}
+
+#[test]
+fn adversarial_quoted_macro_leading_octal_space_is_skipped() -> TestResult {
+    // git: `"[attr]\040foo"` unquotes to `[attr] foo` => macro `foo`
+    assert_eq!(
+        macro_name(b"\"[attr]\\040foo\" -diff\n")?,
+        Some(b"foo".to_vec())
+    );
+    Ok(())
+}
+
+#[test]
+fn adversarial_quoted_macro_name_ends_at_blank() -> TestResult {
+    // git: macro name is cut at the first blank => `foo`
+    assert_eq!(
+        macro_name(b"\"[attr]foo bar\" -diff\n")?,
+        Some(b"foo".to_vec())
+    );
+    Ok(())
+}
+
+#[test]
+fn adversarial_quoted_macro_trailing_tab_escape() -> TestResult {
+    // git: `"[attr]foo\t"` => macro `foo` (tab is a blank)
+    assert_eq!(
+        macro_name(b"\"[attr]foo\\t\" -diff\n")?,
+        Some(b"foo".to_vec())
+    );
+    Ok(())
+}
+
+#[test]
+fn adversarial_macro_invalid_name_char_is_rejected() {
+    // git: `attr_name_valid` rejects `$`, so Git drops the line; we fail closed
+    assert_eq!(
+        parse_gitattributes(b"[attr]a$b -diff\n"),
+        Err(GitAttributesError::InvalidSyntax { line: 1 })
+    );
+}

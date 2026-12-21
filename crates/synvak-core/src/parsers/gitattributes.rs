@@ -139,6 +139,20 @@ fn trim_attr_ws(mut s: &[u8]) -> &[u8] {
     s
 }
 
+/// Blanks Git uses around a macro name (`blank` in attr.c): wider than `is_attr_ws`.
+const fn is_name_blank(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Git's `attr_name_valid`: non-empty, `[A-Za-z0-9._-]` only, no leading `-`.
+fn attr_name_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name[0] != b'-'
+        && name
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn parse_pattern(line: &[u8], line_no: u32) -> Result<(bool, Vec<u8>, &[u8]), GitAttributesError> {
     // Decode first: Git tests the `[attr]` prefix on the unquoted pattern.
     let (pattern, rest) = match (line[0] == b'"').then(|| parse_quoted(line, line_no)) {
@@ -150,8 +164,20 @@ fn parse_pattern(line: &[u8], line_no: u32) -> Result<(bool, Vec<u8>, &[u8]), Gi
         }
     };
     match pattern.strip_prefix(b"[attr]") {
-        Some(name) => {
-            if name.is_empty() || name[0] == b'-' || name[0] == b'!' {
+        Some(tail) => {
+            // Git skips leading blanks, then cuts the name at the next blank
+            // (`parse_attr_line`); blanks only survive inside quoted patterns.
+            let start = tail
+                .iter()
+                .position(|&b| !is_name_blank(b))
+                .unwrap_or(tail.len());
+            let tail = &tail[start..];
+            let end = tail
+                .iter()
+                .position(|&b| is_name_blank(b))
+                .unwrap_or(tail.len());
+            let name = &tail[..end];
+            if !attr_name_valid(name) {
                 return Err(GitAttributesError::InvalidSyntax { line: line_no });
             }
             Ok((true, name.to_vec(), rest))
