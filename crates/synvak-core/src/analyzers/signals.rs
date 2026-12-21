@@ -18,6 +18,8 @@ pub const SVK_SYMLINK_ANOMALY: &str = "SVK5003";
 pub const SVK_SUSPICIOUS_MODE: &str = "SVK5004";
 /// Sensitive filename or credential file (D2).
 pub const SVK_SENSITIVE_FILENAME: &str = "SVK5005";
+/// `.gitattributes` review-evasion or git driver hook directive (A9).
+pub const SVK_GITATTRIBUTES_EVASION: &str = "SVK5006";
 /// Tier 1 file could not be analyzed (parse error or size budget exceeded).
 pub const SVK_UNANALYZED_FILE: &str = "SVK9002";
 /// Git tree entry skipped during walk (`BadName`, `GitDir`, or `TooDeep`).
@@ -162,8 +164,9 @@ pub fn is_sensitive_filename(name: &[u8]) -> bool {
 mod tests {
     use super::{
         SVK_AUTORUN_MATCH, SVK_CASE_COLLISION, SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER,
-        SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE, SVK_SYMLINK_ANOMALY,
-        SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, is_sensitive_filename, signal_id,
+        SVK_DUPLICATE_KEY, SVK_GITATTRIBUTES_EVASION, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE,
+        SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, is_sensitive_filename,
+        signal_id,
     };
 
     #[test]
@@ -200,6 +203,7 @@ mod tests {
             SVK_SYMLINK_ANOMALY,
             SVK_SUSPICIOUS_MODE,
             SVK_SENSITIVE_FILENAME,
+            SVK_GITATTRIBUTES_EVASION,
             SVK_UNANALYZED_FILE,
             SVK_UNANALYZED_TREE_ENTRY,
             SVK_CONFIG_TAMPER,

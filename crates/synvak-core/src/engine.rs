@@ -8,6 +8,7 @@ pub use self::report::{AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef
 use synvak_db::Db;
 
 use crate::analyzers::budget::{FindingSink, JsonCache};
+use crate::analyzers::gitattributes::collect_gitattributes_findings;
 use crate::analyzers::heuristics::mode_transition_findings;
 use crate::analyzers::indirection::indirection_findings_with_caches;
 use crate::analyzers::snapshot::TreeSnapshot;
@@ -172,6 +173,14 @@ pub fn diff_with_policy<S: TreeStore>(
         &mut head_resolve,
     )?);
     sink.insert_prioritized(mode_transition_findings(base_snap.as_ref(), &head_snap));
+    collect_gitattributes_findings(
+        store,
+        base_snap.as_ref(),
+        &head_snap,
+        &mut base_resolve,
+        &mut head_resolve,
+        &mut sink,
+    )?;
     sink.insert_prioritized(config_tamper_findings(base_snap.as_ref(), &head_snap));
     sink.insert_prioritized(config.expiry_findings(ref_time));
     // Suppress after `finish()` so protected `SVK9xxx` results (including the
