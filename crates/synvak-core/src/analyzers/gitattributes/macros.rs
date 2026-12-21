@@ -101,35 +101,43 @@ impl MacroTable {
         true
     }
 
-    /// Fully expanded attribute set reachable from macro `name`.
-    fn effective(&self, name: &[u8], budget: &mut usize) -> BTreeSet<GitAttr> {
+    /// Fully expanded attribute set reachable from macro `name`, plus whether the
+    /// expansion was truncated (step cap or exhausted shared `budget`).
+    fn effective(&self, name: &[u8], budget: &mut usize) -> (BTreeSet<GitAttr>, bool) {
         let root = [GitAttr {
             name: name.to_vec(),
             state: AttrState::Set,
         }];
         let mut seen = BTreeSet::new();
-        // A truncated expansion still yields a deterministic (partial) set.
-        self.expand(&root, budget, |a| {
+        let complete = self.expand(&root, budget, |a| {
             seen.insert(a.clone());
             true
         });
-        seen
+        (seen, !complete)
     }
 
-    /// Macros defined in `self` (base) whose effective expansion differs in `head`.
-    /// Equal tables short-circuit; once the work budget is spent, every remaining
-    /// macro is reported changed (over-reporting only widens the dirty set).
+    /// Macros whose effective expansion differs between `self` (base) and `head`,
+    /// over the UNION of names (a macro defined on one side only is changed).
+    /// Equal tables short-circuit. A truncated expansion on either side is not
+    /// comparable: an attacker could spend the shared budget on filler macros so a
+    /// real change is truncated identically on both sides. In that case every name
+    /// from both tables is reported changed (over-reporting only widens the dirty set).
     pub(super) fn changed_in(&self, head: &Self) -> BTreeSet<Vec<u8>> {
         if self == head {
             return BTreeSet::new();
         }
+        let all: BTreeSet<&Vec<u8>> = self.defs.keys().chain(head.defs.keys()).collect();
         let mut budget = MAX_TABLE_DIFF_STEPS;
         let mut changed = BTreeSet::new();
-        for name in self.defs.keys() {
-            let base_set = self.effective(name, &mut budget);
-            let head_set = head.effective(name, &mut budget);
-            if budget == 0 || base_set != head_set {
-                changed.insert(name.clone());
+        for name in &all {
+            let (base_set, base_cut) = self.effective(name, &mut budget);
+            let (head_set, head_cut) = head.effective(name, &mut budget);
+            if base_cut || head_cut {
+                return all.into_iter().cloned().collect();
+            }
+            let one_sided = !self.defs.contains_key(*name) || !head.defs.contains_key(*name);
+            if one_sided || base_set != head_set {
+                changed.insert((*name).clone());
             }
         }
         changed

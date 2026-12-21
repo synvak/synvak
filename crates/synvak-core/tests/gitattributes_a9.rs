@@ -117,12 +117,12 @@ fn diff_reports_only_new_rules_and_expands_root_macros_in_subdirs() {
     ]);
 
     let rep = diff(&store, Some(tref(&base, "b1")), tref(&head, "h1"), db).expect("diff");
-    // Unchanged `*.png binary` is subtracted.
-    assert!(
-        !rep.findings
-            .iter()
-            .any(|f| f.line == Some(1) && f.path.as_bytes() == b".gitattributes")
-    );
+    // A head-only macro is "changed", so the unchanged root `*.png binary` is conservatively re-reported.
+    assert!(rep.findings.iter().any(|f| {
+        f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION
+            && f.path.as_bytes() == b".gitattributes"
+            && f.line == Some(1)
+    }));
     // Both the root macro definition AND the subdir expansion on `src/.gitattributes` must fire High.
     assert!(rep.findings.iter().any(|f| {
         f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION
@@ -841,5 +841,116 @@ fn removed_too_deep_directory_hiding_override_is_reported() {
             .any(|f| f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION),
         "silent: {:#?}",
         rep.findings
+    );
+}
+
+/// Fillers `lo..hi`: clusters of 60 macros that each reference the other 59, so one
+/// expansion costs ~3540 body tokens yet stays under the 4096 per-line step cap.
+fn filler_defs(lo: usize, hi: usize) -> String {
+    let mut s = String::new();
+    for i in lo..hi {
+        s.push_str(&format!("[attr]f{i:04}"));
+        let c = i / 60;
+        for k in 0..60 {
+            let o = c * 60 + k;
+            if o != i {
+                s.push_str(&format!(" f{o:04}"));
+            }
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// Returns (svk5006 on root line 1, any svk9002).
+fn run_filler(split: usize) -> (bool, bool) {
+    let per = 20;
+    let n = split * per;
+    let dummies: String = (0..63).map(|i| format!(" x{i}")).collect();
+    let mut s = MemTreeStore::new();
+    let mk = |s: &mut MemTreeStore, zz: &str| {
+        let mut root = format!("*.js -diff\n[attr]zz {zz}{dummies}\n");
+        root.push_str(&filler_defs(0, if n > 0 { per } else { 0 }));
+        let mut ents = vec![file(b".gitattributes", s.add_blob(root.into_bytes()))];
+        for (j, name) in [
+            b".GITATTRIBUTES".as_slice(),
+            b".Gitattributes".as_slice(),
+            b".gitAttributes".as_slice(),
+            b".gitattributeS".as_slice(),
+            b".GitAttributes".as_slice(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if split > j + 1 {
+                let body = filler_defs(per * (j + 1), per * (j + 2));
+                ents.push(file(name, s.add_blob(body.into_bytes())));
+            }
+        }
+        ents
+    };
+    let mut be = mk(&mut s, "diff");
+    let mut he = mk(&mut s, "foo");
+    let sub = s.add_blob(b"*.js zz\n".to_vec());
+    let sub_t = s.add_tree(vec![file(b".gitattributes", sub)]);
+    be.push(dir(b"sub", sub_t));
+    he.push(dir(b"sub", sub_t));
+    let b = s.add_tree(be);
+    let h = s.add_tree(he);
+    let rep = diff(
+        &s,
+        Some(tref(&b, "b")),
+        tref(&h, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    (
+        rep.findings.iter().any(|f| {
+            f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION
+                && f.path.as_bytes() == b".gitattributes"
+                && f.line == Some(1)
+        }),
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_UNANALYZED_FILE),
+    )
+}
+
+#[test]
+fn filler_control_changed_macro_is_reported() {
+    assert!(run_filler(0).0);
+}
+
+#[test]
+fn filler_macros_exhaust_diff_budget_and_blind_changed_set() {
+    let (reported, any9002) = run_filler(6);
+    assert!(
+        reported || any9002,
+        "silent miss: changed macro `zz` undetected, no finding at all"
+    );
+}
+
+#[test]
+fn head_only_macro_used_by_unchanged_nested_file_reports_ancestor_rule() {
+    let mut s = MemTreeStore::new();
+    let sub = s.add_blob(b"*.js zz\n".to_vec());
+    let sub_t = s.add_tree(vec![file(b".gitattributes", sub)]);
+    let base_root = s.add_blob(b"*.js text\n".to_vec());
+    let head_root = s.add_blob(b"*.js -diff\n[attr]zz -diff\n".to_vec());
+    let b = s.add_tree(vec![file(b".gitattributes", base_root), dir(b"sub", sub_t)]);
+    let h = s.add_tree(vec![file(b".gitattributes", head_root), dir(b"sub", sub_t)]);
+    let rep = diff(
+        &s,
+        Some(tref(&b, "b")),
+        tref(&h, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION
+                && f.path.as_bytes() == b".gitattributes"),
+        "head-only macro must dirty the nested user"
     );
 }
