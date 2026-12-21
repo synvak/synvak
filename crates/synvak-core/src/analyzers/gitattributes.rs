@@ -5,6 +5,7 @@ mod classify;
 mod macros;
 mod scope;
 mod suppress;
+mod taint;
 
 pub use self::cache::MAX_TOTAL_GITATTRIBUTES_BYTES;
 pub use self::suppress::MAX_FINDINGS_PER_GITATTRIBUTES;
@@ -16,6 +17,7 @@ use self::cache::{GitAttrCache, resolve_and_parse};
 use self::classify::{DangerKind, DangerousRule};
 use self::macros::MacroTable;
 use self::suppress::{BaseSide, Ctx, FileOutcome, compute_outcome, dir_of, dirty_ancestor_dirs};
+use self::taint::{load_root_macros, macro_tainted_paths};
 use super::budget::FindingSink;
 use super::signals::{
     SVK_GITATTRIBUTES_EVASION, SVK_UNANALYZED_FILE, located_finding, simple_finding,
@@ -52,7 +54,7 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
     let mut base_cache = GitAttrCache::new();
 
     for skipped in &head.walk.skipped {
-        if is_gitattributes_raw(&skipped.path) {
+        if is_skipped_gitattributes(&skipped.path) {
             let path = RepoPath::new(skipped.path.clone())
                 .unwrap_or_else(|_| RepoPath::new(b"<invalid-path>".to_vec()).expect("valid"));
             sink.insert(simple_finding(
@@ -96,7 +98,11 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
         macros_equal,
     };
 
-    let tainted = macro_tainted_paths(
+    // Git keeps only the LAST `[attr]m` line, which the union table cannot model, so
+    // a redefined name anywhere makes every baseline comparison unsound: report all.
+    let subtract = !(head_macros.has_redefinition() || base_macros.has_redefinition());
+
+    let mut tainted = macro_tainted_paths(
         store,
         head,
         &head_entries,
@@ -105,7 +111,33 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
         &mut head_cache,
         head_resolve,
     )?;
-    let dirty_dirs = dirty_ancestor_dirs(&head_entries, &base_entries, &tainted);
+    // A skipped `.gitattributes` (either side) is invisible to the diff, so its
+    // ancestors' rules may be overridden or un-overridden without a trace.
+    tainted.extend(
+        base.into_iter()
+            .chain(std::iter::once(head))
+            .flat_map(|snap| snap.walk.skipped.iter())
+            .filter(|sk| is_skipped_gitattributes(&sk.path))
+            .map(|sk| sk.path.as_slice()),
+    );
+    let mut dirty_dirs = dirty_ancestor_dirs(&head_entries, &base_entries, &tainted);
+    // A skipped DIRECTORY (TooDeep, BadName, GitDir, ...) may hide an overriding
+    // `.gitattributes`, so removing or adding one flips ancestor rules unseen.
+    // Whatever its name or reason, dirty every directory containing it.
+    for sk in base
+        .into_iter()
+        .chain(std::iter::once(head))
+        .flat_map(|snap| snap.walk.skipped.iter())
+    {
+        let mut dir = dir_of(&sk.path);
+        loop {
+            dirty_dirs.insert(dir);
+            if dir.is_empty() {
+                break;
+            }
+            dir = dir_of(dir);
+        }
+    }
     let mut memo: OutcomeMemo<S::Id> = BTreeMap::new();
 
     for (&path_bytes, head_entry) in &head_entries {
@@ -140,6 +172,7 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
             && head_entry.kind.is_checkout_file()
             && be.kind.is_checkout_file()
             && head_entry.id == be.id
+            && subtract
             && macros_equal
             && !dirty_descendants
         {
@@ -150,7 +183,7 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
         }
 
         let base_side = match (base, base_entry) {
-            (Some(bs), Some(be)) => {
+            (Some(bs), Some(be)) if subtract => {
                 // Fail-closed: unanalyzed base never suppresses head findings.
                 resolve_and_parse(store, bs, be, &mut base_cache, base_resolve)?.ok()
             }
@@ -203,42 +236,6 @@ pub(crate) fn collect_gitattributes_findings<S: TreeStore>(
     Ok(())
 }
 
-/// Unchanged non-root files whose macro uses changed meaning: their (unchanged)
-/// text can no longer be assumed to override ancestors the way it did in base.
-fn macro_tainted_paths<'a, S: TreeStore>(
-    store: &S,
-    snap: &TreeSnapshot<S::Id>,
-    head: &Entries<'a, S::Id>,
-    base: &Entries<'a, S::Id>,
-    changed: &BTreeSet<Vec<u8>>,
-    cache: &mut GitAttrCache<S::Id>,
-    resolve_budget: &mut ResolveBudget,
-) -> Result<BTreeSet<&'a [u8]>, EngineError> {
-    let mut out = BTreeSet::new();
-    if changed.is_empty() {
-        return Ok(out);
-    }
-    for (&path, entry) in head {
-        let unchanged = base
-            .get(path)
-            .is_some_and(|b| b.id == entry.id && b.kind == entry.kind);
-        if !path.contains(&b'/') || !unchanged {
-            continue;
-        }
-        if !entry.kind.is_checkout_file() {
-            out.insert(path);
-        } else if let Ok((_, doc)) = resolve_and_parse(store, snap, entry, cache, resolve_budget)?
-            && doc
-                .rules
-                .iter()
-                .any(|r| !r.is_macro && r.attrs.iter().any(|a| changed.contains(&a.name)))
-        {
-            out.insert(path);
-        }
-    }
-    Ok(out)
-}
-
 fn collect_gitattributes_entries<Id>(snap: &TreeSnapshot<Id>) -> Entries<'_, Id> {
     snap.walk
         .entries
@@ -253,27 +250,14 @@ fn is_gitattributes_raw(raw: &[u8]) -> bool {
     base.eq_ignore_ascii_case(GITATTRIBUTES_NAME)
 }
 
-/// Builds the root macro table and lists root files whose macros overflowed the cap.
-fn load_root_macros<S: TreeStore>(
-    store: &S,
-    snap: &TreeSnapshot<S::Id>,
-    entries: &Entries<'_, S::Id>,
-    cache: &mut GitAttrCache<S::Id>,
-    resolve_budget: &mut ResolveBudget,
-) -> Result<(MacroTable, Vec<RepoPath>), EngineError> {
-    let mut macros = MacroTable::new();
-    let mut overflowed = Vec::new();
-    for (&path_bytes, entry) in entries {
-        if path_bytes.contains(&b'/') {
-            continue;
-        }
-        if let Ok((_, doc)) = resolve_and_parse(store, snap, entry, cache, resolve_budget)?
-            && macros.merge_doc(&doc)
-        {
-            overflowed.push(entry.path.clone());
-        }
-    }
-    Ok((macros, overflowed))
+/// Like [`is_gitattributes_raw`] for walk-skipped paths. The walk truncates overlong
+/// paths at `MAX_PATH_BYTES`, cutting the basename (`.gitat`, or empty), so any
+/// case-insensitive prefix of `.gitattributes` must be treated as that file.
+fn is_skipped_gitattributes(raw: &[u8]) -> bool {
+    let base = raw.rsplit(|&b| b == b'/').next().unwrap_or(raw);
+    GITATTRIBUTES_NAME
+        .get(..base.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(base))
 }
 
 fn rule_finding(path: &RepoPath, rule: &DangerousRule) -> Finding {

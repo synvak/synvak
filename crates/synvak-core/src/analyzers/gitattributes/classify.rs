@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::macros::MacroTable;
+use super::macros::{MAX_FILE_EXPANSION_STEPS, MacroTable};
 use super::scope::{BUILTIN_DIFF_DRIVERS, hiding_severity};
 use crate::finding::Severity;
 use crate::parsers::{AttrState, GitAttr, GitAttrRule, GitAttributesDoc};
@@ -58,6 +58,8 @@ pub(super) fn extract_dangerous_rules(
 ) -> ExtractedRules {
     let mut out = Vec::new();
     let mut truncated = false;
+    // One budget for the whole file: per-line caps alone allow lines x cap work.
+    let mut budget = MAX_FILE_EXPANSION_STEPS;
 
     for (index, rule) in doc.rules.iter().enumerate() {
         // Git only honours `[attr]` definitions in the root file.
@@ -65,7 +67,7 @@ pub(super) fn extract_dangerous_rules(
             continue;
         }
         let index = u32::try_from(index).unwrap_or(u32::MAX);
-        if !collect_rule_attrs(rule, index, root_macros, &mut out) {
+        if !collect_rule_attrs(rule, index, root_macros, &mut budget, &mut out) {
             truncated = true;
             break;
         }
@@ -92,6 +94,7 @@ fn collect_rule_attrs(
     rule: &GitAttrRule,
     index: u32,
     macros: &MacroTable,
+    budget: &mut usize,
     out: &mut Vec<DangerousRule>,
 ) -> bool {
     let scope_pattern = if rule.is_macro {
@@ -101,7 +104,7 @@ fn collect_rule_attrs(
     };
     let mut seen_on_line = SeenOnLine::new();
     // Expansion happens here, at lookup time, so macro definition order is irrelevant.
-    macros.expand(&rule.attrs, |attr| {
+    macros.expand(&rule.attrs, budget, |attr| {
         classify_attr(attr, scope_pattern)
             .is_none_or(|hit| push_dedup(rule, index, hit, &mut seen_on_line, out))
     })

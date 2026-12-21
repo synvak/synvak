@@ -655,3 +655,191 @@ fn many_paths_sharing_one_large_blob_pair_are_reported_consistently() {
     assert!(!first.is_empty());
     assert!(first.iter().all(|&(l, _)| l <= 4000));
 }
+
+fn any_a9_or_9002(rep: &synvak_core::engine::Report) -> bool {
+    rep.findings.iter().any(|f| {
+        f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION
+            || f.signal_id.as_str() == SVK_UNANALYZED_FILE
+    })
+}
+
+/// Git keeps only the last `[attr]m`; swapping two definitions flips `m` from `diff`
+/// to `-diff` while the union of definitions stays identical.
+#[test]
+fn macro_redefinition_order_swap_is_reported() {
+    let rep = root_diff(
+        "*.js m\n[attr]m -diff\n[attr]m diff\n",
+        "*.js m\n[attr]m diff\n[attr]m -diff\n",
+    );
+    assert!(any_a9_or_9002(&rep), "silent: {:#?}", rep.findings);
+}
+
+/// A redefined macro disables baseline subtraction for unrelated unchanged lines too.
+#[test]
+fn macro_redefinition_disables_subtraction_everywhere() {
+    let text = "*.png binary\n[attr]m a\n[attr]m b\n";
+    let rep = root_diff(text, &format!("{text}# touched\n"));
+    assert!(!a9_lines(&rep, b".gitattributes").is_empty());
+}
+
+/// A base `.gitattributes` the walk skipped (path too long) is invisible; removing it
+/// in head must not let an ancestor rule it overrode be subtracted.
+#[test]
+fn base_skipped_overriding_file_removal_is_reported() {
+    let mut s = MemTreeStore::new();
+    let root_attr = s.add_blob(b"*.js -diff\n".to_vec());
+    let ov = s.add_blob(b"*.js diff\n".to_vec());
+    let js = s.add_blob(b"x\n".to_vec());
+    let mut tb = s.add_tree(vec![file(b".gitattributes", ov), file(b"x.js", js)]);
+    let mut th = s.add_tree(vec![file(b"x.js", js)]);
+    let mut segs: Vec<Vec<u8>> = vec![vec![b'd'; 250]; 16];
+    segs.push(vec![b'e'; 70]);
+    for seg in segs.iter().rev() {
+        tb = s.add_tree(vec![dir(seg, tb)]);
+        th = s.add_tree(vec![dir(seg, th)]);
+    }
+    let base = s.add_tree(vec![file(b".gitattributes", root_attr), dir(b"p", tb)]);
+    let head = s.add_tree(vec![file(b".gitattributes", root_attr), dir(b"p", th)]);
+    let rep = diff(
+        &s,
+        Some(tref(&base, "b")),
+        tref(&head, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert!(any_a9_or_9002(&rep), "silent: {:#?}", rep.findings);
+}
+
+/// Many paths sharing one blob that uses a changed macro are all tainted (so the
+/// unchanged root rule is reported); a shared blob without macro use taints nothing.
+#[test]
+fn shared_blob_macro_taint_is_decided_once_per_blob() {
+    let run = |sub: &[u8]| {
+        let mut s = MemTreeStore::new();
+        let bb = s.add_blob(b"*.x -diff\n[attr]m a\n".to_vec());
+        let hb = s.add_blob(b"*.x -diff\n[attr]m -diff\n".to_vec());
+        let blob = s.add_blob(sub.to_vec());
+        let sub_tree = s.add_tree(vec![file(b".gitattributes", blob)]);
+        let names: Vec<Vec<u8>> = (0..50).map(|i| format!("d{i:03}").into_bytes()).collect();
+        let mut be = vec![file(b".gitattributes", bb)];
+        let mut he = vec![file(b".gitattributes", hb)];
+        for n in &names {
+            be.push(dir(n, sub_tree));
+            he.push(dir(n, sub_tree));
+        }
+        let b = s.add_tree(be);
+        let h = s.add_tree(he);
+        diff(
+            &s,
+            Some(tref(&b, "b")),
+            tref(&h, "h"),
+            Db::embedded().expect("db"),
+        )
+        .expect("diff")
+    };
+    let uses = run(b"*.js m\n");
+    assert!(
+        a9_lines(&uses, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 1)
+    );
+    assert!(
+        a9_lines(&uses, b"d049/.gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 1)
+    );
+    let plain = run(b"*.js other\n");
+    assert!(
+        a9_lines(&plain, b".gitattributes")
+            .iter()
+            .all(|&(l, _)| l != 1)
+    );
+}
+
+/// Total macro expansion work per file is bounded: thousands of lines each walking a
+/// long macro chain must fail closed instead of burning `lines x per-line cap`.
+#[test]
+fn per_file_macro_expansion_budget_fails_closed() {
+    let mut defs = String::new();
+    for i in 0..1000 {
+        defs.push_str(&format!("[attr]m{i} m{} m{} m{}\n", i + 1, i + 2, i + 3));
+    }
+    let mut uses = String::new();
+    for i in 0..4000 {
+        uses.push_str(&format!("*.u{i} m{}\n", i % 3));
+    }
+    let mut s = MemTreeStore::new();
+    let root = s.add_blob(defs.into_bytes());
+    let u = s.add_blob(uses.into_bytes());
+    let sub = s.add_tree(vec![file(b".gitattributes", u)]);
+    let head = s.add_tree(vec![file(b".gitattributes", root), dir(b"s", sub)]);
+    let rep = audit(&s, tref(&head, "h"), Db::embedded().expect("db")).expect("audit");
+    let n = rep
+        .findings
+        .iter()
+        .filter(|f| {
+            f.signal_id.as_str() == SVK_UNANALYZED_FILE
+                && f.path.as_bytes() == b"s/.gitattributes"
+                && f.message == ".gitattributes rules exceed extraction budget"
+        })
+        .count();
+    assert_eq!(n, 1);
+}
+
+/// Code/CI-like files without a code extension are as sensitive as code: High.
+#[test]
+fn hooks_and_ci_manifests_are_high_when_hidden() {
+    let mut s = MemTreeStore::new();
+    let names = [
+        ".husky/pre-commit",
+        "Jenkinsfile",
+        "Gemfile",
+        ".circleci/config",
+        "build.gradle",
+        ".npmrc",
+        ".pre-commit-config.yaml.bak",
+    ];
+    let text: String = names.iter().map(|n| format!("{n} -diff\n")).collect();
+    let blob = s.add_blob(text.into_bytes());
+    let head = s.add_tree(vec![file(b".gitattributes", blob)]);
+    let rep = audit(&s, tref(&head, "h"), Db::embedded().expect("db")).expect("audit");
+    let lines = a9_lines(&rep, b".gitattributes");
+    assert_eq!(lines.len(), names.len());
+    assert!(
+        lines.iter().all(|&(_, sev)| sev == Severity::High),
+        "{lines:?}"
+    );
+}
+
+/// A directory skipped as `TooDeep` hides any `.gitattributes` inside it. Removing it
+/// in head must not let the root rule it overrode be subtracted as "unchanged".
+#[test]
+fn removed_too_deep_directory_hiding_override_is_reported() {
+    let mut s = MemTreeStore::new();
+    let root_attr = s.add_blob(b"*.js -diff\n".to_vec());
+    let ov = s.add_blob(b"*.js diff\n".to_vec());
+    let other = s.add_blob(b"changed\n".to_vec());
+    let mut deep = s.add_tree(vec![file(b".gitattributes", ov)]);
+    for _ in 0..70 {
+        deep = s.add_tree(vec![dir(b"d", deep)]);
+    }
+    let base = s.add_tree(vec![file(b".gitattributes", root_attr), dir(b"d", deep)]);
+    let head = s.add_tree(vec![
+        file(b".gitattributes", root_attr),
+        file(b"other.txt", other),
+    ]);
+    let rep = diff(
+        &s,
+        Some(tref(&base, "b")),
+        tref(&head, "h"),
+        Db::embedded().expect("db"),
+    )
+    .expect("diff");
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_GITATTRIBUTES_EVASION),
+        "silent: {:#?}",
+        rep.findings
+    );
+}
