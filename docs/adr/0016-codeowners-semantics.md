@@ -54,7 +54,7 @@ Facts below come from two sources, and the parser must keep them apart:
   - **Blank:** only spaces and tabs.
   - **Comment:** the first byte is `#`.
   - **Rule:** a pattern at the first byte, then zero or more owners, each preceded by spaces or tabs. A token that starts with `#` begins a comment, and nothing after it counts as an owner.
-- A certain **pattern** uses printable ASCII only, without `\`, `[`, `]`, `?`, `#`, or a leading `!`. It has no empty, `.`, or `..` segment, `**` appears only as a whole segment, and a lone `/` is excluded.
+- A certain **pattern** uses printable ASCII only, without `\`, `[`, `]`, `?`, `#`, or a leading `!`. It has no empty, `.`, or `..` segment, `**` appears only as a whole segment, and a lone `/` and any pattern ending in `**/` are excluded.
 - A certain **owner** is `@name`, `@org/team`, or `local@domain.tld`. Names and teams use ASCII letters, digits, `-`, and `_`. One malformed owner makes the whole line uncertain.
 - Everything else is **uncertain**, including indented lines, a first line with a BOM, NUL, invalid UTF-8, unusual separators, escaped spaces, section headers, and over-long patterns.
 - synvak never guesses whether GitHub would apply or skip an uncertain line, and an uncertain line never preserves ownership: a certain `base` rule with no certain counterpart in `head` counts as removed, even if an uncertain line resembles it.
@@ -69,46 +69,67 @@ Facts below come from two sources, and the parser must keep them apart:
 | Limit | When exceeded |
 |---|---|
 | 1,024 bytes per pattern | Uncertain line |
-| 20,000 rules per tree | Whole file unanalyzed |
-| 4,096 sensitive paths, over the union of both trees | Comparison incomplete (§4) |
-| 100,000,000 matcher steps per tree; testing one rule against one path costs one step, plus one per iteration of the matcher's innermost loop | Comparison incomplete (§4) |
+| 100 owners per line | Uncertain line |
+| 20,000 certain rule lines per tree, counted before reducing them | Whole file unanalyzed |
+| 250,000,000 matcher steps per tree for §5 groups 1 to 3, and as many again for groups 4 to 6 | Comparison incomplete (§4) |
+
+- Testing one rule against one path costs one step, plus one per iteration of the matcher's innermost loop. Rules are tested from last to first, stopping at the first match. Boundary tests pin the count, and a change to it is a behavior change.
+- Owner sets are compared once per pair of deciding rules, not once per path.
 
 ### 4. Fail-Closed Behavior
 - **Uncertain lines:** if the effective file changed and either side has an uncertain line, C5 emits sticky **`SVK9002` at `medium`**. Certain lines are still compared, so an uncertain line cannot hide a weakening found elsewhere. Comparing only the uncertain lines is not enough: moving one below a certain rule can take over its paths.
-- **Comparison incomplete** (a path or step limit exceeded): if the effective file changed, C5 emits `SVK9002` at `medium`, and still reports every path evaluated on both sides. If only `head` ran out of steps, it **also** emits `SVK5007` at `high`, so padding the file cannot hide a change.
+- **Comparison incomplete** (a step limit exceeded): if the effective file changed, C5 emits `SVK9002` at `medium`, and still reports every path evaluated on both sides. If `base` had owners, it **also** emits `SVK5007` at `high`, next to the other findings, in two cases, so that padding cannot hide or downgrade a change:
+  - only `head` ran out in groups 1 to 3;
+  - either tree ran out in groups 4 or 5, and `base` had not run out in groups 1 to 3. `head` chooses those paths, so it can exhaust both trees.
 - **Whole file unanalyzed** (unresolved location, unclear size, or too many rules) and changed: C5 emits `SVK9002` at `medium`. If `base` was analyzed and had owners, it **also** emits `SVK5007` at `high`, because the new state can be equivalent to deleting the file: a dangling symlink or an empty case variant leaves no owners at all. A repository whose `base` was already unanalyzable gets only the `medium` finding.
-- **Unchanged input is silent.** This is a narrow exception, recorded in `AGENTS.md`, to its "unanalyzed never means unchanged" invariant: ownership depends only on the effective file, so the same object `Id`, mode, and location prove that nothing was weakened. Symlinks do not qualify, because their target can change; they count as changed unless the resolved target is also proven identical.
+- **Unchanged input is silent.** This is a narrow exception, recorded in `AGENTS.md`, to its "unanalyzed never means unchanged" invariant: ownership depends only on the effective file, so the same object `Id`, mode, and location prove that nothing was weakened. For several case variants in one location, every matching entry must be identical. Symlinks do not qualify, because their target can change; they count as changed unless the resolved target is also proven identical.
 - `medium` is a deliberate choice. ADR-0008 §2 lists `CODEOWNERS` in Tier 1 for **budget priority**; that does not extend the `high` severity floor of ADR-0009 §4, whose list does not include it.
 - C5 has its own read and parse budgets, separate for `base` and `head`, and memoizes failures by object `Id`. Sizes are measured before reading.
 
 ### 5. What Counts as Weakening
 **Dilution counts:** because one approval is enough, *adding* `@attacker` next to `@org/security` weakens the rule. Adding owners to a rule that had none does not.
 
-C5 compares **effective owners**: for each path in a fixed list, it finds the last matching rule in `base` and in `head` and compares the two owner sets. This catches edits, deletions, reordering, and new rules that take over older ones. The paths are evaluated in this order, so that a flood of rules or files in `head` cannot displace the ones that matter:
+C5 compares **effective owners**: for each path in a list, it finds the last matching rule in `base` and in `head` and compares the two owner sets. This catches edits, deletions, reordering, and new rules that take over older ones. A path without owners in `base` never produces a finding.
 
-1. **Fixed sensitive paths:** the three `CODEOWNERS` locations, the actual path of the effective file in each tree, `synvak.toml`, and `.gitattributes`.
-2. **Synthetic sensitive paths:** `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `.github/actions/*/action.yml`, and one path per `paths` glob of the embedded database. They cover files that do not exist yet, so a PR cannot take over `/.vscode/` before a later one adds `tasks.json`.
-3. **Witness paths:** one or two per `base` rule with owners, in file order. A witness stands for "the files this rule is about", and shows whether the rule still decides them.
-4. **Sensitive files** in `base`, then those only in `head`, in byte order: every file under `.github/workflows/` or `.github/actions/`, or matching a `paths` glob of the database.
+The list holds the **real files** of the repository, taken from the tree walk without reading blobs, plus a few made-up paths for files that do not exist yet. It is evaluated in this order, so that a flood of rules or files in `head` cannot displace the paths that matter. A path in several groups is evaluated once, in the first:
 
-Synthetic and witness paths are built from a pattern by removing each `**/` and any leading `/`, and replacing each `*` and a final `**` with a **placeholder**: a byte that no certain pattern can contain (`0x01`), so only a wildcard matches it. With a readable name such as `synvak-probe`, a PR could add a rule for exactly that name and hide a takeover. A pattern ending in `/` gets the placeholder appended. Any other pattern gets two witnesses, the path itself and a placeholder below it, because it can name a file or a directory; a pattern that owns only direct children gets just the first.
+1. **Fixed and synthetic paths:**
+   - Fixed: `synvak.toml`, `.gitattributes`, and each `CODEOWNERS` location, except those with lower precedence than the `head` effective file.
+   - Synthetic: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `.github/actions/*/action.yml`, `.github/actions/*/action.yaml`, and one path per `paths` glob of the embedded database, plus a second one inside a placeholder directory if the glob starts with `**/`. With them, a PR cannot take over `/.vscode/` before a later one adds `tasks.json`.
+2. **Files in both trees:** sensitive ones first, then the rest, each in byte order. A file is **sensitive** if it is under `.github/workflows/` or `.github/actions/`, or matches a `paths` glob of the database.
+3. **`base` witnesses:** one or two paths per certain `base` rule with owners, in file order. A witness stands for "the files this rule is about", even if there are none now.
+4. **Sensitive files only in `head`**, in byte order.
+5. **`head` witnesses:** the same for every certain `head` rule, with or without owners.
+6. **Other files only in `head`**, in byte order.
+
+Files that exist only in `base` are not evaluated: nothing is left to protect.
+
+**The effective file itself** is one extra comparison: the owners that `base` gives to its effective path against the owners that `head` gives to its own, graded as a sensitive path. `CODEOWNERS` locations with lower precedence than the `head` effective file, and anything below them, are left out of every group, because they have no effect while it exists. So moving the file from the root to `.github/` with the same owners is silent, while the opposite move is reported: an unowned `.github/CODEOWNERS` could be created later to replace the file in the root.
+
+Synthetic and witness paths are built from a pattern by removing each `**/` and any leading `/`, and replacing each `*` and a final `**` with a **placeholder**: a byte that no certain pattern can contain (`0x01`), so only a wildcard matches it. With a readable name such as `synvak-probe`, a PR could add a rule for exactly that name and hide a takeover. A pattern ending in `/` gets the placeholder appended. Any other pattern gets two witnesses, the path itself and a placeholder below it, because it can name a file or a directory; a pattern that owns only direct children gets just the first. Every witness must match its own rule; this is a required property test.
+
+**Grading depends on the path, not on the group that produced it.** A path is graded as **sensitive** if it is fixed or synthetic, or if it fits the description in group 2 and is a file in `head` or a `head` witness. Any other file is an **ordinary file**, and any other witness an **ordinary witness**.
 
 | Change | Severity |
 |---|---|
-| **File:** `base` had a witness with owners, and in `head` no certain rule has an owner, or no such witness has one (deleted, emptied, comments only, a final `*` without owners, or too large to load) | `high` |
-| **File:** `base` was analyzed and had owners, `head` is wholly unanalyzed or alone runs out of matcher steps (§4) | `high` |
+| **File:** `base` had a certain rule with owners, and `head` has none (deleted, emptied, comments only, or too large to load) | `high` |
+| **File:** at least one file in both trees had owners in `base`, and in `head` none of those files has any (such as after a final `*` without owners) | `high` |
+| **File:** `base` had an uncertain line containing `@`, and `head` has neither a certain rule with owners nor an uncertain line containing `@` | `high` |
+| **Unanalyzed:** `base` was analyzed and had owners, and `head` is wholly unanalyzed or the comparison is incomplete because of `head` (§4) | `high` |
 | Sensitive path loses all its owners | `high` |
 | Sensitive path: a `base` owner is replaced or removed | `medium` |
 | Sensitive path: owners are only added to existing ones | `low` |
-| Witness loses all its owners | `medium` |
-| Witness: a `base` owner is missing because a different rule now decides it, although its old rule is still in `head` | `medium` |
-| Witness: any other replaced, removed, or added owner | `low` |
-| No path changes owners, such as after moving the file or editing comments | none |
+| Ordinary file loses all its owners | `medium` |
+| A `base` rule loses its files: it decided at least one file in both trees, and in `head` none of those files keeps any of its owners | `medium` |
+| Ordinary file: any other replaced, removed, or added owner | `low` |
+| Ordinary witness: any lost, replaced, or added owner | `low` |
+| No path changes owners, such as after editing comments | none |
 
-- A sensitive file that exists only in `base` is graded as a witness: removing a workflow together with its rule, or renaming a directory, is not a `high` event.
-- **One finding per pair** of deciding rules (`base` rule, `head` rule or none), at the highest severity of its paths. It points to the `head` rule, or to the `base` rule if no `head` rule decides. A **File** row produces a single finding on the file, without a line, and replaces the per-pair ones.
+- The rows that depend on **all** files in both trees (the second **File** row and "loses its files") apply only if groups 1 to 3 were completed in both trees. Otherwise the incomplete comparison is already reported (§4).
+- **One finding per pair** of deciding rules (`base` rule, `head` rule or none), at the highest severity of its paths. It points to the `head` rule, or to the `base` rule if no `head` rule decides, and its snippet is the `base` pattern, so that pairs sharing a `head` rule stay distinct. "Loses its files" raises every pair of that `base` rule that decides one of those files.
+- A **File** row produces a single finding without a line, and replaces the per-pair ones. The **Unanalyzed** row also has no line, but replaces nothing. The path of both is the `head` effective file or unresolved entry (the first in byte order), or the `base` effective file if `head` has neither.
 - Replacing **all** owners of a sensitive path stays `medium`: renaming a team is a common legitimate change, and offline it looks the same as a takeover or a misspelled owner.
-- At most 100 `SVK5007` findings are kept, most severe first, then by path and line. Truncation is reported as one `SVK9002` at the highest dropped severity, but at least `medium`.
+- At most 100 `SVK5007` findings are kept, most severe first, then by path, line, and snippet. Truncation is reported as one `SVK9002` at the highest dropped severity, but at least `medium`.
 
 ### 6. Noise Gate
 Before `SVK5007` is registered, it is measured on real PRs that touch `CODEOWNERS`, including stale branches. Above 2% false positives at `high` or `critical` (ADR-0014), severities are lowered in that same PR. CI integrations should diff from the **merge base**, otherwise a stale branch looks like it reverts owners added to `main`.
@@ -120,17 +141,19 @@ Before `SVK5007` is registered, it is measured on real PRs that touch `CODEOWNER
 - **`high` for every unanalyzed change:** Rejected. One odd line in a large file would be `high`, which would endanger the noise gate of ADR-0014.
 - **Case-insensitive owners:** Rejected for now. GitHub accepted a case variant of a user name [O], but this is undocumented and was not tested for teams.
 - **Comparing only rules with the same pattern:** Rejected. A new rule can take over a path without touching any existing line.
-- **Evaluating owners for every path, not only sensitive ones:** Deferred to `v0.2.x`. It is more precise but costs `paths × rules` and needs an index.
+- **Comparing only made-up sample paths, not real files:** Rejected. It was cheaper, but every version left gaps: changing `lib/` to `/lib/` removed the owners of every nested `lib` directory with no finding.
 
 ## Consequences
 
 - **Positive:** Detects ownership loss, dilution, and shadowing offline, without guessing about undocumented syntax.
 - **Negative:**
-  - An uncertain line or a full owner replacement is `medium`, so `--fail-on high` alone does not block it.
-  - Outside sensitive paths, a rule that takes over only part of an existing one is not reported.
-  - Synthetic paths are samples: a new rule for a specific file name that does not exist yet, such as `/.github/workflows/release.yml`, can be missed.
-  - Renaming the directory of the only rule with owners is `high`, because offline it looks the same as removing the protection.
-  - Files with several thousand rules can exhaust the step limit on both sides, and then get a `medium` finding on every edit.
+  - An uncertain line or a full owner replacement is at most `medium`, so `--fail-on high` alone does not block it.
+  - Files that do not exist yet are covered only by samples. A rule can take over future files without a finding, such as `/.github/workflows/r*` when no workflow starts with `r`. Outside sensitive paths, a sampled loss is only `low`.
+  - A new rule that gives **part** of another rule's files to a different owner is only `low` outside sensitive paths, even when that part is most of the repository.
+  - Removing the rule for a database path, such as `.vscode/tasks.json`, is `high` even if the file is removed too, because a later PR could add it back without review.
+  - Narrowing a broad rule to one directory, such as `*.py` to `/api/`, is `high` if it leaves a synthetic path without owners, here a `conftest.py` in the root, even if no such file exists.
+  - If `base` reaches `CODEOWNERS` through a symlink, emptying or deleting it is only `medium`.
+  - Cost grows with `files × rules`. Large monorepos with hundreds of rules can exhaust the step limit on both sides, and then get a `medium` finding on every edit. Just below the limit, one added rule can exhaust it in `head` alone, which is `high`.
   - In a file with uncertain lines, including non-ASCII patterns and escaped spaces, every edit produces a `medium` finding.
   - Owner case changes and email/user swaps produce extra findings.
   - synvak cannot know offline whether owners exist, have write access, or whether the repository requires code owner review.
