@@ -1,23 +1,20 @@
 //! Unified `diff` / `audit` analysis engine (ADR-0004, ADR-0009).
 
 mod report;
+mod run;
 mod subtract;
 
 pub use self::report::{AnalysisMode, Report, ReportWarning, ScopeHeader, TreeRef};
 
 use synvak_db::Db;
 
-use crate::analyzers::budget::{FindingSink, JsonCache};
-use crate::analyzers::gitattributes::collect_gitattributes_findings;
-use crate::analyzers::heuristics::mode_transition_findings;
-use crate::analyzers::indirection::indirection_findings_with_caches;
+use crate::analyzers::budget::FindingSink;
 use crate::analyzers::snapshot::TreeSnapshot;
-use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::config::{BaseConfig, config_tamper_findings};
 use crate::error::EngineError;
-use crate::git::{ResolveBudget, TreeStore};
+use crate::git::TreeStore;
 
-use self::subtract::{is_unanalyzed_signal, same_resolved_target};
+use self::run::run_analyzers;
 
 /// Runs a differential analysis between `base` (`None` for an empty tree) and `head`.
 ///
@@ -107,12 +104,6 @@ pub fn diff_with_policy<S: TreeStore>(
         });
     }
 
-    // Keep `base` and `head` parse/resolve budgets strictly decoupled so `head`
-    // cannot exhaust `base`'s budget and mask findings via subtraction.
-    let mut head_cache = JsonCache::new();
-    let mut base_cache = JsonCache::new();
-    let mut head_resolve = ResolveBudget::new();
-    let mut base_resolve = ResolveBudget::new();
     let base_snap = base
         .map(|b| TreeSnapshot::read(store, Some(b.id)))
         .transpose()?;
@@ -131,56 +122,8 @@ pub fn diff_with_policy<S: TreeStore>(
         }
     };
     let head_snap = TreeSnapshot::read(store, Some(head.id))?;
-    let head_analysis =
-        analyze_snapshot_with_cache(store, &head_snap, db, &mut head_cache, &mut head_resolve)?;
     let mut sink = FindingSink::new();
-    match &base_snap {
-        None => sink.insert_prioritized(head_analysis.findings),
-        Some(bs) => {
-            let base_analysis =
-                analyze_snapshot_with_cache(store, bs, db, &mut base_cache, &mut base_resolve)?;
-            for f in head_analysis.findings {
-                if FindingSink::is_truncation_sentinel(&f) {
-                    sink.mark_truncated(f.severity);
-                    continue;
-                }
-                // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never
-                // "equal", so they are sticky and never subtracted in `diff`.
-                let subtract = !is_unanalyzed_signal(&f.signal_id)
-                    && base_analysis.findings.contains(&f)
-                    && same_resolved_target(
-                        bs,
-                        &head_snap,
-                        &f.path,
-                        &mut base_resolve,
-                        &mut head_resolve,
-                    );
-                if !subtract {
-                    sink.insert(f);
-                }
-            }
-        }
-    }
-    // X25 and A7c compare both trees directly, so they bypass the subtraction above.
-    sink.insert_prioritized(indirection_findings_with_caches(
-        store,
-        base_snap.as_ref(),
-        &head_snap,
-        db,
-        &mut base_cache,
-        &mut head_cache,
-        &mut base_resolve,
-        &mut head_resolve,
-    )?);
-    sink.insert_prioritized(mode_transition_findings(base_snap.as_ref(), &head_snap));
-    collect_gitattributes_findings(
-        store,
-        base_snap.as_ref(),
-        &head_snap,
-        &mut base_resolve,
-        &mut head_resolve,
-        &mut sink,
-    )?;
+    let counts = run_analyzers(store, base_snap.as_ref(), &head_snap, db, &mut sink)?;
     sink.insert_prioritized(config_tamper_findings(base_snap.as_ref(), &head_snap));
     sink.insert_prioritized(config.expiry_findings(ref_time));
     // Suppress after `finish()` so protected `SVK9xxx` results (including the
@@ -193,8 +136,8 @@ pub fn diff_with_policy<S: TreeStore>(
             mode,
             base_oid,
             head_oid: head.oid,
-            files_scanned: head_analysis.files_scanned,
-            files_skipped: head_analysis.files_skipped,
+            files_scanned: counts.files_scanned,
+            files_skipped: counts.files_skipped,
             db_sha256,
             config_source: config.source().as_str(),
             warnings: Vec::new(),
