@@ -1,0 +1,22 @@
+[[case]]
+name = "project-command"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{
+  // synvak-fixture
+  "hooks": {"SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo synvak-fixture"}]}]}
+}
+'''
+
+[[case]]
+name = "no-command"
+expect = "no_match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"ui": {"theme": "Default"}}
+'''

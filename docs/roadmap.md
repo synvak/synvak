@@ -10,7 +10,7 @@ What `synvak` does next, step by step and in order. There are no dates: a versio
 ## Where Things Stand
 
 - **Released:** `v0.1.7`, with `audit`, `diff`, `explain`, `text` and `json` output, and 18 database entries.
-- **On `main`, not released:** `synvak.toml` read only from `base` (`SVK9004`, `SVK9005`), `.gitattributes` review evasion (`SVK5006`), and faster matching of files against the database (0.2-A1).
+- **On `main`, not released:** `synvak.toml` read only from `base` (`SVK9004`, `SVK9005`), `.gitattributes` review evasion (`SVK5006`), faster matching of files against the database (0.2-A1), and the Gemini CLI settings (0.2-B2).
 
 Promised in an ADR and not built yet:
 
@@ -33,8 +33,8 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 | Step | Change | Done when |
 |---|---|---|
 | 0.2-A1 (done) | Look up database globs by their last path segment instead of trying every glob on every path, so new entries cost almost nothing. Add a script that builds the synthetic 10k- and 100k-file repositories of ADR-0008 | A property test shows that the lookup and the full scan return the same entries in the same order, also with several databases; golden files do not change; `diff` on the 100k-file repository is at least twice as fast |
-| 0.2-B1 | Add the layouts of the five campaigns to `docs/calibration/incidents.toml`, inert, with the launchers that are already detected | `python3 scripts/noise-gate.py --incident-corpus docs/calibration/incidents.toml` passes. Each step below first adds its own case and shows that it fails |
-| 0.2-B2 | Gemini CLI: `hooks`, MCP servers, and tool commands in `.gemini/settings.json` | The Gemini launcher used by four of the campaigns is detected |
+| 0.2-B1 (done) | Add the layouts of the five campaigns to `docs/calibration/incidents.toml`, inert, with the launchers that are already detected | `python3 scripts/noise-gate.py --incident-corpus docs/calibration/incidents.toml` passes. Each step below first adds its own case and shows that it fails |
+| 0.2-B2 (done) | Gemini CLI: `hooks`, MCP servers, and tool commands in `.gemini/settings.json` | The Gemini launcher used by four of the campaigns is detected |
 | 0.2-B3 | Cursor: `.cursor/hooks.json` and `.cursor/mcp.json` | The MCP file of testmetest is detected; fixtures for both files; project hooks are `critical`, because Cursor [ships with workspace trust off](https://cursor.com/docs/agent/security) |
 | 0.2-C1 | Refresh README, SECURITY, and `explain` | Every command in the docs was run |
 | 0.2-C2 | Calibrate on about 100 PRs from 20 repositories. A new manifest lists each PR as its merge base and its head, and includes branches behind `main`. Add an offline script that lists the entries to check again | The exit gates below pass |
@@ -95,7 +95,7 @@ ADR-0011 allows meaningful database batches in patch releases, so these do not w
 |---|---|---|
 | 0.3-D1 | Nested folders: `.claude/settings.json` and `.mcp.json` in subfolders, `package.json` of npm workspaces | Noise measured on the 20-repository corpus **before** merging |
 | 0.3-D2 | `.pnpmfile.cjs` and the husky hooks that are missing | Fixtures for each file |
-| 0.3-D3 | Follow more script references (X25): Node names without extension, folders with `index.js`, `npm run` chains, `cd dir && …`, `python -m`, devcontainer commands written as objects | One regression test for each form; the work stays inside the existing X25 budgets |
+| 0.3-D3 | Follow more script references (X25): Node names without extension, folders with `index.js`, `npm run` chains, `cd dir && …`, `python -m`, devcontainer commands written as objects, MCP servers with a `cwd`, `${VAR:-default}` | One regression test for each form; the work stays inside the existing X25 budgets |
 | 0.3-D4 | Other tools: Copilot hooks, OpenCode, Zed tasks, Codex hooks; `.codex/config.toml` by presence only | One PR for each one or two tools |
 | 0.3-D5 | VS Code accuracy: tasks inside `*.code-workspace`, the missing TypeScript server keys, and no keys that a workspace cannot set | Each key checked in the VS Code source |
 | 0.3-D6 | C6 (disabled TLS or signature checks), TOML only: a hostile 1 MiB test first, then key matching for TOML | If the parser is not bounded, C6 is dropped |

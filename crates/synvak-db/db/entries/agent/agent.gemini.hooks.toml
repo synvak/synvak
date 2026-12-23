@@ -1,0 +1,32 @@
+id = "agent.gemini.hooks"
+status = "active"
+title = "Gemini CLI project hook executes a shell command"
+description = "Project settings in .gemini/settings.json can define lifecycle hooks that run local shell commands during a Gemini CLI session."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".gemini/settings.json"]
+script_ref_fields = [
+  ["hooks", "*", "[]", "hooks", "[]", "command"],
+  ["hooks", "*", "[]", "hooks", "[]", "env", "*"],
+]
+detection_notes = "Checked in v0.74.1: folder trust is on by default and project settings are ignored until the folder is trusted. --skip-trust and GEMINI_CLI_TRUST_WORKSPACE=true skip the question, for example in CI."
+
+[[tools]]
+name = "gemini-cli"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["hooks", "*", "[]", "hooks", "[]", "command"]
+
+[[evidence]]
+url = "https://geminicli.com/docs/hooks/"
+kind = "official_doc"
+checked_at = "2026-12-23"
+
+[[evidence]]
+url = "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/packages/cli/src/config/trustedFolders.ts"
+kind = "source_code"
+checked_at = "2026-12-23"
