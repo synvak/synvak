@@ -1,6 +1,6 @@
 # ADR-0006: Determinism Contract and Testing Strategy
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-22)
 - **Date:** 2026-12-03
 
 ## Context
@@ -39,21 +39,21 @@ producing **100% identical bytes** across Linux, macOS, and Windows. Host-enviro
    - Thread commutativity: `f(X, threads=1) == f(X, threads=N)`.
    - Canonicalization idempotency: `canon(canon(x)) == canon(x)`.
    - Fail-closed monotonicity: corrupting/truncating a valid exec-config always produces `>= 1` finding.
-   - Ignore antisymmetry (v0.3 D1): removing exclusion rules can only shrink the ignored canary set.
+   - Ignore antisymmetry (with D1): removing exclusion rules can only shrink the ignored canary set.
 2. **Cross-OS & environment determinism matrix (CI):**
    - Run on Linux (x86_64), macOS (arm64), Windows (x86_64): verify `1 vs N` threads, hostile env permutations (`TZ`, `LC_ALL=tr_TR.UTF-8`, different `cwd`), and assert **identical SHA-256** of JSON/SARIF outputs across all 3 OSes.
    - Differential backend test (`gix` vs `git` CLI): required only if the CLI fallback is ever introduced (ADR-0002). From v0.1, a test asserts SHA-256 repositories are rejected fail-closed.
 3. **Golden files, incident corpus & differential ignore tests:**
    - Inert incident fixtures (Contagious Interview, TasksJacker, PolinRider, Shai-Hulud, CVE-2025-59536, xz-utils test binaries).
-   - Differential tests (v0.3+) against real `git check-ignore`, `moby/patternmatcher`, and `npm pack --dry-run`.
+   - Differential tests (with D1) against real `git check-ignore`, `moby/patternmatcher`, and `npm pack --dry-run`.
 4. **Fuzzing & optional bounded model checking:**
-   - `proptest` on PRs + weekly `cargo-fuzz` on hostile parsers (JSONC, YAML, TOML, lockfiles, ignore, Unicode).
-   - Optional weekly **Kani** verification (deferred to v0.5) strictly scoped to the 3 smallest pure security kernels (≤ 100 LOC: X20 escaper, X6 symlink loop detector, closed DB glob matcher).
+   - `proptest` on PRs + weekly `cargo-fuzz` on hostile parsers (JSONC, YAML, TOML, lockfiles, ignore, Unicode). **(2026-12-22 amendment):** the weekly job starts with the existing property tests and many more cases, which needs no new dependency; `cargo-fuzz` follows only if a maintainer approves its crate (ADR-0007).
+   - Optional weekly **Kani** verification (only if users ask, ADR-0014) strictly scoped to the 3 smallest pure security kernels (≤ 100 LOC: X20 escaper, X6 symlink loop detector, closed DB glob matcher).
 
 ### 4. Anti-Cheating Safeguards (AI Agents)
-- CI rejects `clippy::unwrap_used` in production code and any new `#[ignore]` without a linked tracking issue.
-- Dogfooding: once v0.2 lands, `synvak diff` runs in `synvak`'s own CI watching C1 (suppressions) and C2 (skipped/deleted tests).
-- Any PR modifying `tests/` or golden files is auto-labeled `review:test-change` and requires explicit human review (`CODEOWNERS` approval becomes a required check once there are ≥ 2 maintainers, ADR-0010).
+- CI rejects `clippy::unwrap_used` in production code. Review rejects any new `#[ignore]` without a linked tracking issue until CI does it (roadmap step 0.3-A2).
+- Dogfooding: `synvak diff` runs in `synvak`'s own CI on every PR with a pinned, checksum-verified release binary, never one built from the PR. **(2026-12-22 amendment):** C1 and C2 left the roadmap (ADR-0014), so weakened tests are caught by review, not by `synvak`.
+- Any PR modifying `tests/` or golden files requires explicit human review (`CODEOWNERS` approval becomes a required check once there are ≥ 2 maintainers, ADR-0010).
 
 ## Alternatives Considered
 

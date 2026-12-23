@@ -5,7 +5,7 @@
 
 ## Context
 
-`CODEOWNERS` decides who must approve a change. GitHub reads it from the **base** branch of a pull request, so a PR that weakens it still needs the old approvals; the damage comes **after** the merge, when a later PR touches a path that lost its owners. ADR-0014 schedules a semantic check for this (C5) in `v0.2.0`.
+`CODEOWNERS` decides who must approve a change. GitHub reads it from the **base** branch of a pull request, so a PR that weakens it still needs the old approvals; the damage comes **after** the merge, when a later PR touches a path that lost its owners. ADR-0014 schedules a semantic check for this (C5).
 
 A text diff is not enough: one approval from **any** listed owner satisfies a rule, the **last** matching pattern wins, and a file in a higher-precedence location silently replaces the others.
 
@@ -33,7 +33,7 @@ Facts below come from two sources, and the parser must keep them apart:
 ## Decision
 
 ### 1. Scope
-- **GitHub semantics only.** GitLab sections and per-section precedence are out of scope for `v0.2.0`; a section header is an uncertain line (§3).
+- **GitHub semantics only.** GitLab sections and per-section precedence are out of scope; a section header is an uncertain line (§3).
 - C5 compares `base` with `head`. In `audit` (empty `base`) it emits neither `SVK5007` nor `SVK9002`, and a missing `CODEOWNERS` is not a finding.
 - Findings use the new permanent ID **`SVK5007`** ("`CODEOWNERS` ownership weakening"), suppressible from the `base` `synvak.toml` like any non-`SVK9xxx` signal.
 
@@ -74,6 +74,7 @@ Facts below come from two sources, and the parser must keep them apart:
 | 250,000,000 matcher steps per tree for §5 groups 1 to 3, and as many again for groups 4 to 6 | Comparison incomplete (§4) |
 
 - Testing one rule against one path costs one step, plus one per iteration of the matcher's innermost loop. Rules are tested from last to first, stopping at the first match. Boundary tests pin the count, and a change to it is a behavior change.
+- Each tree is evaluated until its own step limit, even if the other one has already run out, so the result does not depend on evaluation order.
 - Owner sets are compared once per pair of deciding rules, not once per path.
 
 ### 4. Fail-Closed Behavior
@@ -82,7 +83,7 @@ Facts below come from two sources, and the parser must keep them apart:
   - only `head` ran out in groups 1 to 3;
   - either tree ran out in groups 4 or 5, and `base` had not run out in groups 1 to 3. `head` chooses those paths, so it can exhaust both trees.
 - **Whole file unanalyzed** (unresolved location, unclear size, or too many rules) and changed: C5 emits `SVK9002` at `medium`. If `base` was analyzed and had owners, it **also** emits `SVK5007` at `high`, because the new state can be equivalent to deleting the file: a dangling symlink or an empty case variant leaves no owners at all. A repository whose `base` was already unanalyzable gets only the `medium` finding.
-- **Unchanged input is silent.** This is a narrow exception, recorded in `AGENTS.md`, to its "unanalyzed never means unchanged" invariant: ownership depends only on the effective file, so the same object `Id`, mode, and location prove that nothing was weakened. For several case variants in one location, every matching entry must be identical. Symlinks do not qualify, because their target can change; they count as changed unless the resolved target is also proven identical.
+- **Unchanged input is silent.** This is a narrow exception, recorded in `AGENTS.md`, to its "unanalyzed never means unchanged" invariant: ownership depends only on the effective file, so the same object `Id`, mode, and full path, compared byte for byte, prove that nothing was weakened. A rename that only changes case is a change: patterns are case-sensitive, so the renamed file can have other owners. For several case variants in one location, every matching entry must be identical. Symlinks do not qualify, because their target can change; they count as changed unless the resolved target is also proven identical.
 - `medium` is a deliberate choice. ADR-0008 §2 lists `CODEOWNERS` in Tier 1 for **budget priority**; that does not extend the `high` severity floor of ADR-0009 §4, whose list does not include it.
 - C5 has its own read and parse budgets, separate for `base` and `head`, and memoizes failures by object `Id`. Sizes are measured before reading.
 
@@ -147,7 +148,8 @@ Before `SVK5007` is registered, it is measured on real PRs that touch `CODEOWNER
 
 - **Positive:** Detects ownership loss, dilution, and shadowing offline, without guessing about undocumented syntax.
 - **Negative:**
-  - An uncertain line or a full owner replacement is at most `medium`, so `--fail-on high` alone does not block it.
+  - An uncertain line by itself, or a full owner replacement, is at most `medium`, so `--fail-on high` alone does not block it. If certain rules disappear because their lines became uncertain, the resulting loss is graded as any other and can be `high`.
+  - Removing the rule for a sensitive file that is not in `head` is only `low`, unless a fixed or synthetic path also loses its owners. Deleting a workflow together with its rule is routine, and grading it `high` would be noise.
   - Files that do not exist yet are covered only by samples. A rule can take over future files without a finding, such as `/.github/workflows/r*` when no workflow starts with `r`. Outside sensitive paths, a sampled loss is only `low`.
   - A new rule that gives **part** of another rule's files to a different owner is only `low` outside sensitive paths, even when that part is most of the repository.
   - Removing the rule for a database path, such as `.vscode/tasks.json`, is `high` even if the file is removed too, because a later PR could add it back without review.

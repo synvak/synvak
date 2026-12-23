@@ -1,6 +1,6 @@
 # ADR-0004: Architecture, Workspace Layout, and File Size Limits
 
-- **Status:** Accepted (Amended 2026-12-08)
+- **Status:** Accepted (Amended 2026-12-08, 2026-12-22)
 - **Date:** 2026-12-03
 
 ## Context
@@ -20,6 +20,7 @@
    ```
    - Dependency direction is enforced by the Rust compiler: `synvak-cli -> synvak-core -> synvak-db`.
    - **Packaging (2026-12-08 amendment):** The open database lives at `crates/synvak-db/db/` instead of the repository root, because a published `.crate` can only embed files inside its own package directory. The CLI package is published as `synvak` (directory `crates/synvak-cli/`, library target `synvak_cli`) so `cargo install synvak` works.
+   - **As built (2026-12-22 amendment):** the CLI parses its arguments by hand, without `clap`, to keep the dependency tree small (ADR-0007). Analyzers are plain functions run in one fixed order from `engine/run.rs`, not implementations of an `Analyzer` trait. The top-level modules of `synvak-core` are `git/`, `parsers/`, `analyzers/`, `config/`, `engine/`, and `output/`. `watch` is a documented recipe, not a command (ADR-0014).
    - Future adapters (e.g., an optional `synvak-mcp` crate) become sibling crates calling `synvak-core` without touching the core engine.
 2. **Core design patterns (minimal, only where justified):**
    - **Pure deterministic pipeline:** `TreeDiff -> Analyzers -> Sorted Report`. `audit` is implemented as `diff(empty_tree, head)` so both modes share a single code path.
