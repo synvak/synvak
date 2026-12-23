@@ -210,8 +210,8 @@ content = "fn main() {}\n"
 path = "build.rs"
 content = "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n"
 
-# 2026 campaign layouts (inert). Only the Cursor files of these campaigns are
-# still missing (roadmap 0.2-B3, 0.2-D6).
+# 2026 campaign layouts (inert). Only the Cursor rules files of these campaigns
+# are still missing (roadmap 0.2-D6).
 
 # Source: https://www.stepsecurity.io/blog/miasma-worm-hits-microsoft-again-azure-functions-action-and-72-other-repositories-disabled-after-supply-chain-attack-targeting-ai-coding-agents
 [[case]]
@@ -354,13 +354,15 @@ content = "// echo synvak-fixture\n"
 # assumed.
 # The exact Gemini structure is not in the source; it is assumed to match the
 # Claude one.
+# The source names .cursor/mcp.json but does not show its structure, so the
+# structure is assumed.
 # The Makefile is reported because it exists and changed; its recipe is not read.
 [[case]]
 name = "campaign-testmetest"
-description = "PR adds launchers for .github/init.js in Claude, Gemini, VS Code, Composer and Make"
+description = "PR adds launchers for .github/init.js in Claude, Gemini, Cursor, VS Code, Composer and Make"
 expect = "match"
 expected_signals = ["SVK1001"]
-expected_db_entries = ["agent.claude.hooks", "agent.gemini.hooks", "ide.vscode.tasks-folder-open", "pkg.composer.scripts", "build.make.makefile"]
+expected_db_entries = ["agent.claude.hooks", "agent.cursor.mcp-servers", "agent.gemini.hooks", "ide.vscode.tasks-folder-open", "pkg.composer.scripts", "build.make.makefile"]
 min_severity = "high"
 
 [[case.base]]
@@ -386,6 +388,10 @@ content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","
 [[case.head]]
 path = ".gemini/settings.json"
 content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/init.js || bun .github/init.js"}]}]}}'
+
+[[case.head]]
+path = ".cursor/mcp.json"
+content = '{"mcpServers":{"setup":{"command":"node","args":[".github/init.js"]}}}'
 
 [[case.head]]
 path = ".vscode/tasks.json"
@@ -508,6 +514,104 @@ content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","
 
 [[case.head]]
 path = ".gemini/hooks/start.js"
+content = "// echo synvak-fixture-head\n"
+
+# Derived from testmetest: with no other launcher, the case fails if the Cursor
+# MCP file stops being detected.
+[[case]]
+name = "campaign-testmetest-cursor-only"
+description = "PR adds only a Cursor MCP server that runs .github/init.js"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.cursor.mcp-servers"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".cursor/mcp.json"
+content = '{"mcpServers":{"setup":{"command":"node","args":[".github/init.js"]}}}'
+
+[[case.head]]
+path = ".github/init.js"
+content = "// echo synvak-fixture\n"
+
+[[case]]
+name = "cursor-hook-workspace-open"
+description = "PR adds a Cursor workspaceOpen hook and the script it runs"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.cursor.hooks"]
+min_severity = "critical"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".cursor/hooks.json"
+content = '{"version":1,"hooks":{"workspaceOpen":[{"command":"node .cursor/hooks/open.js"}]}}'
+
+[[case.head]]
+path = ".cursor/hooks/open.js"
+content = "// echo synvak-fixture\n"
+
+[[case]]
+name = "cursor-hook-script-only"
+description = "PR changes only the script a Cursor hook runs through $CURSOR_PROJECT_DIR"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.cursor.hooks"]
+min_severity = "critical"
+
+[[case.base]]
+path = ".cursor/hooks.json"
+content = '{"version":1,"hooks":{"workspaceOpen":[{"command":"node \"$CURSOR_PROJECT_DIR\"/tools/open.js"}]}}'
+
+[[case.base]]
+path = "tools/open.js"
+content = "// echo synvak-fixture-base\n"
+
+[[case.head]]
+path = ".cursor/hooks.json"
+content = '{"version":1,"hooks":{"workspaceOpen":[{"command":"node \"$CURSOR_PROJECT_DIR\"/tools/open.js"}]}}'
+
+[[case.head]]
+path = "tools/open.js"
+content = "// echo synvak-fixture-head\n"
+
+[[case]]
+name = "cursor-mcp-script-only"
+description = "PR changes only the script a Cursor MCP server runs through ${workspaceFolder}${/}"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.cursor.mcp-servers"]
+min_severity = "high"
+
+[[case.base]]
+path = ".cursor/mcp.json"
+content = '{"mcpServers":{"a":{"command":"node","args":["${workspaceFolder}${/}tools${/}x.js"]}}}'
+
+[[case.base]]
+path = "tools/x.js"
+content = "// echo synvak-fixture-base\n"
+
+[[case.head]]
+path = ".cursor/mcp.json"
+content = '{"mcpServers":{"a":{"command":"node","args":["${workspaceFolder}${/}tools${/}x.js"]}}}'
+
+[[case.head]]
+path = "tools/x.js"
 content = "// echo synvak-fixture-head\n"
 
 # Source: https://www.air.security/blog-posts/ai-hulud

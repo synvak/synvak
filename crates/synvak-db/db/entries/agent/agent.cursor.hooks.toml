@@ -1,0 +1,31 @@
+id = "agent.cursor.hooks"
+status = "active"
+title = "Cursor project hook executes a command"
+description = "A project .cursor/hooks.json can define hooks that run local commands from the project root. Cursor runs project hooks without a separate trust step, and the workspaceOpen event fires when the workspace is opened."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".cursor/hooks.json"]
+script_ref_fields = [
+  ["hooks", "*", "[]", "command"],
+]
+detection_notes = "Cursor is closed source, so only its documentation of 2026-12-23 was checked; it names no version. It says project hooks run in trusted workspaces without a separate trust step, and that workspace trust is disabled by default, so nothing is asked unless the user turns it on. Hooks of type prompt have no command and are not matched. The documentation does not say that .cursor folders inside subfolders are read, so only the root file is matched."
+
+[[tools]]
+name = "cursor"
+trigger = "auto"
+gate = "none"
+
+[[match]]
+kind = "key_exists"
+selector = ["hooks", "*", "[]", "command"]
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/hooks"
+kind = "official_doc"
+checked_at = "2026-12-23"
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/agent/security"
+kind = "official_doc"
+checked_at = "2026-12-23"
