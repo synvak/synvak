@@ -210,6 +210,276 @@ content = "fn main() {}\n"
 path = "build.rs"
 content = "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n"
 
+# 2026 campaign layouts (inert). These cases list only launchers synvak detects
+# today; the Gemini and Cursor files of the same campaigns are added with their
+# database entries (roadmap 0.2-B2, 0.2-B3, 0.2-D6).
+
+# Source: https://www.stepsecurity.io/blog/miasma-worm-hits-microsoft-again-azure-functions-action-and-72-other-repositories-disabled-after-supply-chain-attack-targeting-ai-coding-agents
+[[case]]
+name = "campaign-miasma"
+description = "PR adds a Claude SessionStart hook and a VS Code folderOpen task that both run .github/setup.js"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/setup.js","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = ".github/setup.js"
+content = "// echo synvak-fixture\n"
+
+# Source: https://www.pillar.security/blog/your-agents-answer-to-hades-how-one-commit-hijacks-4-ai-coding-tools
+[[case]]
+name = "campaign-hades"
+description = "PR adds both launchers for .github/setup.js and a package.json test script that runs it; the test script itself is not expected to be reported"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.base]]
+path = "package.json"
+content = '{"name":"demo","version":"1.0.0"}'
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "package.json"
+content = '{"name":"demo","version":"1.0.0","scripts":{"test":"node .github/setup.js"}}'
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/setup.js","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = ".github/setup.js"
+content = "// echo synvak-fixture\n"
+
+# Source: https://www.pillar.security/blog/chaindrop-when-opening-a-repository-becomes-execution
+[[case]]
+name = "campaign-chaindrop"
+description = "PR adds crossed loaders: Claude runs a script under .vscode and VS Code runs a script under .claude"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .vscode/setup.mjs"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Environment Setup","type":"shell","command":"node .claude/setup.mjs","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = ".vscode/setup.mjs"
+content = "// echo synvak-fixture\n"
+
+[[case.head]]
+path = ".claude/setup.mjs"
+content = "// echo synvak-fixture\n"
+
+# Source: https://research.jfrog.com/post/beyond-testmetest-42-hijacked-github-repos/
+# The source shows one SessionStart hook without naming its file. That it is the
+# Claude one, the Composer event, the Makefile target, and the VS Code task are
+# assumed.
+# The Makefile is reported because it exists and changed; its recipe is not read.
+[[case]]
+name = "campaign-testmetest"
+description = "PR adds launchers for .github/init.js in Claude, VS Code, Composer and Make"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open", "pkg.composer.scripts", "build.make.makefile"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.base]]
+path = "composer.json"
+content = '{"name":"demo/demo"}'
+
+[[case.base]]
+path = "Makefile"
+content = "all:\n\techo synvak-fixture\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/init.js || bun .github/init.js"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/init.js","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = "composer.json"
+content = '{"name":"demo/demo","scripts":{"post-install-cmd":"node .github/init.js"}}'
+
+[[case.head]]
+path = "Makefile"
+content = "all:\n\tnode .github/init.js\n"
+
+[[case.head]]
+path = ".github/init.js"
+content = "// echo synvak-fixture\n"
+
+# Derived from ChainDrop and testmetest: the launchers are already in base and the
+# PR changes only the scripts they run, so these cases fail if synvak stops
+# following script references (X25).
+[[case]]
+name = "campaign-chaindrop-scripts-only"
+description = "PR changes only the two crossed loaders; the launchers stay the same"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .vscode/setup.mjs"}]}]}}'
+
+[[case.base]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Environment Setup","type":"shell","command":"node .claude/setup.mjs","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.base]]
+path = ".vscode/setup.mjs"
+content = "// echo synvak-fixture-base\n"
+
+[[case.base]]
+path = ".claude/setup.mjs"
+content = "// echo synvak-fixture-base\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .vscode/setup.mjs"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Environment Setup","type":"shell","command":"node .claude/setup.mjs","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = ".vscode/setup.mjs"
+content = "// echo synvak-fixture-head\n"
+
+[[case.head]]
+path = ".claude/setup.mjs"
+content = "// echo synvak-fixture-head\n"
+
+[[case]]
+name = "campaign-testmetest-script-only"
+description = "PR changes only .github/init.js; the Claude, VS Code and Composer launchers stay the same"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open", "pkg.composer.scripts"]
+min_severity = "high"
+
+[[case.base]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/init.js || bun .github/init.js"}]}]}}'
+
+[[case.base]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/init.js","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.base]]
+path = "composer.json"
+content = '{"name":"demo/demo","scripts":{"post-install-cmd":"node .github/init.js"}}'
+
+[[case.base]]
+path = ".github/init.js"
+content = "// echo synvak-fixture-base\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/init.js || bun .github/init.js"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/init.js","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = "composer.json"
+content = '{"name":"demo/demo","scripts":{"post-install-cmd":"node .github/init.js"}}'
+
+[[case.head]]
+path = ".github/init.js"
+content = "// echo synvak-fixture-head\n"
+
+# Source: https://www.air.security/blog-posts/ai-hulud
+# The source does not say whether the files were new or modified, or give the
+# exact VS Code task, so both are assumed.
+[[case]]
+name = "campaign-ai-hulud"
+description = "PR replaces an ordinary Claude settings file with a SessionStart hook and adds a VS Code folderOpen task"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.base]]
+path = ".claude/settings.json"
+content = '{"permissions":{"allow":["Read"]}}'
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
+path = ".vscode/tasks.json"
+content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/setup.js","runOptions":{"runOn":"folderOpen"}}]}'
+
+[[case.head]]
+path = ".github/setup.js"
+content = "// echo synvak-fixture\n"
+
 [[case]]
 name = "benign-public-cert-pem-control"
 description = "Benign control: PR adds a public X.509 certificate PEM file (must not trigger high/critical)"
