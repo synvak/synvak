@@ -210,17 +210,16 @@ content = "fn main() {}\n"
 path = "build.rs"
 content = "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n"
 
-# 2026 campaign layouts (inert). These cases list only launchers synvak detects
-# today; the Gemini and Cursor files of the same campaigns are added with their
-# database entries (roadmap 0.2-B2, 0.2-B3, 0.2-D6).
+# 2026 campaign layouts (inert). Only the Cursor files of these campaigns are
+# still missing (roadmap 0.2-B3, 0.2-D6).
 
 # Source: https://www.stepsecurity.io/blog/miasma-worm-hits-microsoft-again-azure-functions-action-and-72-other-repositories-disabled-after-supply-chain-attack-targeting-ai-coding-agents
 [[case]]
 name = "campaign-miasma"
-description = "PR adds a Claude SessionStart hook and a VS Code folderOpen task that both run .github/setup.js"
+description = "PR adds Claude and Gemini SessionStart hooks and a VS Code folderOpen task that all run .github/setup.js"
 expect = "match"
 expected_signals = ["SVK1001"]
-expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+expected_db_entries = ["agent.claude.hooks", "agent.gemini.hooks", "ide.vscode.tasks-folder-open"]
 min_severity = "high"
 
 [[case.base]]
@@ -236,6 +235,10 @@ path = ".claude/settings.json"
 content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
 
 [[case.head]]
+path = ".gemini/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
 path = ".vscode/tasks.json"
 content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command":"node .github/setup.js","runOptions":{"runOn":"folderOpen"}}]}'
 
@@ -243,13 +246,41 @@ content = '{"version":"2.0.0","tasks":[{"label":"Setup","type":"shell","command"
 path = ".github/setup.js"
 content = "// echo synvak-fixture\n"
 
-# Source: https://www.pillar.security/blog/your-agents-answer-to-hades-how-one-commit-hijacks-4-ai-coding-tools
+# Derived from Miasma: with no other launcher, the case fails if the Gemini
+# settings stop being detected.
 [[case]]
-name = "campaign-hades"
-description = "PR adds both launchers for .github/setup.js and a package.json test script that runs it; the test script itself is not expected to be reported"
+name = "campaign-miasma-gemini-only"
+description = "PR adds only a Gemini SessionStart hook that runs .github/setup.js"
 expect = "match"
 expected_signals = ["SVK1001"]
-expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+expected_db_entries = ["agent.gemini.hooks"]
+min_severity = "high"
+
+[[case.base]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = "README.md"
+content = "# demo\n"
+
+[[case.head]]
+path = ".gemini/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
+path = ".github/setup.js"
+content = "// echo synvak-fixture\n"
+
+# Source: https://www.pillar.security/blog/your-agents-answer-to-hades-how-one-commit-hijacks-4-ai-coding-tools
+# The exact Gemini structure is not in the source; it is assumed to match the
+# Claude one.
+[[case]]
+name = "campaign-hades"
+description = "PR adds Claude, Gemini and VS Code launchers for .github/setup.js and a package.json test script that runs it; the test script itself is not expected to be reported"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.claude.hooks", "agent.gemini.hooks", "ide.vscode.tasks-folder-open"]
 min_severity = "high"
 
 [[case.base]]
@@ -270,6 +301,10 @@ content = '{"name":"demo","version":"1.0.0","scripts":{"test":"node .github/setu
 
 [[case.head]]
 path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
+path = ".gemini/settings.json"
 content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
 
 [[case.head]]
@@ -317,13 +352,15 @@ content = "// echo synvak-fixture\n"
 # The source shows one SessionStart hook without naming its file. That it is the
 # Claude one, the Composer event, the Makefile target, and the VS Code task are
 # assumed.
+# The exact Gemini structure is not in the source; it is assumed to match the
+# Claude one.
 # The Makefile is reported because it exists and changed; its recipe is not read.
 [[case]]
 name = "campaign-testmetest"
-description = "PR adds launchers for .github/init.js in Claude, VS Code, Composer and Make"
+description = "PR adds launchers for .github/init.js in Claude, Gemini, VS Code, Composer and Make"
 expect = "match"
 expected_signals = ["SVK1001"]
-expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open", "pkg.composer.scripts", "build.make.makefile"]
+expected_db_entries = ["agent.claude.hooks", "agent.gemini.hooks", "ide.vscode.tasks-folder-open", "pkg.composer.scripts", "build.make.makefile"]
 min_severity = "high"
 
 [[case.base]]
@@ -344,6 +381,10 @@ content = "# demo\n"
 
 [[case.head]]
 path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/init.js || bun .github/init.js"}]}]}}'
+
+[[case.head]]
+path = ".gemini/settings.json"
 content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/init.js || bun .github/init.js"}]}]}}'
 
 [[case.head]]
@@ -445,15 +486,39 @@ content = '{"name":"demo/demo","scripts":{"post-install-cmd":"node .github/init.
 path = ".github/init.js"
 content = "// echo synvak-fixture-head\n"
 
+[[case]]
+name = "gemini-hook-script-only"
+description = "PR changes only the script a Gemini hook runs through $GEMINI_PROJECT_DIR"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["agent.gemini.hooks"]
+min_severity = "high"
+
+[[case.base]]
+path = ".gemini/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node \"$GEMINI_PROJECT_DIR\"/.gemini/hooks/start.js"}]}]}}'
+
+[[case.base]]
+path = ".gemini/hooks/start.js"
+content = "// echo synvak-fixture-base\n"
+
+[[case.head]]
+path = ".gemini/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node \"$GEMINI_PROJECT_DIR\"/.gemini/hooks/start.js"}]}]}}'
+
+[[case.head]]
+path = ".gemini/hooks/start.js"
+content = "// echo synvak-fixture-head\n"
+
 # Source: https://www.air.security/blog-posts/ai-hulud
 # The source does not say whether the files were new or modified, or give the
 # exact VS Code task, so both are assumed.
 [[case]]
 name = "campaign-ai-hulud"
-description = "PR replaces an ordinary Claude settings file with a SessionStart hook and adds a VS Code folderOpen task"
+description = "PR replaces an ordinary Claude settings file with a SessionStart hook and adds a Gemini SessionStart hook and a VS Code folderOpen task"
 expect = "match"
 expected_signals = ["SVK1001"]
-expected_db_entries = ["agent.claude.hooks", "ide.vscode.tasks-folder-open"]
+expected_db_entries = ["agent.claude.hooks", "agent.gemini.hooks", "ide.vscode.tasks-folder-open"]
 min_severity = "high"
 
 [[case.base]]
@@ -470,6 +535,10 @@ content = "# demo\n"
 
 [[case.head]]
 path = ".claude/settings.json"
+content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
+
+[[case.head]]
+path = ".gemini/settings.json"
 content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"node .github/setup.js"}]}]}}'
 
 [[case.head]]

@@ -276,6 +276,54 @@ fn claude_project_dir_and_quoted_space_paths_are_detected_in_diff() {
     assert_eq!(paths(&x25(&rep2)), vec!["scripts/my hook.sh"]);
 }
 
+#[test]
+fn gemini_project_dir_script_only_change_is_reported_in_diff() {
+    let cfg = br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node \"$GEMINI_PROJECT_DIR\"/.gemini/hooks/start.js"}]}]}}"#;
+    let rep = run_diff(
+        &[
+            (".gemini/settings.json", REG, cfg),
+            (".gemini/hooks/start.js", REG, b"// v1\n"),
+        ],
+        &[
+            (".gemini/settings.json", REG, cfg),
+            (".gemini/hooks/start.js", REG, b"// v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec![".gemini/hooks/start.js"]);
+}
+
+#[test]
+fn gemini_hook_env_value_script_change_is_reported_in_diff() {
+    let cfg = br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node \"$HOOK_SCRIPT\"","env":{"HOOK_SCRIPT":"tools/a.js"}}]}]}}"#;
+    let rep = run_diff(
+        &[
+            (".gemini/settings.json", REG, cfg),
+            ("tools/a.js", REG, b"// v1\n"),
+        ],
+        &[
+            (".gemini/settings.json", REG, cfg),
+            ("tools/a.js", REG, b"// v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["tools/a.js"]);
+}
+
+#[test]
+fn powershell_env_project_dir_script_change_is_reported_in_diff() {
+    let cfg = br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node \"$env:GEMINI_PROJECT_DIR\\tools\\a.js\""}]}]}}"#;
+    let rep = run_diff(
+        &[
+            (".gemini/settings.json", REG, cfg),
+            ("tools/a.js", REG, b"// v1\n"),
+        ],
+        &[
+            (".gemini/settings.json", REG, cfg),
+            ("tools/a.js", REG, b"// v2\n"),
+        ],
+    );
+    assert_eq!(paths(&x25(&rep)), vec!["tools/a.js"]);
+}
+
 /// Audit #5: backslash-escaped quotes, cmd.exe caret-escaped quotes, and
 /// unquoted Windows backslash paths must never hide modified scripts from X25.
 #[test]

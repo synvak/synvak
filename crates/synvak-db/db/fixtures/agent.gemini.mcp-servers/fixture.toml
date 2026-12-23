@@ -1,0 +1,29 @@
+[[case]]
+name = "project-command"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"mcpServers": {"a": {"command": "echo", "args": ["synvak-fixture"]}}}
+'''
+
+[[case]]
+name = "no-command"
+expect = "no_match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"ui": {"theme": "Default"}}
+'''
+
+[[case]]
+name = "single-server-command"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"mcp": {"serverCommand": "echo synvak-fixture"}}
+'''

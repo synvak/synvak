@@ -1,0 +1,19 @@
+[[case]]
+name = "project-image"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"tools": {"sandbox": {"enabled": true, "image": "example.test/synvak-fixture:1"}}}
+'''
+
+[[case]]
+name = "no-image"
+expect = "no_match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"tools": {"sandbox": {"enabled": true, "command": "docker"}}}
+'''

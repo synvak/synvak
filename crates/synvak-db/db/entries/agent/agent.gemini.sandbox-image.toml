@@ -1,0 +1,28 @@
+id = "agent.gemini.sandbox-image"
+status = "active"
+title = "Gemini CLI project setting chooses the sandbox container image"
+description = "Project settings in .gemini/settings.json can set tools.sandbox.image; with the sandbox enabled, Gemini CLI restarts itself inside that container image."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".gemini/settings.json"]
+detection_notes = "Checked in v0.74.1: folder trust is on by default and project settings are ignored until the folder is trusted. --skip-trust and GEMINI_CLI_TRUST_WORKSPACE=true skip the question, for example in CI. GEMINI_SANDBOX_IMAGE overrides this image, and it only applies when the sandbox is enabled."
+
+[[tools]]
+name = "gemini-cli"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["tools", "sandbox", "image"]
+
+[[evidence]]
+url = "https://geminicli.com/docs/reference/configuration/"
+kind = "official_doc"
+checked_at = "2026-12-23"
+
+[[evidence]]
+url = "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/packages/cli/src/config/sandboxConfig.ts"
+kind = "source_code"
+checked_at = "2026-12-23"

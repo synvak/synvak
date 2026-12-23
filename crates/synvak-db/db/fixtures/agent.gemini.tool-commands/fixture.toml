@@ -1,0 +1,39 @@
+[[case]]
+name = "discovery-command"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"tools": {"discoveryCommand": "echo synvak-fixture"}}
+'''
+
+[[case]]
+name = "call-command"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"tools": {"callCommand": "echo synvak-fixture"}}
+'''
+
+[[case]]
+name = "other-tool-settings"
+expect = "no_match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"tools": {"useRipgrep": true}}
+'''
+
+[[case]]
+name = "shell-pager"
+expect = "match"
+
+[[case.files]]
+path = ".gemini/settings.json"
+content = '''
+{"tools": {"shell": {"pager": "echo synvak-fixture"}}}
+'''
