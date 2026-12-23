@@ -9,11 +9,15 @@ points at the first, so both `synvak audit --repo PATH` and
 `synvak diff base HEAD --repo PATH` can be measured. The first commit has N files
 (default 10000): ordinary source files plus a few inert catalog files. Files are
 only written to the object store, never checked out.
+
+Requires git 2.32 or newer. A failed run leaves PATH behind; remove it before
+running again.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import subprocess
 import sys
@@ -88,6 +92,8 @@ def write_stream(out: IO[bytes], files: int) -> None:
     write_file(out, "package.json", CHANGED_PACKAGE_JSON)
     for index in range(0, ordinary, 100):
         write_file(out, ordinary_path(index), source(index, 1))
+    # With --done, git rejects a stream that stops before this line.
+    out.write(b"done\n")
 
 
 def git_environment() -> dict[str, str]:
@@ -107,17 +113,23 @@ def create(path: str, files: int) -> None:
         check=True,
         env=env,
     )
-    command = ["git", "-C", path, "fast-import", "--quiet"]
+    command = ["git", "-C", path, "fast-import", "--quiet", "--done"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, env=env) as process:
         assert process.stdin is not None
-        write_stream(process.stdin, files)
-        process.stdin.close()
+        try:
+            write_stream(process.stdin, files)
+        except BrokenPipeError:
+            pass  # git quit early; the exit code checked below says why.
+        finally:
+            # Closing flushes, which must not hide an error from above.
+            with contextlib.suppress(BrokenPipeError):
+                process.stdin.close()
     if process.returncode != 0:
         raise subprocess.CalledProcessError(process.returncode, command)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("path", help="directory to create (must not exist)")
     parser.add_argument("--files", type=int, default=10_000, help="default: 10000")
     args = parser.parse_args()
