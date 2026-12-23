@@ -36,7 +36,7 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 | 0.2-B1 (done) | Add the layouts of the five campaigns to `docs/calibration/incidents.toml`, inert, with the launchers that are already detected | `python3 scripts/noise-gate.py --incident-corpus docs/calibration/incidents.toml` passes. Each step below first adds its own case and shows that it fails |
 | 0.2-B2 (done) | Gemini CLI: `hooks`, MCP servers, and tool commands in `.gemini/settings.json` | The Gemini launcher used by four of the campaigns is detected |
 | 0.2-B3 (done) | Cursor: `.cursor/hooks.json` and `.cursor/mcp.json` | The MCP file of testmetest is detected; fixtures for both files; project hooks are `critical`, because Cursor [ships with workspace trust off](https://docs.grok.com/build/agents-window/agent/security) |
-| 0.2-C1 | Refresh README, SECURITY, and `explain` | Every command in the docs was run |
+| 0.2-C1 (done) | Refresh README, SECURITY, and `explain` | Every command in the docs was run, except those that download a release, which 0.2-C3 runs |
 | 0.2-C2 | Calibrate on about 100 PRs from 20 repositories. A new manifest lists each PR as its merge base and its head, and includes branches behind `main`. Add an offline script that lists the entries to check again | The exit gates below pass |
 | 0.2-C3 | Publish `v0.2.0`. **Maintainer:** require an approval in the `release` environment, sign and push the tag, publish the draft | `scripts/release-preflight.sh --pre-tag v0.2.0` passes **before** tagging; crates.io and GitHub Releases install on three systems |
 

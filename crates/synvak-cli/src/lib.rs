@@ -27,7 +27,8 @@ Options:
                         none, info, low, medium, high, critical
                         (default: policy fail_on, or none)
   --config <PATH>       Use an explicit synvak.toml policy file
-                        (overrides base synvak.toml; required for audit)
+                        (replaces base synvak.toml; audit reads no
+                        policy without it)
   --color <WHEN>        Color text output: never, auto, always
                         (default: auto; NO_COLOR disables auto)
   --repo <PATH>         Repository to analyze (default: .)

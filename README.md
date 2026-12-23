@@ -51,7 +51,8 @@ To stop a script or a Git hook, add `--fail-on medium`: `synvak` then exits with
 - [Why synvak](#why-synvak)
 - [Installation](#installation)
 - [Usage](#usage)
-- [What v0.1.7 detects](#what-v017-detects)
+- [Your own rules: `synvak.toml`](#your-own-rules-synvaktoml)
+- [What synvak detects](#what-synvak-detects)
 - [The open database](#the-open-database)
 - [How it works](#how-it-works)
 - [Design principles](#design-principles)
@@ -68,6 +69,8 @@ Many developer tools run code from files inside a repository with no explicit co
 
 - **`.vscode/tasks.json`** with `runOptions.runOn: "folderOpen"`: VS Code runs the task when the folder is opened, once the workspace is trusted and automatic tasks are allowed (`ide.vscode.tasks-folder-open`).
 - **`.claude/settings.json`** / **`.mcp.json`**: AI coding agents can run shell hooks or spawn local MCP servers configured by the repository (`agent.claude.hooks`, `agent.claude.mcp-servers`).
+- **`.cursor/hooks.json`**: Cursor runs project hooks without a separate trust step; one kind runs when the workspace is opened (`agent.cursor.hooks`).
+- **`.gemini/settings.json`**: Gemini CLI runs project hooks once the folder is trusted (`agent.gemini.hooks`).
 - **npm lifecycle scripts** in `package.json` run during `npm install` (`pkg.npm.install-scripts`).
 - **`.envrc`** files are loaded by `direnv` when you enter the directory, once allowed (`shell.direnv.envrc`).
 
@@ -141,14 +144,17 @@ Options:
   --format <text|json>  Output format on stdout (default: text)
   --fail-on <SEVERITY>  Exit 1 if a finding is at least SEVERITY:
                         none, info, low, medium, high, critical
-                        (default: none)
+                        (default: policy fail_on, or none)
+  --config <PATH>       Use an explicit synvak.toml policy file
+                        (replaces base synvak.toml; audit reads no
+                        policy without it)
   --color <WHEN>        Color text output: never, auto, always
                         (default: auto; NO_COLOR disables auto)
   --repo <PATH>         Repository to analyze (default: .)
   -h, --help            Print this help
   -V, --version         Print the version
 
-Exit codes: 0 ok, 1 findings at or above --fail-on, 2 usage or
+Exit codes: 0 ok, 1 findings at or above --fail-on, 2 usage, config, or
 repository error, 3 fatal I/O error.
 ```
 
@@ -158,17 +164,17 @@ repository error, 3 fatal I/O error.
 synvak audit HEAD
 ```
 
-Example output on `synvak` itself (`v0.1.1`):
+Example output on `synvak` itself:
 
 ```text
 synvak audit: 1 finding (1 medium)
 
 scope:
   mode:          audit
-  head_oid:      9e009b6df567004551900118d5451f02cef6bb45
-  files_scanned: 148
+  head_oid:      ba2cb2f62f3f681e96fcadd327bada4250c5ea04
+  files_scanned: 210
   files_skipped: 0
-  db_sha256:     0fe75fd167850b5c2928151dbc56f68e17aef975a36c0cdeaa7326f01fc7a018
+  db_sha256:     9621bbb4441b3f4d2519259a104af88b10f72c49a06813bd2277124a755aa5b2
   config_source: default
 
 findings:
@@ -190,11 +196,11 @@ synvak diff: 1 finding (1 high)
 
 scope:
   mode:          diff
-  base_oid:      2810ce89ec04790595bc22ca8a69592aa8870129
-  head_oid:      f81993ee129fb4efff3884c6a8445cc5095845e9
+  base_oid:      752de76f90f1bf493faaa5082bf2dcaae184f353
+  head_oid:      577a6f7605a74e3b82ab8e378dc3e1c4b17f74ce
   files_scanned: 2
   files_skipped: 0
-  db_sha256:     0fe75fd167850b5c2928151dbc56f68e17aef975a36c0cdeaa7326f01fc7a018
+  db_sha256:     9621bbb4441b3f4d2519259a104af88b10f72c49a06813bd2277124a755aa5b2
   config_source: default
 
 findings:
@@ -237,18 +243,46 @@ tools:
 
 You can also inspect any signal ID directly, e.g. `synvak explain SVK1001` or `synvak explain SVK9002`.
 
+### Your own rules: `synvak.toml`
+
+Not in `v0.1.7`, which ignores this file: until `v0.2.0` is out, build `synvak` from `main`.
+
+A `synvak.toml` in the root of the repository sets the default threshold and hides findings by database entry or signal, and by path:
+
+```toml
+fail_on = "high"
+
+[[ignore]]
+db_entry_id = "pkg.npm.install-scripts"
+paths = ["package.json"]
+expires = "2027-06-30"
+reason = "Our own build step, reviewed"
+```
+
+**A rule does not look at the content.** While it applies, a later change to the same file stays hidden too, even a harmful one. Keep rules few and narrow, and set `expires`.
+
+- `diff` reads the file only from `BASE`, so a pull request cannot approve itself. Changing the file is itself a finding (`SVK9004`). If a report is too long and gets cut, `SVK9002` says so.
+- `audit` does not read the file of the repository it checks. To use one, pass it with `--config <PATH>`, which also works with `diff` and replaces the file in `BASE`.
+- `--fail-on` on the command line wins over `fail_on`.
+- Each `[[ignore]]` needs a `reason`, and a `db_entry_id` or a `signal_id`. With only a `signal_id`, `paths` is also required. `paths` are globs from the root of the repository, and upper and lower case matter.
+- `expires` is the last day a rule applies. It is compared with the date of the `BASE` commit, not with today, and can be at most 365 days after it. A rule that has expired, or that has no date to compare with, is not applied and is reported (`SVK9005`). `audit` never has that date, so leave `expires` out of a file used there.
+- `SVK9xxx` signals cannot be hidden.
+- The file may not contain `{`, not even in a comment. If the file in `BASE` is not valid, `diff` stops with exit code `2`; use `--config` with a corrected copy until the fix is merged.
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success; no finding meets the `--fail-on` threshold (default `none`) |
+| `0` | Success; no finding meets the `--fail-on` threshold (default: `fail_on` from the policy, or `none`) |
 | `1` | One or more findings meet or exceed `--fail-on` |
 | `2` | Usage, configuration, or git repository/revision error (e.g., SHA-256 repository or git alternates) |
 | `3` | Fatal environment or I/O error |
 
 Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)).
 
-## What v0.1.7 detects
+## What synvak detects
+
+This section describes the `main` branch. The latest release, `v0.1.7`, does not include `synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, or the `agent.cursor.*` and `agent.gemini.*` entries. They come in `v0.2.0`.
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 
@@ -258,20 +292,23 @@ Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or re
 | `SVK5001` | Duplicate keys in JSON/JSONC configuration files (X22), which can cause parser disagreement |
 | `SVK5002` | ASCII case collisions between paths in the same tree |
 | `SVK5003` | Symlink resolution anomalies: escaping the repo root, symlink loops, hop-limit overflow, or broken targets (X6) |
-| `SVK5004` | Executable or unexpected git file-mode transitions (`Regular`/`Executable` <-> `Symlink`/`Gitlink`) in `diff` (A7c) |
+| `SVK5004` | Unknown git file modes and executable configuration files; in `diff`, also a path that changes type (`Regular`/`Executable` <-> `Symlink`/`Gitlink`) (A7c) |
 | `SVK5005` | Sensitive/credential filename heuristics, with PEM public-certificate exclusion vs private-key detection (D2a) |
+| `SVK5006` | `.gitattributes` rules that hide changes from review or set a custom git driver (A9) |
 | `SVK9002` | Unanalyzed or budget-exceeded file (fail-closed; sticky across `diff`) |
 | `SVK9003` | Skipped or budget-exceeded tree entry (fail-closed; sticky across `diff`) |
+| `SVK9004` | `synvak.toml` added, changed, or removed in a `diff` |
+| `SVK9005` | `[[ignore]]` rule that has expired, lasts too long, or has no date to compare with |
 
 ## The open database
 
 An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 
-`v0.1.7` ships with **18 evidence-backed entries** across 6 categories, also exported as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+The database has **24 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
 
 | Category | Entries |
 | --- | --- |
-| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers` |
+| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
 | `build` | `build.make.makefile` |
 | `ide` | `ide.devcontainer.lifecycle-hooks`, `ide.neovim.exrc`, `ide.vscode.mcp-servers`, `ide.vscode.settings-exec`, `ide.vscode.tasks-folder-open` |
 | `pkg` | `pkg.cargo.build-script`, `pkg.cargo.config-override`, `pkg.composer.scripts`, `pkg.npm.install-scripts`, `pkg.python.conftest`, `pkg.python.setup-py` |
@@ -317,7 +354,7 @@ flowchart TD
     diff --> store["TreeStore<br/>isolated gix store or in-memory store"]
     store --> walk["Metadata-only walk<br/>sorted paths + skipped list<br/>depth, entry, and byte budgets"]
     walk --> sym["Symlink resolution & projection<br/>inside the tree, never host FS"]
-    sym --> an["Analyzers (db, X6, X22, X25, A7c, D2a)"]
+    sym --> an["Analyzers (db, X6, X22, X25, A7c, A9, D2a)"]
     dbx[("Embedded open DB")] --> an
     an --> f["Findings in strict total order<br/>sticky fail-closed SVK9002/SVK9003"]
     f --> r["Renderers via EscapedText<br/>text, json"]
@@ -328,7 +365,7 @@ flowchart TD
 - **Deterministic by contract** ([ADR-0006](docs/adr/0006-determinism-contract-and-testing-strategy.md)). Ordered maps (`BTreeMap`/`BTreeSet`) only, no wall-clock time (`SystemTime`/`Instant` banned in `clippy.toml`), and zero floating point in `synvak-core` and `synvak-db`. CI runs a cross-OS determinism matrix on every pull request.
 - **Untrusted input, never executed** ([ADR-0007](docs/adr/0007-self-security-and-supply-chain.md)). Repositories are opened via `gix` in isolated mode: system, user, and environment configuration (`GIT_*`) is ignored, `include`/`includeIf` are not followed, `core.useReplaceRefs` and `refs.namespace` are explicitly disabled, `core.protectHFS`/`protectNTFS`/`protectWindows` are enabled across all platforms, and object/delta allocation limits are enforced even under `Trust::Full`. SHA-256 repositories and git alternates (checked before opening `gix`) are rejected fail-closed (`exit 2`). Object sizes are checked from headers before inflating blobs or trees.
 - **Fail-closed budgets.** Nesting depth, segment/path bytes, cumulative tree-walk bytes, symlink hops, target bytes, and resolver segments, JSON AST node count, duplicate-key retention and snippets, and X25 indirection work are all bounded. Exceeded budgets emit `SVK9002`/`SVK9003` and stay sticky in `diff` — unanalyzed input is never treated as unchanged.
-- **Safe output** ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)). Untrusted strings reach output only through `EscapedText`, which neutralizes ANSI escape sequences, bidi/invisible Unicode controls, GitHub Actions workflow commands, active Markdown links/images, and URLs.
+- **Safe output** ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md)). Untrusted strings reach output only through `EscapedText`, which neutralizes ANSI escape sequences, bidi/invisible Unicode controls, and GitHub Actions workflow commands. Links and URLs are not disabled.
 - **`#![forbid(unsafe_code)]` and minimal audited dependencies.** All crates forbid `unsafe`, `serde_yaml` is banned, `Cargo.lock` is committed, and `cargo deny` enforces license, source, and advisory checks.
 
 The [ADR index](docs/adr/README.md) is the source of truth for architectural decisions.
@@ -357,7 +394,7 @@ Please report vulnerabilities privately through GitHub Security Advisories, not 
 - It does not run or sandbox code, and it does not detect malware behavior at runtime.
 - It is not an online vulnerability or advisory scanner; it works offline.
 - It is not a secrets scanner.
-- `v0.1.7` does not know every tool yet. Gemini CLI settings and Cursor hooks and MCP files come in `v0.2.0`; Cursor rules, Codex, and npm workspaces come later ([roadmap](docs/roadmap.md)). No findings does not mean the repository is safe.
+- It does not know every tool yet. Cursor rules, Codex, and npm workspaces come later ([roadmap](docs/roadmap.md)). No findings does not mean the repository is safe.
 - Local hooks cannot stop a process running with your own permissions. Enforcement requires CI status checks on protected branches.
 
 ## Contributing

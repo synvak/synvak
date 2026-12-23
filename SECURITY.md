@@ -8,15 +8,15 @@
 1. **Never execute analyzed code:** Static inspection of git objects and metadata only.
 2. **Offline by default:** No ambient network calls during `audit`, `diff`, `explain`, or `build.rs`.
 3. **Read git objects directly:** Never follow filesystem symlinks outside the git tree.
-4. **Untrusted config isolation:** Policy/suppression config (`synvak.toml`) is read exclusively from `BaseConfig`, never from PR `head` or from the audited repository during `audit`.
+4. **Untrusted config isolation:** Policy/suppression config (`synvak.toml`) is read only from the `base` of a `diff` or from an explicit `--config` file, never from PR `head` or from the audited repository during `audit`. Changing it in a `diff` is itself a finding (`SVK9004`).
 5. **Hardened git access:** Repositories are opened in `gix` isolated mode (`Options::isolated()`): system, user, and environment configuration (including `GIT_*` variables) is ignored and `include`/`includeIf` are not followed. The repository's own `config` is still read, because gix needs it to learn the repository format and object hash; synvak only reads objects and never runs hooks, fsmonitor, filters, or other commands it configures. synvak does not warn about dangerous settings in the local `.git/config`; Git itself may act on them.
 
 ## Hostile Input & Output Defenses
 
 - **Fail-closed budgets:** Deterministic byte, nesting depth (`<= 64`), symlink hop (`<= 16`), and tree-walk limits bound memory and stack use. Exceeding a Tier 1 budget emits an `UNANALYZED` finding with `high` severity, or `critical` if the path matches a `critical` database entry.
-- **Output escaping (`EscapedText`):** Control characters (`C0`, `DEL`, `C1`), bidi/invisible code points, and GitHub Actions workflow commands (`::...::`) are escaped.
+- **Output escaping (`EscapedText`):** Control characters (`C0`, `DEL`, `C1`), bidi/invisible code points, and GitHub Actions workflow commands (`::...::`) are escaped. Links and URLs are not disabled, so do not open one just because a report shows it.
 - **Prompt-injection mitigation:** Untrusted snippets are truncated to `<= 120` escaped characters and structurally separated (`untrusted_path`, `untrusted_snippet`) from trusted tool metadata in JSON output.
-- **Scope header:** Every report includes `mode`, `base_oid`, `head_oid`, `files_scanned`, `files_skipped`, `db_sha256`, and `config_source`, plus an explicit warning if `base_oid == head_oid`.
+- **Scope header:** Every report includes `mode`, `base_oid` (in `diff`), `head_oid`, `files_scanned`, `files_skipped`, `db_sha256`, and `config_source`, plus an explicit warning if `base_oid == head_oid`.
 
 ## Trust Boundaries (Local Checks & CI)
 
