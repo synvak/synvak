@@ -1,6 +1,6 @@
 //! Loaded database snapshot: validated entries, canonical bytes, and hash.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -17,6 +17,10 @@ include!(concat!(env!("OUT_DIR"), "/entry_files.rs"));
 #[derive(Debug)]
 pub struct Db {
     entries: Vec<Entry>,
+    /// ASCII-lowercased literal last path segment to entry positions.
+    by_file_name: BTreeMap<Vec<u8>, BTreeSet<usize>>,
+    /// Positions of entries with a `*` in the last segment of some path.
+    by_wildcard: BTreeSet<usize>,
     canonical: String,
     sha256: [u8; 32],
 }
@@ -79,11 +83,57 @@ impl Db {
         );
         let canonical = Json::Obj(doc).to_canonical();
         let sha256 = Sha256::digest(canonical.as_bytes()).into();
+        let mut by_file_name: BTreeMap<Vec<u8>, BTreeSet<usize>> = BTreeMap::new();
+        let mut by_wildcard = BTreeSet::new();
+        for (at, entry) in entries.iter().enumerate() {
+            for pattern in &entry.paths {
+                let last = pattern.rsplit('/').next().unwrap_or(pattern);
+                if last.contains('*') {
+                    by_wildcard.insert(at);
+                } else {
+                    let name = last.as_bytes().to_ascii_lowercase();
+                    by_file_name.entry(name).or_default().insert(at);
+                }
+            }
+        }
         Ok(Self {
             entries,
+            by_file_name,
+            by_wildcard,
             canonical,
             sha256,
         })
+    }
+
+    /// Entries that could match a path ending in `file_name`, sorted by id and
+    /// without duplicates.
+    ///
+    /// This is a superset: only the last segment of each pattern was compared,
+    /// so the caller still checks the whole path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use synvak_db::Db;
+    ///
+    /// # fn main() -> Result<(), synvak_db::DbError> {
+    /// let found = Db::embedded()?.candidates(b"Tasks.JSON");
+    /// assert!(found.iter().any(|e| e.id == "ide.vscode.tasks-folder-open"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn candidates(&self, file_name: &[u8]) -> Vec<&Entry> {
+        let named = self
+            .by_file_name
+            .get(file_name.to_ascii_lowercase().as_slice());
+        let found: BTreeSet<usize> = named
+            .into_iter()
+            .flatten()
+            .chain(&self.by_wildcard)
+            .copied()
+            .collect();
+        found.into_iter().map(|at| &self.entries[at]).collect()
     }
 
     /// Entries sorted by id.
@@ -116,6 +166,9 @@ fn invalid(id: &str, reason: InvalidReason) -> DbError {
         reason,
     }
 }
+
+#[cfg(test)]
+mod candidates_tests;
 
 #[cfg(test)]
 mod tests {

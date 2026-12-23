@@ -2,6 +2,8 @@
 
 mod collisions;
 pub(crate) mod gitlink;
+#[cfg(test)]
+mod lookup_tests;
 mod symlink;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,8 +299,8 @@ fn analyze_blob<S: TreeStore>(
 }
 
 pub(crate) fn matching_entries<'a>(db: &'a Db, path: &RepoPath) -> Vec<&'a Entry> {
-    db.entries()
-        .iter()
+    db.candidates(path.file_name())
+        .into_iter()
         .filter(|entry| {
             entry
                 .paths
