@@ -11,6 +11,7 @@
 //! directory or any ancestor of it. This over-approximates on purpose.
 
 mod collect;
+mod roots;
 mod tokens;
 
 use std::collections::BTreeSet;
@@ -18,7 +19,8 @@ use std::collections::BTreeSet;
 use synvak_db::Db;
 
 use self::collect::collect_refs;
-use self::tokens::{join_normalized, strip_root_prefix};
+use self::roots::{expand_separators, strip_root_prefix};
+use self::tokens::join_normalized;
 use super::budget::JsonCache;
 use super::signals::{
     SVK_AUTORUN_MATCH, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_severity, signal_id,
@@ -205,7 +207,10 @@ fn resolve_token<Id: Clone + Ord>(
     work_bytes_left: &mut usize,
     resolve_budget: &mut ResolveBudget,
 ) -> (Vec<RepoPath>, Option<TokenResolveError>) {
-    let (token, root_prefixed) = strip_root_prefix(token);
+    let Some(token) = expand_separators(token, work_bytes_left) else {
+        return (Vec::new(), Some(TokenResolveError::Overflow));
+    };
+    let (token, root_prefixed) = strip_root_prefix(&token);
     let base_cost = token.len().max(1);
     if base_cost > *work_bytes_left {
         *work_bytes_left = 0;

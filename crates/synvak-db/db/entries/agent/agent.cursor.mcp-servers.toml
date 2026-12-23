@@ -1,0 +1,34 @@
+id = "agent.cursor.mcp-servers"
+status = "active"
+title = "Cursor project MCP server starts a local command"
+description = "A project .cursor/mcp.json can define MCP servers that Cursor starts as local processes once the user approves the connection."
+format = "jsonc"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".cursor/mcp.json"]
+script_ref_fields = [
+  ["mcpServers", "*", "command"],
+  ["mcpServers", "*", "args", "[]"],
+  ["mcpServers", "*", "env", "*"],
+  ["mcpServers", "*", "envFile"],
+]
+detection_notes = "Cursor is closed source, so only its documentation of 2026-12-23 was checked; it names no version. It says all MCP connections need the user's approval. Servers given only as a url start no local process and are not matched. The documentation does not say that .cursor folders inside subfolders are read, so only the root file is matched."
+
+[[tools]]
+name = "cursor"
+trigger = "auto_after_consent"
+gate = "prompt"
+
+[[match]]
+kind = "key_exists"
+selector = ["mcpServers", "*", "command"]
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/mcp"
+kind = "official_doc"
+checked_at = "2026-12-23"
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/agent/security"
+kind = "official_doc"
+checked_at = "2026-12-23"
