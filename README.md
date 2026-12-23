@@ -8,8 +8,46 @@
 
 Opening a folder, entering a directory, or installing dependencies can execute code that lives in the repository. `synvak` reads git objects as untrusted data, never executes them, and reports what would run automatically — including what a pull request or branch newly introduces.
 
+## Check before it runs
+
+`synvak` reads Git objects, so it can check files before Git writes them to your folder. Except for the first command, run these from the root of the repository, in bash or zsh (Git Bash on Windows).
+
+**A repository you do not know**
+
+```sh
+git clone --no-checkout <url> repo && synvak audit --repo repo
+```
+
+If you are happy with the result, `git -C repo checkout` writes the files.
+
+**Before pulling**
+
+```sh
+git fetch && synvak diff HEAD "$(git rev-parse '@{upstream}')"
+```
+
+Then use `git merge '@{upstream}'` instead of `git pull`, which could bring newer commits that you have not checked.
+
+**A pull request, here number 123 into `main`**
+
+```sh
+git fetch origin main +pull/123/head:refs/pr/123 &&
+  synvak diff "$(git merge-base origin/main refs/pr/123)" refs/pr/123
+```
+
+**Before committing what an AI agent changed**
+
+```sh
+git add -A && synvak diff HEAD "$(git write-tree)"
+```
+
+This stages every change. Files that Git ignores are not checked; `git status --ignored` lists them.
+
+To stop a script or a Git hook, add `--fail-on medium`: `synvak` then exits with `1` when a finding has that severity or a higher one. npm install scripts are `medium`, so `--fail-on high` lets them pass.
+
 ## Contents
 
+- [Check before it runs](#check-before-it-runs)
 - [Why synvak](#why-synvak)
 - [Installation](#installation)
 - [Usage](#usage)
@@ -297,16 +335,16 @@ The [ADR index](docs/adr/README.md) is the source of truth for architectural dec
 
 ## Roadmap
 
-- **`v0.1.2` (shipped):** `audit`, `diff`, `explain`; `text` and `json` outputs; 18-entry `db/` v1; fail-closed DoS, symlink case-folding, and gitlink hardening; signed/attested GitHub Releases.
-- **`v0.1.4` (shipped):** `crates.io` publication (`cargo install synvak`, `cargo binstall synvak`); no behavior changes.
-- **`v0.1.6` (shipped):** security hotfix (`v0.1.5` skipped) closing fail-open paths through gitlink symlink chains, the symlink target budget, and legacy file modes ([GHSA-3xqp-348h-6x26](https://github.com/synvak/synvak/security/advisories/GHSA-3xqp-348h-6x26)).
-- **`v0.1.7` (shipped):** security hardening and DoS-budget release closing JSONC Unicode line-separator disagreements, case-insensitive VS Code `runOn` triggers, X25 resolution and file-mode `diff` gaps, `gix` open/alternates/case-collision edge cases, and tree-walk/snippet memory amplification.
-- **`v0.2.0` (next — CI-first):** `synvak.toml` (`BaseConfig` read from `base` only), `markdown` and `compact` outputs + `--output`, minimal GitHub Action (`GITHUB_STEP_SUMMARY`), expanded `db/` (AI coding agents & MCP configs) + `.gitattributes` (A9) + semantic `CODEOWNERS` (C5).
-- **`v0.2.x`–`v0.3.0`:** local `watch` and `pre-commit` modes, semantic ignore-file analysis (`.gitignore`, `.dockerignore`, `.npmignore`), and concealment detection (Unicode / binary polyglots).
-- **`v0.4.0`–`v0.5.0`:** SARIF 2.1.0, offline lockfile drift analysis, and deterministic cross-signal combination rules.
-- **`v1.0.0`:** frozen CLI, exit codes, schemas, and signal IDs after a mandatory release candidate.
+| Version | What it brings |
+| --- | --- |
+| `v0.2.0` | Gemini CLI settings, Cursor hooks and MCP files, and faster matching |
+| `v0.3.0` | A GitHub Action that shows, in your pull request, which commands would run; then more tools |
+| `v0.4.0` | A lockfile for what a repository may run, `CODEOWNERS` weakening, and SARIF |
+| `v0.5.0` | Hidden characters and files that are not what their extension says |
+| `v0.6.0` | Ignore files, lockfile source changes, and combined signals |
+| `v1.0.0` | Frozen CLI, exit codes, schemas, and signal IDs |
 
-Every `0.x.0` milestone is gated by empirical recall and noise calibration against real repositories ([ADR-0014](docs/adr/0014-phased-roadmap-and-noise-validation-gates.md)).
+Every step, and how we know it is done, is in [docs/roadmap.md](docs/roadmap.md). Past releases are in [CHANGELOG.md](CHANGELOG.md). No version ships before passing its recall and noise gates ([ADR-0014](docs/adr/0014-phased-roadmap-and-noise-validation-gates.md)).
 
 ## Security
 
@@ -319,6 +357,7 @@ Please report vulnerabilities privately through GitHub Security Advisories, not 
 - It does not run or sandbox code, and it does not detect malware behavior at runtime.
 - It is not an online vulnerability or advisory scanner; it works offline.
 - It is not a secrets scanner.
+- `v0.1.7` does not know every tool yet. Gemini CLI settings and Cursor hooks and MCP files come in `v0.2.0`; Cursor rules, Codex, and npm workspaces come later ([roadmap](docs/roadmap.md)). No findings does not mean the repository is safe.
 - Local hooks cannot stop a process running with your own permissions. Enforcement requires CI status checks on protected branches.
 
 ## Contributing
