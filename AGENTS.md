@@ -49,15 +49,15 @@ crates/
 
 ## Fail-Closed & DoS Invariants
 
-Rules derived from security hardening audits; apply to every change in `engine.rs`, `git/`, `budget.rs`, and `analyzers/`:
+Rules derived from security hardening audits; apply to every change in `engine.rs`, `engine/`, `git/`, `budget.rs`, `parsers/`, and `analyzers/`:
 
-- **Sticky fail-closed:** Never subtract `SVK9002`, `SVK9003`, or any incomplete/truncated result in `diff()`. Unanalyzed means "unknown", never "unchanged".
+- **Sticky fail-closed:** Never subtract `SVK9002`, `SVK9003`, or any incomplete/truncated result in `diff()`. Unanalyzed means "unknown", never "unchanged". Sole exception: C5 stays silent in `audit` and for a provably unchanged `CODEOWNERS` (ADR-0016 §1, §4).
 - **No `(None, None)` equality:** Absence of evidence (`None == None`), synthetic sentinels, directory symlinks, and `Resolution::Unanalyzed` are never equal in `diff()`.
 - **Decoupled tree budgets:** Keep `base` and `head` caches and parse budgets independent so `head` cannot exhaust `base`'s budget.
 - **No delegated fail-closed:** Each analyzer must emit or record its own fail-closed state on unparseable/budgeted inputs instead of assuming another analyzer's finding will survive `diff()`.
 - **Measure bytes before work & deduplicate by `Id`:** Bound materialized/decompressed bytes (not just entry/token counts) *before* inflating blobs, memoize negative (`BudgetExceeded`) outcomes, and cache by git object `Id` to prevent `O(paths * blob_size)` amplification.
 - **Override dependency defaults:** Never assume `isolated()` or owner-based `Trust::Full` disables hostile-content features (`core.useReplaceRefs`, delta `allocLimit`); set explicit overrides.
-- **Adversarial regression test required:** Any change touching `engine.rs`, `git/`, `budget.rs`, or `analyzers/` must include a regression test reproducing the bypass or amplification vector.
+- **Adversarial regression test required:** Any change touching `engine.rs`, `engine/`, `git/`, `budget.rs`, `parsers/`, or `analyzers/` must include a regression test reproducing the bypass or amplification vector.
 
 ## Rust Style & Module Conventions
 

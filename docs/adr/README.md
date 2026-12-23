@@ -19,3 +19,4 @@ Lightweight MADR records documenting the architectural, security, determinism, a
 | [0013](0013-agent-collaboration-and-guardrails.md) | AI Agent Collaboration Rules (`AGENTS.md`) and Private Memory Split | Accepted | 2026-12-04 |
 | [0014](0014-phased-roadmap-and-noise-validation-gates.md) | Phased Delivery Roadmap and Noise Validation Gates | Accepted | 2026-12-04 |
 | [0015](0015-project-name-and-trademark-verification.md) | Project Name (`synvak`) and Pre-Publication Clearance | Accepted | 2026-12-04 |
+| [0016](0016-codeowners-semantics.md) | `CODEOWNERS` Semantics and Weakening Detection (C5) | Accepted | 2026-12-22 |
