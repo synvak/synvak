@@ -1,6 +1,6 @@
 # ADR-0005: Open Database Format, Schema, and Verification Rules (`db/`)
 
-- **Status:** Accepted (Amended 2026-12-08)
+- **Status:** Accepted (Amended 2026-12-08, 2026-12-22)
 - **Date:** 2026-12-03
 
 > **Location (2026-12-08 amendment):** `db/` now lives at `crates/synvak-db/db/` so the `synvak-db` crate published on crates.io embeds the same single source of truth (ADR-0004). Every `db/...` path in this record is relative to that directory; the format, schema, rules, and CC0-1.0 dedication are unchanged.
@@ -30,7 +30,7 @@
    - **Optional `builtin`:** Never replaces declarative metadata; entries using `builtin` must still populate `paths`, `format`, best-effort `match`, and `detection_notes` so external consumers receive actionable data.
 
 4. **Mandatory evidence, inert fixtures, and DB self-security:**
-   - **Evidence:** Minimum one primary `evidence` entry (`url` strictly `https://`, `kind`: `official_doc | advisory | cve | source_code | incident`, `checked_at`, optional `archive_url`). No network calls in PR CI.
+   - **Evidence:** Minimum one primary `evidence` entry (`url` strictly `https://`, `kind`: `official_doc | advisory | cve | source_code | incident`, `checked_at`, optional `archive_url`). No network calls in PR CI. **(2026-12-22 amendment):** the questions each entry must answer (location, value shapes, scope, gate, scripts), and when it is checked again, are in ADR-0018 §1 and §6.
    - **Inert virtual-tree fixtures:** Every entry requires at least one positive and one negative fixture in `db/fixtures/<id>/fixture.toml` using `[[files]]` (`path`, `mode`, `content` / `content_file` / `content_base64`, `symlink_target`, plus `base`/`head` for diff fixtures) with harmless payloads (`echo synvak-fixture`). This supports multi-file indirection/symlink/shadowing tests, works identically on Linux/macOS/Windows, and guarantees opening the `synvak` repo never triggers autorun.
    - **Self-security:** CI dogfoods control/bidi character checks (E1) on `db/` strings, enforces `https://` URLs, and protects `db/` via `CODEOWNERS`.
 

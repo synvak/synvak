@@ -6,10 +6,11 @@ Operational rules for `synvak`. Rationale lives in [`docs/adr/`](docs/adr/README
 
 ```text
 docs/adr/           # Architectural Decision Records (English, source of truth)
+docs/roadmap.md     # Next steps, in order, with "done when" for each one
 crates/
   synvak-db/        # Embedded DB loader, schema types, lookup (zero git/CLI deps)
     db/             # Open database (CC0-1.0): entries/, fixtures/
-  synvak-core/      # Pure deterministic engine: model/, git/, parsers/, analyzers/, output/
+  synvak-core/      # Pure deterministic engine: git/, parsers/, analyzers/, config/, engine/, output/
   synvak-cli/       # Thin CLI (package `synvak`): commands, exit codes
 ```
 
@@ -58,6 +59,15 @@ Rules derived from security hardening audits; apply to every change in `engine.r
 - **Measure bytes before work & deduplicate by `Id`:** Bound materialized/decompressed bytes (not just entry/token counts) *before* inflating blobs, memoize negative (`BudgetExceeded`) outcomes, and cache by git object `Id` to prevent `O(paths * blob_size)` amplification.
 - **Override dependency defaults:** Never assume `isolated()` or owner-based `Trust::Full` disables hostile-content features (`core.useReplaceRefs`, delta `allocLimit`); set explicit overrides.
 - **Adversarial regression test required:** Any change touching `engine.rs`, `engine/`, `git/`, `budget.rs`, `parsers/`, or `analyzers/` must include a regression test reproducing the bypass or amplification vector.
+
+## Detection Quality Bar (ADR-0018)
+
+- **Check the real tool:** Before adding or changing a `db/` entry, read the tool's current docs or source and answer: nested folders? string, array, and object forms? does it work from inside a repository? what does it ask first? which fields point to another file?
+- **Real attacks first:** A published campaign goes into `docs/calibration/incidents.toml` (inert). The PR that adds an entry shows that its case fails without it.
+- **Constant work per path:** Never try every entry or glob on each tree path. Use a lookup; only the short list of globs whose last segment contains `*` is always tried.
+- **Price every limit:** Test it with the most expensive input it still accepts, counted in steps or bytes, never in seconds.
+- **One source per fact:** Never copy a table or a limit to a second place; signal IDs only grow; an ADR changes in the same PR as the limit, command, path, or ID it names.
+- **Docs describe `main`:** Present tense means it works today. Plans go in `docs/roadmap.md`.
 
 ## Rust Style & Module Conventions
 

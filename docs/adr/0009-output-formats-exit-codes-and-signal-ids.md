@@ -1,6 +1,6 @@
 # ADR-0009: Output Formats, Exit Codes, and Permanent Signal IDs
 
-- **Status:** Accepted (Amended 2026-12-07)
+- **Status:** Accepted (Amended 2026-12-07, 2026-12-22)
 - **Date:** 2026-12-04
 
 ## Context
@@ -20,10 +20,10 @@
 - **Supported formats:**
   - `text` (default, v0.1): 5-second capability summary at top + mandatory scope header (`mode`, `base_oid`, `head_oid`, `files_scanned`, `files_skipped`, `db_sha256`, `config_source`, prominent warning if `base_oid == head_oid`) + sorted detail. Respects `NO_COLOR` and `--color=never|auto|always`.
   - `json` (v0.1): versioned canonical JSON (`report_schema_version = "1.0"`, RFC 8785 / sorted keys, no floats, no BOM, trailing LF), structurally separating trusted metadata from untrusted repo fields (`untrusted_path`, `untrusted_snippet` ≤ 120 escaped chars) and including a structured `warnings[]` array.
-  - `markdown` (v0.2): forge-agnostic GFM (GitHub `$GITHUB_STEP_SUMMARY`, GitLab MR, Forgejo/Gitea PRs), bounded < 1 MiB.
-  - `compact` (v0.2): single-line `path:line:col: SVK1001 ...` for editors/problem matchers.
+  - `markdown` (v0.3, moved from v0.2 on 2026-12-22): forge-agnostic GFM (GitHub `$GITHUB_STEP_SUMMARY`, GitLab MR, Forgejo/Gitea PRs), bounded < 1 MiB.
+  - `compact` (v0.3, moved from v0.2 on 2026-12-22): single-line `path:line:col: SVK1001 ...` for editors/problem matchers.
   - `sarif` (v0.4): SARIF 2.1.0 (`message.text` only, never markdown), validated against the official SARIF 2.1.0 JSON Schema in CI; RFC 3986 percent-encoded `artifactLocation.uri` from raw `RepoPath`; deterministic `partialFingerprints`; deterministic truncation before 5,000 results and < 10 MB gzip emitting a synthetic `high` `SVK9001` truncation finding.
-- **Multi-output in a single run:** Repeatable `--output <format>:<path>` flag (e.g., `--output sarif:report.sarif --output markdown:summary.md`) renders multiple formats from the same in-memory `Report` without re-running analysis.
+- **Multi-output in a single run:** Repeatable `--output <format>:<path>` flag (e.g., `--output sarif:report.sarif --output markdown:summary.md`) renders multiple formats from the same in-memory `Report` without re-running analysis. **(2026-12-22 amendment):** built only if users ask. Until then, one run writes one format, and two runs on the same commits agree byte for byte (ADR-0006).
 - **Deferred / Rejected:** GitLab Code Quality JSON deferred to post-1.0, demand-driven (ADR-0014); HTML, PDF, CSV, and JUnit XML rejected (XSS risk / overengineering — transform `json` externally if needed).
 
 ### 3. Output Security & Stream Discipline

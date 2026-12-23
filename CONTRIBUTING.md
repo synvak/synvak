@@ -6,7 +6,7 @@ Thanks for your interest in synvak. This guide covers how to contribute; the ful
 
 - **Bug reports and questions**: open an issue. Report security problems privately as described in [SECURITY.md](SECURITY.md), never in a public issue.
 - **Database entries**: add a file that runs code or expands trust without an explicit command (see below).
-- **Code**: engine, database tooling, and CLI work tracked in the roadmap ([ADR-0014](docs/adr/0014-phased-roadmap-and-noise-validation-gates.md)).
+- **Code**: for the engine, the database tooling, or the CLI, pick a step from the [roadmap](docs/roadmap.md).
 
 ## Before you start
 
@@ -51,7 +51,8 @@ Pull requests:
 1. Check the inclusion rule: the file must execute code or expand trust **without an explicit user command** ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 2. Add `crates/synvak-db/db/entries/<category>/<id>.toml` with at least one primary `https://` evidence URL (official docs or source code) and its `checked_at` date.
 3. Add `crates/synvak-db/db/fixtures/<id>/fixture.toml` with at least one `match` case and one `no_match` case. Payloads must be inert (`echo synvak-fixture`); never commit live autorun files.
-4. Entry ids are permanent and never reused.
+4. Answer the six questions of [ADR-0018 §1](docs/adr/0018-detection-quality-bar.md) in the pull request.
+5. Entry ids are permanent and never reused.
 
 ## License
 
