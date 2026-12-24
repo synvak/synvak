@@ -1,13 +1,13 @@
 //! Deterministic DoS budgets and per-blob JSON/JSONC memoization (ADR-0008 §2).
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use synvak_db::schema::Entry;
 
 use super::matcher::matches_json;
-use super::signals::{SVK_UNANALYZED_FILE, simple_finding};
+use super::signals::{SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_UNANALYZED_FILE, simple_finding};
 use super::tree::MAX_CONFIG_BYTES;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
@@ -29,19 +29,27 @@ pub const MAX_TOTAL_PARSED_BYTES: u64 = 32 * 1024 * 1024;
 /// Static message attached to the synthetic `<repository>` truncation sentinel.
 const TRUNCATION_SENTINEL_MSG: &str = "findings exceed analysis reporting budget";
 
-/// Internal wrapper ordering findings by highest priority first:
-/// descending [`Severity`], then natural ascending [`Finding`] order
-/// (`signal_id`, `path`, ...). `BTreeSet::last()` is therefore the lowest-priority
+/// Retention rank, smallest kept first: policy signals, then descending
+/// [`Severity`], then signal id.
+///
+/// Policy findings never fill the sink: at most two `SVK9004` per ASCII case
+/// variant of `synvak.toml` (2 * 2^10) and three `SVK9005`.
+/// So case variants take at most 2048 slots from a report that is already cut.
+fn rank(severity: Severity, svk: &str) -> (bool, Reverse<Severity>, &str) {
+    let evictable = svk != SVK_CONFIG_TAMPER && svk != SVK_CONFIG_EXPIRY;
+    (evictable, Reverse(severity), svk)
+}
+
+/// Internal wrapper ordering findings by highest priority first: [`rank`],
+/// then natural ascending [`Finding`] order, so `BTreeSet::last()` is the
 /// eviction candidate in `O(log MAX_FINDINGS)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PriorityFinding(Finding);
 
 impl Ord for PriorityFinding {
     fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .0
-            .severity
-            .cmp(&self.0.severity)
+        rank(self.0.severity, self.0.signal_id.as_str())
+            .cmp(&rank(other.0.severity, other.0.signal_id.as_str()))
             .then_with(|| self.0.cmp(&other.0))
     }
 }
@@ -89,8 +97,7 @@ impl FindingSink {
             return true;
         }
         self.findings.last().is_some_and(|worst| {
-            severity > worst.0.severity
-                || (severity == worst.0.severity && svk <= worst.0.signal_id.as_str())
+            rank(severity, svk) <= rank(worst.0.severity, worst.0.signal_id.as_str())
         })
     }
 
@@ -110,9 +117,8 @@ impl FindingSink {
     }
 
     /// Inserts `finding` if under [`MAX_FINDINGS`]; otherwise marks truncation
-    /// and evicts the lowest-priority finding (`(severity ASC, signal_id DESC, ...)`)
-    /// in `O(log MAX_FINDINGS)` when `finding` outranks it, making retention
-    /// completely order-independent across passes.
+    /// and evicts the lowest-priority finding when `finding` outranks it, in
+    /// `O(log MAX_FINDINGS)`, making retention order-independent across passes.
     pub fn insert(&mut self, finding: Finding) -> bool {
         let entry = PriorityFinding(finding);
         if self.findings.contains(&entry) {
