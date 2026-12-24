@@ -261,7 +261,7 @@ reason = "Our own build step, reviewed"
 
 **A rule does not look at the content.** While it applies, a later change to the same file stays hidden too, even a harmful one. Keep rules few and narrow, and set `expires`.
 
-- `diff` reads the file only from `BASE`, so a pull request cannot approve itself. Changing the file is itself a finding (`SVK9004`). If a report is too long and gets cut, `SVK9002` says so.
+- `diff` reads the file only from `BASE`, so a pull request cannot approve itself. Changing the file is itself a finding (`SVK9004`), which is kept even when a long report is cut. A report that was cut also has `SVK9002`.
 - `audit` does not read the file of the repository it checks. To use one, pass it with `--config <PATH>`, which also works with `diff` and replaces the file in `BASE`.
 - `--fail-on` on the command line wins over `fail_on`.
 - Each `[[ignore]]` needs a `reason`, and a `db_entry_id` or a `signal_id`. With only a `signal_id`, `paths` is also required. `paths` are globs from the root of the repository, and upper and lower case matter.
