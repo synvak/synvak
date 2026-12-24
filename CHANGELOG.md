@@ -89,7 +89,7 @@ First release published on crates.io (`synvak-db`, `synvak-core`, `synvak`). No 
 - Fail-closed rejection of SHA-256 repositories and git alternates (`exit 2`), sticky fail-closed `SVK9002`/`SVK9003` findings in `diff()`, decoupled `base`/`head` JSON parse budgets, and bounded depth, segment/path bytes, symlink target bytes, JSON AST node count, and duplicate-key retention.
 - Unified bounded recursive directory-symlink projection shared across tree analysis and X25 indirection, plus a union POSIX-escape + naive tokenizer resisting quote-desync bypasses.
 - Header-only `blob_size()` checks for `FilePresence` and `JsonCache` pre-inflation budgeting, negative `BudgetExceeded` memoization, and object-id deduplication for symlink targets and Tier 2 `*.pem` inspection.
-- Output escaping (`EscapedText`) for ANSI sequences, bidirectional/invisible Unicode controls, GitHub Actions workflow commands, active Markdown links/images, and URL defanging, with structural separation of untrusted fields in JSON output.
+- Output escaping (`EscapedText`) for ANSI sequences, bidirectional/invisible Unicode controls, and GitHub Actions workflow commands, with structural separation of untrusted fields in JSON output. *(Corrected on 2026-12-23: this note also listed Markdown links, images, and URLs, but no version has disabled them.)*
 - Hardened release workflow with SHA-pinned GitHub Actions, isolated write permissions in the `release` environment, `SHA256SUMS`, CycloneDX SBOM, and GitHub Artifact Attestations (SLSA provenance).
 
 ### Added

@@ -53,7 +53,8 @@ pub const SIGNALS: &[SignalInfo] = &[
         title: "file matches a synvak-db autorun entry",
         description: "A path matches a synvak-db entry: a file that a tool runs or trusts \
             without an explicit user command, such as an editor task that runs when a folder \
-            opens. The finding names the entry; run `synvak explain <entry id>` for its \
+            opens. Also reported when a script that such a file runs is new, changed, or newly referenced. The \
+            finding names the entry; run `synvak explain <entry id>` for its \
             evidence.",
         severity: "derived from the entry's tools: critical for automatic with no gate, high \
             for automatic or after consent, medium for a conventional command, low when it is \
