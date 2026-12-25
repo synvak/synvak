@@ -9,8 +9,7 @@ What `synvak` does next, step by step and in order. There are no dates: a versio
 
 ## Where Things Stand
 
-- **Released:** `v0.1.7`, with `audit`, `diff`, `explain`, `text` and `json` output, and 18 database entries.
-- **On `main`, not released:** `synvak.toml` read only from `base` (`SVK9004`, `SVK9005`), `.gitattributes` review evasion (`SVK5006`), faster matching of files against the database (0.2-A1), the Gemini CLI settings (0.2-B2), and the Cursor hooks and MCP files (0.2-B3).
+- **`v0.2.0`:** `audit`, `diff`, `explain`, `text` and `json` output, 24 database entries, `synvak.toml` read only from `base` (`SVK9004`, `SVK9005`), `.gitattributes` review evasion (`SVK5006`), and the Gemini CLI and Cursor launchers. It counts as released when it appears on [GitHub Releases](https://github.com/synvak/synvak/releases) (step 0.2-C3); until then the latest release is `v0.1.7`.
 
 Promised in an ADR and not built yet:
 

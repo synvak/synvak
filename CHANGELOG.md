@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [0.2.0] - 2026-12-25
+
+Detects the Gemini CLI and Cursor launchers in project settings, among them files that 2026 campaigns committed into repositories, adds a per-repository policy file (`synvak.toml`) read only from `BASE`, and reports `.gitattributes` rules that hide changes from review.
+
+> **Upgrading can change a CI result.** A run that passed with `0.1.7` can now fail. With `--fail-on`, on a `.gemini/` or `.cursor/` file, on a `.gitattributes` rule (`SVK5006`) or a `.gitattributes` that cannot be analyzed (`SVK9002`), on any change to `synvak.toml` (`SVK9004`), or on a referenced script that is now followed. `.cursor/hooks.json` is `critical`. A `synvak.toml` already in the repository was ignored and now takes effect in `diff`, even without `--fail-on`: it can hide findings, set the threshold, or, if invalid, stop the run with exit code `2`.
+
+### Security
+
+- A report that reached the 5,000-finding cap no longer stops the analysis of autorun configs: thousands of lower-priority entries, such as escaping symlinks in a folder that sorts first, could keep `.vscode/tasks.json` or a projected config out of the report. That report was still marked as cut (`SVK9002`, `high`), so `--fail-on high` failed as it should (#90).
+
+### Added
+
+- `synvak.toml` in the repository root sets a default `fail_on` and `[[ignore]]` rules by database entry or signal, and by path, each with a `reason` and an optional `expires` date. `diff` reads it only from `BASE`, so a pull request cannot approve itself; `audit` never reads the file of the repository it checks (#91, #93, #95).
+- `--config <PATH>` applies a policy file of your choice to `audit` or `diff`; in `diff` it replaces the one in `BASE` (#94).
+- `SVK9004` (`high`): `diff` reports that `synvak.toml` was added, changed, removed, or replaced (#92, #93).
+- `SVK9005` (`medium`): an `[[ignore]]` rule with `expires` was not applied because it has expired, is more than 365 days past the date of the `BASE` commit, or there is no commit date to compare with, as in `audit` (#95).
+- `SVK9004` and `SVK9005` are kept when a long report is cut, and `SVK9xxx` signals cannot be ignored (#93, #108).
+- `SVK5006`: `.gitattributes` rules that set a custom git driver or hide files from diff review, from `low` to `high` depending on the driver and the paths (#96, #97).
+
+### Changed
+
+- `agent.cursor.hooks` is the first `critical` entry. A submodule at `.cursor`, or a `.cursor/hooks.json` that cannot be read or that links outside the repository, is `critical` too, and so is the `SVK9002` marker of a cut report when a `critical` finding was dropped (#90, #106).
+- When `--fail-on` is not given, the threshold is `fail_on` from the policy, if any; an explicit `--fail-on`, including `none`, wins. An invalid policy file, or a `--config` path that does not exist, exits with code `2` (#93, #94).
+- `scope.config_source` can now be `base` or `cli` as well as `default`. `report_schema_version` stays `1.0` (#93, #94).
+- Script references also follow `$GEMINI_PROJECT_DIR`, `$GEMINI_CWD`, `$CURSOR_PROJECT_DIR`, the PowerShell forms `$env:NAME` and `${env:NAME}` (also for `CLAUDE_PROJECT_DIR`), and `${/}` and `${pathSeparator}` as path separators, so changed scripts that were missed before are now reported (#105, #106).
+- Database entries are looked up by file name, so large repositories are scanned faster with the same findings (#100).
+- **Library API (incompatible):** `synvak_core::Report` has a new public field, `policy_fail_on`, and `EngineError` a new variant, `InvalidConfig`. In the `synvak` crate, `args::Invocation::fail_on` is now `Option<Option<Severity>>`, `Invocation` has a new field `config`, and `run::Failure` a new variant, `ConfigNotFound` (#92, #94).
+- Calibration before release: the noise gate passed with 1 of 100 recent changes from 20 repositories reported as `high` or `critical`. None of the changes sampled touches a file that the Gemini CLI or Cursor entries read, so their noise is largely unmeasured (`docs/calibration/v0.2.0-report.md`).
+
+### Database
+
+- 24 entries, up from 18 (#105, #106):
+  - `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.tool-commands`, and `agent.gemini.sandbox-image` for `.gemini/settings.json` (`high`).
+  - `agent.cursor.hooks` for `.cursor/hooks.json` (`critical`) and `agent.cursor.mcp-servers` for `.cursor/mcp.json` (`high`).
+
 ## [0.1.7] - 2026-12-12
 
 Security hardening and bug-fix release covering JSONC parser disagreements, VS Code case-insensitive `runOn` triggers, X25 script-indirection and file-mode `diff` bypasses, git repository opening and case-collision hardening, and tree-walk/snippet memory DoS budgets.
