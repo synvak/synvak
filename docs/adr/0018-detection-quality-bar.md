@@ -1,6 +1,6 @@
 # ADR-0018: Detection Quality Bar
 
-- **Status:** Accepted
+- **Status:** Accepted (Amended 2026-12-24)
 - **Date:** 2026-12-22
 
 ## Context
@@ -49,7 +49,7 @@ Fixtures cover one matching and one non-matching case for each location and each
 - A PR that changes a limit, command, path, or ID named in an ADR amends that ADR in the same PR.
 
 ### 6. Keeping Entries True
-Before each `0.x.0` release, every entry whose latest `checked_at` is more than 180 days old is checked against its tool again. Until a script lists them without using the network (roadmap step 0.2-C2), the maintainer searches for the dates by hand.
+Before each `0.x.0` release, every entry whose latest `checked_at` is more than 180 days old is checked against its tool again. **(2026-12-24 amendment):** `python3 scripts/list-stale-entries.py` lists them, of every `status`, without using the network.
 
 ## Alternatives Considered
 

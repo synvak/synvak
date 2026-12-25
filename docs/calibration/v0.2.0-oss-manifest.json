@@ -1,0 +1,268 @@
+{
+  "schema_version": "1.0",
+  "synvak_version": "0.2.0-pre",
+  "pinned_at": "2026-12-24",
+  "description": "Pinned 20-repository corpus (100 changes) for ADR-0014 §2, with repositories that hold AI-agent, editor, and package-manager files. Each pair is [base, head]: the merge base and the branch head where the repository merges branches, and the parent and its commit elsewhere.",
+  "repos": [
+    {
+      "name": "ripgrep",
+      "ecosystem": "rust",
+      "url": "https://github.com/BurntSushi/ripgrep.git",
+      "ref": "496a9db8afade4e21334133af92fabff15f7cf4e",
+      "prs": [
+        ["3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f", "496a9db8afade4e21334133af92fabff15f7cf4e"],
+        ["4a51093f78bfbef86d89275f4916fd6b6039fe9e", "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"],
+        ["669cb4c755db20b26c3af3d923c042ae224c7496", "4a51093f78bfbef86d89275f4916fd6b6039fe9e"],
+        ["c4fc789beded6b4ad1232e5b0a66c99ee06dd282", "669cb4c755db20b26c3af3d923c042ae224c7496"],
+        ["b674410666d5aa3fd66c9d4683791ae811fe4fae", "c4fc789beded6b4ad1232e5b0a66c99ee06dd282"]
+      ]
+    },
+    {
+      "name": "mise",
+      "ecosystem": "rust",
+      "url": "https://github.com/jdx/mise.git",
+      "ref": "5c22d113dba5724ea2f5d4305bd709f11e38149d",
+      "prs": [
+        ["b3a6b86ed8bc5e8a734cadc8e59888f555a26d7c", "5c22d113dba5724ea2f5d4305bd709f11e38149d"],
+        ["2f6b291857ccda58734508fcc2e9fc1d9055f56d", "b3a6b86ed8bc5e8a734cadc8e59888f555a26d7c"],
+        ["3e5e34cff6005b49320c343a424893dc27716b82", "2f6b291857ccda58734508fcc2e9fc1d9055f56d"],
+        ["82f882328b8e01da592cfd104c198248aa91ae82", "3e5e34cff6005b49320c343a424893dc27716b82"],
+        ["48cda0f08ea42c045d45b28681a569127b002dc6", "82f882328b8e01da592cfd104c198248aa91ae82"]
+      ]
+    },
+    {
+      "name": "fzf",
+      "ecosystem": "go",
+      "url": "https://github.com/junegunn/fzf.git",
+      "ref": "9438a918fbdefe05b1ead1fcfe598d906c3011f1",
+      "prs": [
+        ["56b87add4ca13a69e0500838ff1b3bb6487e90f0", "9438a918fbdefe05b1ead1fcfe598d906c3011f1"],
+        ["9680201df286f6316bb9b658cc9a77b9066ca09f", "56b87add4ca13a69e0500838ff1b3bb6487e90f0"],
+        ["24f082d98358143f7c271194bcee669843342757", "9680201df286f6316bb9b658cc9a77b9066ca09f"],
+        ["2abe269d5cb54d731cce2e1fef08e738acf89ff8", "24f082d98358143f7c271194bcee669843342757"],
+        ["25da6141662864763ade5d93ef1a75deb3b11b2a", "2abe269d5cb54d731cce2e1fef08e738acf89ff8"]
+      ]
+    },
+    {
+      "name": "crush",
+      "ecosystem": "go",
+      "url": "https://github.com/charmbracelet/crush.git",
+      "ref": "815e0190c71da066da4161a827114d9486cd13cf",
+      "prs": [
+        ["b80f6dbd0e7a44106443856193578236c933cd10", "815e0190c71da066da4161a827114d9486cd13cf"],
+        ["9d296fe2e8509ef8ff3de8528787d2cb4ecb8db5", "b80f6dbd0e7a44106443856193578236c933cd10"],
+        ["b0051b1644bc4eb44fc339f9a152e5198b8f3719", "9d296fe2e8509ef8ff3de8528787d2cb4ecb8db5"],
+        ["8a271ca43e5e70f6c190a86cb48b5d0968d9d1df", "b0051b1644bc4eb44fc339f9a152e5198b8f3719"],
+        ["ad02a658325c78c60258722d7ac8a5ea84e04251", "8a271ca43e5e70f6c190a86cb48b5d0968d9d1df"]
+      ]
+    },
+    {
+      "name": "jq",
+      "ecosystem": "c",
+      "url": "https://github.com/jqlang/jq.git",
+      "ref": "8e5fe4a2dcb7c6c5b2f13f86684fa05410ae25d8",
+      "prs": [
+        ["e3a807e1701a0a6c78a477882f61eacde352b470", "8e5fe4a2dcb7c6c5b2f13f86684fa05410ae25d8"],
+        ["0dbf80041852e8c812bdb7c362a326cd1231f13b", "e3a807e1701a0a6c78a477882f61eacde352b470"],
+        ["aca136892be376b3b6f07cbeb782f614c9cd71cb", "0dbf80041852e8c812bdb7c362a326cd1231f13b"],
+        ["ba3fea3ae658c01f5da86955755b6e5b9dd4701d", "aca136892be376b3b6f07cbeb782f614c9cd71cb"],
+        ["5971d496f989aaa88538b61db498e9b4790fe1d2", "ba3fea3ae658c01f5da86955755b6e5b9dd4701d"]
+      ]
+    },
+    {
+      "name": "flask",
+      "ecosystem": "python",
+      "url": "https://github.com/pallets/flask.git",
+      "ref": "49943b5a94413a530761350f04e896f76e8d620e",
+      "prs": [
+        ["d04a0c15a83c78186cf31dc5d226b3110321b9e5", "bfc8f983871dcadf0492578d9ab72d951b34c19c"],
+        ["d73fa1cdcbd8b1465c151db8924ba58b1dd14e35", "7689f98403e2c0b0bc8d1031e60f8cff2620e86a"],
+        ["3596b1ab61cea85edb8970e83ff61daa073facf8", "89992954ec71b594b1b911f98977cdc8ad46a057"],
+        ["514fc6b3e8402e4c646d5284e97a4f0ab50a7c4b", "7203feabf723edae0286ae5dc64fec8ac4c91735"],
+        ["30d1c5d6fcbd62d9e902209d7a207f7510e9f5dc", "81798b406f97ffe4795d2c9fc18db7db744a96dc"]
+      ]
+    },
+    {
+      "name": "pre-commit",
+      "ecosystem": "python",
+      "url": "https://github.com/pre-commit/pre-commit.git",
+      "ref": "e2d26b6868e6eeb7cced42d72e49efb5530876d4",
+      "prs": [
+        ["60fc0f46df50e81255d3db66477bcea4222f5155", "63ebb282f1eb563f9249cc9a749f9fdca07811e0"],
+        ["329df5e5b43742006d5641a28afc11bb0fe027bb", "aaa6f8116da9cfaeb24a47e95288ae027cc45da7"],
+        ["bc6321f73937fd0cc21beef3c65f2207dc862e02", "7c0de3405fb90b48cb4ad3040feef71aa98f7e31"],
+        ["ba5c4209a6d561b0dff5db24620778d2133d068e", "4dd406dbab79178c0b2b34f95887e418b3317ec3"],
+        ["ec9aad4a339ea705adbc782659e1bcbdd531e4da", "5b47deb45eaf4e02a63454e20dbf6f08adf24def"]
+      ]
+    },
+    {
+      "name": "claude-agent-sdk-python",
+      "ecosystem": "python",
+      "url": "https://github.com/anthropics/claude-agent-sdk-python.git",
+      "ref": "6194733ee06e0a032d1c34afaafe0363d23aeb1e",
+      "prs": [
+        ["6b4e93ec9d61b896e4551c32303a8a5dd4baff0b", "6194733ee06e0a032d1c34afaafe0363d23aeb1e"],
+        ["469aea858c5450670319a1b99127eed2899dd047", "6b4e93ec9d61b896e4551c32303a8a5dd4baff0b"],
+        ["e805e3c0fdc8d770a66b423b17caf98d2e41067a", "469aea858c5450670319a1b99127eed2899dd047"],
+        ["8ef4c7ce82db1ae0b3dd26178c5fcdc32a01a57b", "e805e3c0fdc8d770a66b423b17caf98d2e41067a"],
+        ["a06c674974c42b82582a6e2284d3eb84d76d5655", "8ef4c7ce82db1ae0b3dd26178c5fcdc32a01a57b"]
+      ]
+    },
+    {
+      "name": "composer",
+      "ecosystem": "php",
+      "url": "https://github.com/composer/composer.git",
+      "ref": "d188823570c1b64623d06a411133076d1ddf38d1",
+      "prs": [
+        ["dee1c699a2c139e08645b0551f910a25c325cacd", "d188823570c1b64623d06a411133076d1ddf38d1"],
+        ["08cde71f1bafef46a61a14ebbe880a15057efad4", "dee1c699a2c139e08645b0551f910a25c325cacd"],
+        ["fc3d0648ef5739337e75465968c01d2476826eeb", "08cde71f1bafef46a61a14ebbe880a15057efad4"],
+        ["dc2d232abc99f12ee2593d80d27ec574eb3fc658", "fc3d0648ef5739337e75465968c01d2476826eeb"],
+        ["69ae7992ab8d4d9d53cb39ec13e09e543bf7ab59", "dc2d232abc99f12ee2593d80d27ec574eb3fc658"]
+      ]
+    },
+    {
+      "name": "symfony-console",
+      "ecosystem": "php",
+      "url": "https://github.com/symfony/console.git",
+      "ref": "ca9e455dab4dfbce4145917a602ac94630fecea8",
+      "prs": [
+        ["3229b7f7436916df1beefb45c3184f3dd571f050", "ff260beea212c07b4c372b400c0719edf891b3fa"],
+        ["d7780a0198e845f2e765c5ac537c05caf55ae31a", "9caf1a4ebd07fe922e15306cc583280c999ab46f"],
+        ["f317ec5e1f8c0bebd64846390a17e4208f828f85", "3229b7f7436916df1beefb45c3184f3dd571f050"],
+        ["8c2f53e31732ed72dfb44006faefc5c934f4f9f4", "f317ec5e1f8c0bebd64846390a17e4208f828f85"],
+        ["a4d1531da6c392a76233dc52f6e3ab610f6dae20", "8c2f53e31732ed72dfb44006faefc5c934f4f9f4"]
+      ]
+    },
+    {
+      "name": "hono",
+      "ecosystem": "typescript",
+      "url": "https://github.com/honojs/hono.git",
+      "ref": "602ee7762c7fe2e1152a64ab963fdd38f190c0a7",
+      "prs": [
+        ["44e6245746d7b513e32df3be223997923a35cf14", "602ee7762c7fe2e1152a64ab963fdd38f190c0a7"],
+        ["315b8f3d9f7618a44154664e2a78b7c313f596fa", "44e6245746d7b513e32df3be223997923a35cf14"],
+        ["ce17fdf39c58f23e6279a718c5b53a2ce6795ffc", "315b8f3d9f7618a44154664e2a78b7c313f596fa"],
+        ["10314ab3bf8d90105a520dda1090aebeafc322e8", "ce17fdf39c58f23e6279a718c5b53a2ce6795ffc"],
+        ["48d6c2e76fcd9e7905d146f5bb798790b8520391", "10314ab3bf8d90105a520dda1090aebeafc322e8"]
+      ]
+    },
+    {
+      "name": "zod",
+      "ecosystem": "typescript",
+      "url": "https://github.com/colinhacks/zod.git",
+      "ref": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "prs": [
+        ["03e2223d5bdf5c0ff97d2eeb59ce9aa608d10c4a", "43ef1883df72bf73116cd49c5f9e5be057a6ced1"],
+        ["a68a1aee7b3b4c189bac19680dd6f0a1ac9e9e9f", "03e2223d5bdf5c0ff97d2eeb59ce9aa608d10c4a"],
+        ["80ebcbb5ca662712a500bfbe111cf3ef17fc8ff9", "a68a1aee7b3b4c189bac19680dd6f0a1ac9e9e9f"],
+        ["e3309646b9165cffa3e0af305d9c01f6167bc2da", "80ebcbb5ca662712a500bfbe111cf3ef17fc8ff9"],
+        ["410dd2641e460c54f039d28460948a62adfcf00e", "e3309646b9165cffa3e0af305d9c01f6167bc2da"]
+      ]
+    },
+    {
+      "name": "supabase-js",
+      "ecosystem": "typescript",
+      "url": "https://github.com/supabase/supabase-js.git",
+      "ref": "1da566e46d0b8ce442c17ae16b88c1afbb805cfb",
+      "prs": [
+        ["ed509e4d548cdffcc8cb1554c985c97b37aec08b", "1da566e46d0b8ce442c17ae16b88c1afbb805cfb"],
+        ["a8c8d664b73f70a3373d9245ad5fe953a3d31e04", "ed509e4d548cdffcc8cb1554c985c97b37aec08b"],
+        ["fa2e8d3dd2bd8ddb6d7d5eb53c45f4f0e5492a0d", "a8c8d664b73f70a3373d9245ad5fe953a3d31e04"],
+        ["37ccf72e7ffb6b56744d762316b029182f57a20a", "fa2e8d3dd2bd8ddb6d7d5eb53c45f4f0e5492a0d"],
+        ["5c496e2cf860fcab916b110d564ea1c2fc0b07cf", "37ccf72e7ffb6b56744d762316b029182f57a20a"]
+      ]
+    },
+    {
+      "name": "gemini-cli",
+      "ecosystem": "typescript",
+      "url": "https://github.com/google-gemini/gemini-cli.git",
+      "ref": "65067659da4db7a7f354379b7aa118b3cf2b749a",
+      "prs": [
+        ["2c4e541ce7e0b0b01800f46a6c64c35a4c316979", "65067659da4db7a7f354379b7aa118b3cf2b749a"],
+        ["153967b395520a79fb9c1839eaa47c0fb73764c0", "2c4e541ce7e0b0b01800f46a6c64c35a4c316979"],
+        ["84cf74b131c2fce9c57d6f7aa7fff2602149b146", "153967b395520a79fb9c1839eaa47c0fb73764c0"],
+        ["053ce2762f7660e4a00de481240032db2a8efdd1", "84cf74b131c2fce9c57d6f7aa7fff2602149b146"],
+        ["a962e1e8aa96372ebf702478e4b6f6f706892a2d", "053ce2762f7660e4a00de481240032db2a8efdd1"]
+      ]
+    },
+    {
+      "name": "claude-code",
+      "ecosystem": "typescript",
+      "url": "https://github.com/anthropics/claude-code.git",
+      "ref": "ff48a07d3757af172f872b73df0d97143f0330d9",
+      "prs": [
+        ["823e6c1cd42dd1fcc02f3656b6e5d9a584601d9e", "ff48a07d3757af172f872b73df0d97143f0330d9"],
+        ["c0b4966359f4063b7c3fbf190e8fa3aa31c10c60", "823e6c1cd42dd1fcc02f3656b6e5d9a584601d9e"],
+        ["ba980a079a9d82f8c19980d3419eb152b4144442", "c0b4966359f4063b7c3fbf190e8fa3aa31c10c60"],
+        ["7403d88521ec124142433e7f689de77cc2bc86f1", "ba980a079a9d82f8c19980d3419eb152b4144442"],
+        ["efbf289785ba5cb8c5fbfd199d41d5cab0948f4a", "7403d88521ec124142433e7f689de77cc2bc86f1"]
+      ]
+    },
+    {
+      "name": "mcp-servers",
+      "ecosystem": "typescript",
+      "url": "https://github.com/modelcontextprotocol/servers.git",
+      "ref": "27190e142ff46b7795382ebdb54bff916d751726",
+      "prs": [
+        ["45417e43a14fbcd77a8956c38e23d970034712dd", "db3385c1c1363deffc241427eb9e9c2393fcb9fa"],
+        ["a399368b63f63912b9f86b69a4cf5c3dfdc7e634", "45417e43a14fbcd77a8956c38e23d970034712dd"],
+        ["c0075947ac6be8bb402d0fb202ba68b2455f0909", "a399368b63f63912b9f86b69a4cf5c3dfdc7e634"],
+        ["7f383a8e0f34f72b6eb519798633cea5c0769be6", "c0075947ac6be8bb402d0fb202ba68b2455f0909"],
+        ["6cfff622fb8eb41e2504340d5a6105d34094143c", "7f383a8e0f34f72b6eb519798633cea5c0769be6"]
+      ]
+    },
+    {
+      "name": "mcp-typescript-sdk",
+      "ecosystem": "typescript",
+      "url": "https://github.com/modelcontextprotocol/typescript-sdk.git",
+      "ref": "09a097deb995baa66467bf044d21b62c1f9a0eef",
+      "prs": [
+        ["f3c6b3d18981bad0cf8dd308d5c61ad6f817ec9c", "09a097deb995baa66467bf044d21b62c1f9a0eef"],
+        ["67bff625f7b4ecdbc2de7be32a32c3a107b14566", "f3c6b3d18981bad0cf8dd308d5c61ad6f817ec9c"],
+        ["526d5e7f29955b1134e8b992c84ef25275ba8fd5", "67bff625f7b4ecdbc2de7be32a32c3a107b14566"],
+        ["f188ae75efcf3cce1490cfc9bc3af692cda36bd6", "526d5e7f29955b1134e8b992c84ef25275ba8fd5"],
+        ["5b47fd0b7dede07033f5ca8800de4a5330042338", "f188ae75efcf3cce1490cfc9bc3af692cda36bd6"]
+      ]
+    },
+    {
+      "name": "playwright-mcp",
+      "ecosystem": "typescript",
+      "url": "https://github.com/microsoft/playwright-mcp.git",
+      "ref": "5c51bcf7ed3e6125c0980dffa02faf5257677779",
+      "prs": [
+        ["e6d269a903f871649bea0a8e00bd85a3fe1b724e", "5c51bcf7ed3e6125c0980dffa02faf5257677779"],
+        ["d999f6290b793329fb243f2c3f2a7313439a4264", "e6d269a903f871649bea0a8e00bd85a3fe1b724e"],
+        ["8725bb0ab6791d126c60561ba9c78b2782fe7779", "d999f6290b793329fb243f2c3f2a7313439a4264"],
+        ["b3b559b83a0d064c25e890edaf32ff64abad3c38", "8725bb0ab6791d126c60561ba9c78b2782fe7779"],
+        ["5b6f4fc2ab044b3029b0910bb187e1b2f34241d7", "b3b559b83a0d064c25e890edaf32ff64abad3c38"]
+      ]
+    },
+    {
+      "name": "devcontainers-cli",
+      "ecosystem": "typescript",
+      "url": "https://github.com/devcontainers/cli.git",
+      "ref": "2e62051db877ec9fb151f836e25fa685c0283c29",
+      "prs": [
+        ["47a5ae181808f623138dff4c4a3aa78f5327bdc1", "2e62051db877ec9fb151f836e25fa685c0283c29"],
+        ["602d9feab3d8edf8c276cdcfc259a48f3d714a42", "47a5ae181808f623138dff4c4a3aa78f5327bdc1"],
+        ["971ea699d47c437789b6f0eba7e69a77e166cc38", "602d9feab3d8edf8c276cdcfc259a48f3d714a42"],
+        ["f0b96c4524b21fc9a47435cbc13ebad51e807109", "971ea699d47c437789b6f0eba7e69a77e166cc38"],
+        ["af189f023cac30437889432799eedf48e010c730", "f0b96c4524b21fc9a47435cbc13ebad51e807109"]
+      ]
+    },
+    {
+      "name": "cursor-plugins",
+      "ecosystem": "typescript",
+      "url": "https://github.com/cursor/plugins.git",
+      "ref": "3f7f415a493a0d5d42c8a178469f0146e8e7f6a1",
+      "prs": [
+        ["b4dd22336193349fc85f21956cda8abb8e7ae0cb", "f33398dca0dfe9c2fec599a137c3cf8aa347477a"],
+        ["200f83121db39557df1aaed3bd11738d6b4f2eff", "bd06da12979ae68358053a10aada836c67ed6e4f"],
+        ["200f83121db39557df1aaed3bd11738d6b4f2eff", "40d0229547610d3e784be5ad9525f36eaefe6b12"],
+        ["48669ee2546d78385e7ef9373fa389050f03b910", "5724227c6ad98a822fd3f7a610b043e8e68bf5c7"],
+        ["d2859bfcc27bfc1c78e53ec5c59d8a6afea225ac", "92c191725fcc326a9845b257fc982e4a676c3e8a"]
+      ]
+    }
+  ]
+}
