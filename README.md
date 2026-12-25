@@ -86,11 +86,11 @@ Many developer tools run code from files inside a repository with no explicit co
 
 Download the archive for your platform from the [latest GitHub Release](https://github.com/synvak/synvak/releases/latest):
 
-- Linux: `synvak-v0.1.7-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.1.7-aarch64-unknown-linux-musl.tar.gz`
-- macOS: `synvak-v0.1.7-x86_64-apple-darwin.tar.gz`, `synvak-v0.1.7-aarch64-apple-darwin.tar.gz`
-- Windows: `synvak-v0.1.7-x86_64-pc-windows-msvc.zip`
+- Linux: `synvak-v0.2.0-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.2.0-aarch64-unknown-linux-musl.tar.gz`
+- macOS: `synvak-v0.2.0-x86_64-apple-darwin.tar.gz`, `synvak-v0.2.0-aarch64-apple-darwin.tar.gz`
+- Windows: `synvak-v0.2.0-x86_64-pc-windows-msvc.zip`
 
-Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.1.7.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
+Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.2.0.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
 
 Verify checksums:
 
@@ -101,7 +101,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 Verify SLSA build provenance with the GitHub CLI:
 
 ```sh
-gh attestation verify synvak-v0.1.7-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
+gh attestation verify synvak-v0.2.0-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
 ```
 
 ### Build from source
@@ -245,7 +245,7 @@ You can also inspect any signal ID directly, e.g. `synvak explain SVK1001` or `s
 
 ### Your own rules: `synvak.toml`
 
-Not in `v0.1.7`, which ignores this file: until `v0.2.0` is out, build `synvak` from `main`.
+New in `v0.2.0`: earlier versions ignore this file.
 
 A `synvak.toml` in the root of the repository sets the default threshold and hides findings by database entry or signal, and by path:
 
@@ -282,7 +282,7 @@ Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs
 
 ## What synvak detects
 
-This section describes the `main` branch. The latest release, `v0.1.7`, does not include `synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, or the `agent.cursor.*` and `agent.gemini.*` entries. They come in `v0.2.0`.
+`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, and the `agent.cursor.*` and `agent.gemini.*` entries are new in `v0.2.0`.
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 
