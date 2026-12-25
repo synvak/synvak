@@ -21,4 +21,4 @@ Lightweight MADR records documenting the architectural, security, determinism, a
 | [0015](0015-project-name-and-trademark-verification.md) | Project Name (`synvak`) and Pre-Publication Clearance | Accepted | 2026-12-04 |
 | [0016](0016-codeowners-semantics.md) | `CODEOWNERS` Semantics and Weakening Detection (C5) | Accepted | 2026-12-22 |
 | [0017](0017-github-action-distribution.md) | GitHub Action Distribution and Trust Model | Accepted | 2026-12-22 |
-| [0018](0018-detection-quality-bar.md) | Detection Quality Bar | Accepted | 2026-12-22 |
+| [0018](0018-detection-quality-bar.md) | Detection Quality Bar | Accepted (Amended 2026-12-24) | 2026-12-22 |

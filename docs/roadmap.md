@@ -17,7 +17,6 @@ Promised in an ADR and not built yet:
 | Promise | ADR | Step |
 |---|---|---|
 | One hidden-character table, append-only test for signal IDs | [0018](adr/0018-detection-quality-bar.md) §5, [0009](adr/0009-output-formats-exit-codes-and-signal-ids.md) §1 | 0.2-D2 |
-| Script that lists entries to check again | [0018](adr/0018-detection-quality-bar.md) §6 | 0.2-C2 |
 | Approval before the release job runs | [0011](adr/0011-release-system-and-strict-semver-policy.md) §3 | 0.2-C3 |
 | `CODEOWNERS` paths and the two missing required checks | [0010](adr/0010-git-github-workflow-and-review-system.md) §3 | 0.3-A1 |
 | Issue forms, PR size and policy report, checks for `#[ignore]` and dropped tests | [0010](adr/0010-git-github-workflow-and-review-system.md) §5–6, [0013](adr/0013-agent-collaboration-and-guardrails.md) §2 | 0.3-A2 |
@@ -37,7 +36,7 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 | 0.2-B2 (done) | Gemini CLI: `hooks`, MCP servers, and tool commands in `.gemini/settings.json` | The Gemini launcher used by four of the campaigns is detected |
 | 0.2-B3 (done) | Cursor: `.cursor/hooks.json` and `.cursor/mcp.json` | The MCP file of testmetest is detected; fixtures for both files; project hooks are `critical`, because Cursor [ships with workspace trust off](https://docs.grok.com/build/agents-window/agent/security) |
 | 0.2-C1 (done) | Refresh README, SECURITY, and `explain` | Every command in the docs was run, except those that download a release, which 0.2-C3 runs |
-| 0.2-C2 | Calibrate on about 100 PRs from 20 repositories. A new manifest lists each PR as its merge base and its head, and includes branches behind `main`. Add an offline script that lists the entries to check again | The exit gates below pass |
+| 0.2-C2 (done) | Calibrate on 100 recent changes from 20 repositories ([report](calibration/v0.2.0-report.md)). A new manifest lists each one as its base and its head, and includes branches behind `main`. Add an offline script that lists the entries to check again | The exit gates below pass |
 | 0.2-C3 | Publish `v0.2.0`. **Maintainer:** require an approval in the `release` environment, sign and push the tag, publish the draft | `scripts/release-preflight.sh --pre-tag v0.2.0` passes **before** tagging; crates.io and GitHub Releases install on three systems |
 
 **Exit gates, the same for every `0.x.0`:** 100% recall on fixtures and incidents, at most 2% false positives for `high` and `critical`, the budgets of ADR-0008 §1, and no **Decision** left open.
