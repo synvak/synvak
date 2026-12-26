@@ -9,14 +9,13 @@ What `synvak` does next, step by step and in order. There are no dates: a versio
 
 ## Where Things Stand
 
-- **`v0.2.0`:** `audit`, `diff`, `explain`, `text` and `json` output, 24 database entries, `synvak.toml` read only from `base` (`SVK9004`, `SVK9005`), `.gitattributes` review evasion (`SVK5006`), and the Gemini CLI and Cursor launchers. It counts as released when it appears on [GitHub Releases](https://github.com/synvak/synvak/releases) (step 0.2-C3); until then the latest release is `v0.1.7`.
+- **Released:** `v0.2.0`, with `audit`, `diff`, `explain`, `text` and `json` output, 24 database entries, `synvak.toml` read only from `base` (`SVK9004`, `SVK9005`), `.gitattributes` review evasion (`SVK5006`), and the Gemini CLI and Cursor launchers.
 
 Promised in an ADR and not built yet:
 
 | Promise | ADR | Step |
 |---|---|---|
 | One hidden-character table, append-only test for signal IDs | [0018](adr/0018-detection-quality-bar.md) §5, [0009](adr/0009-output-formats-exit-codes-and-signal-ids.md) §1 | 0.2-D2 |
-| Approval before the release job runs | [0011](adr/0011-release-system-and-strict-semver-policy.md) §3 | 0.2-C3 |
 | `CODEOWNERS` paths and the two missing required checks | [0010](adr/0010-git-github-workflow-and-review-system.md) §3 | 0.3-A1 |
 | Issue forms, PR size and policy report, checks for `#[ignore]` and dropped tests | [0010](adr/0010-git-github-workflow-and-review-system.md) §5–6, [0013](adr/0013-agent-collaboration-and-guardrails.md) §2 | 0.3-A2 |
 | Short capability summary at the top of `text` | [0009](adr/0009-output-formats-exit-codes-and-signal-ids.md) §2 | 0.3-B1 |
@@ -24,7 +23,7 @@ Promised in an ADR and not built yet:
 
 ## v0.2.0 — See the Files Real Attacks Use
 
-A small release that goes out soon: what is already on `main`, faster, with the launchers that current campaigns use.
+A small release: what was already on `main`, faster, with the launchers that current campaigns use.
 
 Five campaigns of 2026 committed editor and AI-agent files into repositories: [Miasma](https://www.stepsecurity.io/blog/miasma-worm-hits-microsoft-again-azure-functions-action-and-72-other-repositories-disabled-after-supply-chain-attack-targeting-ai-coding-agents) and [Hades](https://www.pillar.security/blog/your-agents-answer-to-hades-how-one-commit-hijacks-4-ai-coding-tools) in June, [ChainDrop](https://www.pillar.security/blog/chaindrop-when-opening-a-repository-becomes-execution) in August, [testmetest](https://research.jfrog.com/post/beyond-testmetest-42-hijacked-github-repos/) in October, and [AI Hulud](https://www.air.security/blog-posts/ai-hulud) in December. `synvak` already reports their Claude Code, VS Code, Gemini and Cursor MCP files and the script they point to, but not the Cursor rules file. That file runs nothing by itself, it only gives orders to an agent, so it needs a decision first (0.2-D6).
 
@@ -36,7 +35,7 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 | 0.2-B3 (done) | Cursor: `.cursor/hooks.json` and `.cursor/mcp.json` | The MCP file of testmetest is detected; fixtures for both files; project hooks are `critical`, because Cursor [ships with workspace trust off](https://docs.grok.com/build/agents-window/agent/security) |
 | 0.2-C1 (done) | Refresh README, SECURITY, and `explain` | Every command in the docs was run, except those that download a release, which 0.2-C3 runs |
 | 0.2-C2 (done) | Calibrate on 100 recent changes from 20 repositories ([report](calibration/v0.2.0-report.md)). A new manifest lists each one as its base and its head, and includes branches behind `main`. Add an offline script that lists the entries to check again | The exit gates below pass |
-| 0.2-C3 | Publish `v0.2.0`. **Maintainer:** require an approval in the `release` environment, sign and push the tag, publish the draft | `scripts/release-preflight.sh --pre-tag v0.2.0` passes **before** tagging; crates.io and GitHub Releases install on three systems |
+| 0.2-C3 (published; install checked on Linux only) | Publish `v0.2.0`. **Maintainer:** require an approval in the `release` environment, sign and push the tag, publish the draft | `scripts/release-preflight.sh --pre-tag v0.2.0` passes **before** tagging; crates.io and GitHub Releases install on three systems |
 
 **Exit gates, the same for every `0.x.0`:** 100% recall on fixtures and incidents, at most 2% false positives for `high` and `critical`, the budgets of ADR-0008 §1, and no **Decision** left open.
 
