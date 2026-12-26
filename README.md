@@ -374,7 +374,6 @@ The [ADR index](docs/adr/README.md) is the source of truth for architectural dec
 
 | Version | What it brings |
 | --- | --- |
-| `v0.2.0` | Gemini CLI settings, Cursor hooks and MCP files, and faster matching |
 | `v0.3.0` | A GitHub Action that shows, in your pull request, which commands would run; then more tools |
 | `v0.4.0` | A lockfile for what a repository may run, `CODEOWNERS` weakening, and SARIF |
 | `v0.5.0` | Hidden characters and files that are not what their extension says |
