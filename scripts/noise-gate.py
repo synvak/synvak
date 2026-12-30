@@ -170,8 +170,15 @@ def run_recall_gate(binary: Path, fixtures_dir: Path) -> dict[str, Any]:
                     neg_total += expect != "match"
                     continue
 
-                report = json.loads(out.decode("utf-8"))
-                matched = any(f.get("db_entry_id") == entry_id for f in report.get("findings", []))
+                findings, invalid_report = _parse_report_findings(out)
+                if invalid_report is not None:
+                    failures.append(
+                        {"entry_id": entry_id, "case": name, "expect": expect, "reason": invalid_report}
+                    )
+                    pos_total += expect == "match"
+                    neg_total += expect != "match"
+                    continue
+                matched = any(f.get("db_entry_id") == entry_id for f in findings)
                 if expect == "match":
                     pos_total += 1
                     if matched:
@@ -197,8 +204,87 @@ def run_recall_gate(binary: Path, fixtures_dir: Path) -> dict[str, Any]:
 SEVERITY_RANK = {"info": 1, "low": 2, "medium": 3, "high": 4, "critical": 5}
 
 
+def _parse_report_findings(out: bytes) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Parse a JSON report and validate every finding's required fields."""
+    try:
+        report = json.loads(out.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        return None, f"invalid report JSON: {exc}"
+    if not isinstance(report, dict):
+        return None, "invalid report: top-level JSON value is not an object"
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        return None, "invalid report: findings must be a list"
+    for index, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            return None, f"invalid finding[{index}]: not a JSON object"
+        signal_id = finding.get("signal_id")
+        if not isinstance(signal_id, str) or not signal_id:
+            return None, f"invalid finding[{index}]: signal_id must be a non-empty string"
+        severity = finding.get("severity")
+        if not isinstance(severity, str) or severity not in SEVERITY_RANK:
+            return None, f"invalid finding[{index}]: severity must be one of {', '.join(SEVERITY_RANK)}"
+        path = finding.get("untrusted_path")
+        if not isinstance(path, str) or not path:
+            return None, f"invalid finding[{index}]: untrusted_path must be a non-empty string"
+        if "db_entry_id" in finding:
+            entry_id = finding["db_entry_id"]
+            if not isinstance(entry_id, str) or not entry_id:
+                return None, f"invalid finding[{index}]: db_entry_id must be a non-empty string when present"
+    return findings, None
+
+
+def _validate_match_case(
+    case: dict[str, Any], findings: list[dict[str, Any]]
+) -> tuple[bool, str | None]:
+    """Return (valid, failure_reason) for a match case's expectation witnesses."""
+    expected_signals = case.get("expected_signals", [])
+    if not isinstance(expected_signals, list) or any(
+        not isinstance(signal, str) or not signal for signal in expected_signals
+    ):
+        return False, "invalid expected_signals: must be a list of non-empty strings"
+    expected_entries = case.get("expected_db_entries", [])
+    if not isinstance(expected_entries, list) or any(
+        not isinstance(entry, str) or not entry for entry in expected_entries
+    ):
+        return False, "invalid expected_db_entries: must be a list of non-empty strings"
+    has_min_severity = "min_severity" in case
+    min_severity = case.get("min_severity")
+    if has_min_severity and (
+        not isinstance(min_severity, str) or min_severity not in SEVERITY_RANK
+    ):
+        return False, f"invalid min_severity: {min_severity!r}"
+    if not expected_signals and not expected_entries and not has_min_severity:
+        return False, "invalid match case: no expectations (expected_signals, expected_db_entries, min_severity)"
+    missing_signals = [
+        signal for signal in expected_signals
+        if not any(f["signal_id"] == signal for f in findings)
+    ]
+    missing_entries = [
+        entry for entry in expected_entries
+        if not any(
+            f.get("db_entry_id") == entry
+            and (not expected_signals or f["signal_id"] in expected_signals)
+            for f in findings
+        )
+    ]
+    sev_ok = not has_min_severity or any(
+        SEVERITY_RANK[f["severity"]] >= SEVERITY_RANK[min_severity]
+        and (not expected_signals or f["signal_id"] in expected_signals)
+        and (f.get("db_entry_id") is None or f["db_entry_id"] in expected_entries)
+        for f in findings
+    )
+    if missing_signals or missing_entries or not sev_ok:
+        return False, f"missing_signals={missing_signals}, missing_entries={missing_entries}, sev_ok={sev_ok}"
+    return True, None
+
+
 def run_incident_corpus(binary: Path, corpus_path: Path) -> dict[str, Any]:
-    """Evaluate independent inert incident cases (multi-vector recalls + benign controls)."""
+    """Evaluate independent inert incident cases (multi-vector recalls + benign controls).
+
+    Case-level problems (invalid reports, expectations, or unknown `expect`) are
+    recorded as case failures; `sys.exit` is reserved for corpus-level errors.
+    """
     doc = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
     cases = doc.get("case", [])
     if not cases:
@@ -230,38 +316,35 @@ def run_incident_corpus(binary: Path, corpus_path: Path) -> dict[str, Any]:
                 ctrl_total += expect != "match"
                 continue
 
-            findings = json.loads(out.decode("utf-8")).get("findings", [])
+            findings, invalid_report = _parse_report_findings(out)
+            if invalid_report is not None:
+                failures.append({"case": name, "expect": expect, "reason": invalid_report})
+                pos_total += expect == "match"
+                ctrl_total += expect != "match"
+                continue
+
             if expect == "match":
                 pos_total += 1
-                got_signals = {f.get("signal_id") for f in findings}
-                got_entries = {f.get("db_entry_id") for f in findings if f.get("db_entry_id")}
-                missing_sig = [s for s in case.get("expected_signals", []) if s not in got_signals]
-                missing_ent = [e for e in case.get("expected_db_entries", []) if e not in got_entries]
-                min_sev = case.get("min_severity")
-                max_rank = max((SEVERITY_RANK.get(f.get("severity", ""), 0) for f in findings), default=0)
-                sev_ok = not min_sev or max_rank >= SEVERITY_RANK[min_sev]
-                if not missing_sig and not missing_ent and sev_ok:
+                matched, reason = _validate_match_case(case, findings)
+                if matched:
                     pos_ok += 1
                 else:
-                    failures.append({
-                        "case": name, "expect": expect,
-                        "reason": f"missing_signals={missing_sig}, missing_entries={missing_ent}, sev_ok={sev_ok}",
-                    })
-            elif expect == "clean":
-                ctrl_total += 1
-                if not findings:
-                    ctrl_ok += 1
-                else:
-                    failures.append({"case": name, "expect": expect, "reason": f"unexpected findings: {len(findings)}"})
-            elif expect == "no_high_or_critical":
-                ctrl_total += 1
-                hc = [f for f in findings if f.get("severity") in ("high", "critical")]
-                if not hc:
-                    ctrl_ok += 1
-                else:
-                    failures.append({"case": name, "expect": expect, "reason": f"unexpected high/critical: {len(hc)}"})
+                    failures.append({"case": name, "expect": expect, "reason": reason})
             else:
-                sys.exit(f"ERROR: unknown incident expect '{expect}' in case '{name}'")
+                ctrl_total += 1
+                if expect == "clean":
+                    if not findings:
+                        ctrl_ok += 1
+                    else:
+                        failures.append({"case": name, "expect": expect, "reason": f"unexpected findings: {len(findings)}"})
+                elif expect == "no_high_or_critical":
+                    hc = [f for f in findings if f["severity"] in ("high", "critical")]
+                    if not hc:
+                        ctrl_ok += 1
+                    else:
+                        failures.append({"case": name, "expect": expect, "reason": f"unexpected high/critical: {len(hc)}"})
+                else:
+                    failures.append({"case": name, "expect": expect, "reason": f"unknown expect '{expect}'"})
 
     recall = (pos_ok / pos_total) if pos_total else 0.0
     passed = pos_total > 0 and pos_ok == pos_total and ctrl_ok == ctrl_total and not failures
