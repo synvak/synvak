@@ -153,6 +153,31 @@ fn diff_of_a_revision_with_itself_warns() {
 }
 
 #[test]
+fn diff_of_distinct_revisions_sharing_a_tree_does_not_warn() {
+    let repo = Repo::new("same-tree-distinct-revs");
+    let base = repo.commit_at("base", &[ENVRC, README], 0, "+0000");
+    let head = repo.commit_at("head", &[ENVRC, README], 1, "+0000");
+    assert_ne!(
+        base, head,
+        "distinct commits must differ even with one tree"
+    );
+
+    let json = synvak(&repo.dir, &["diff", "base", "head", "--format=json"]);
+    assert_eq!((json.code, json.stderr.as_str()), (0, ""));
+    assert!(json.stdout.contains(&format!("\"base_oid\":\"{base}\"")));
+    assert!(json.stdout.contains(&format!("\"head_oid\":\"{head}\"")));
+    assert!(json.stdout.contains("\"findings\":[]"));
+    assert!(json.stdout.contains("\"files_scanned\":2"));
+    assert!(!json.stdout.contains("base_oid equals head_oid"));
+    assert!(json.stdout.contains("\"warnings\":[]"));
+
+    let text = synvak(&repo.dir, &["diff", "base", "head"]);
+    assert_eq!((text.code, text.stderr.as_str()), (0, ""));
+    assert!(text.stdout.starts_with("synvak diff: no findings\n"));
+    assert!(!text.stdout.contains("WARNING: base_oid equals head_oid"));
+}
+
+#[test]
 fn text_color_follows_the_color_option() {
     let repo = Repo::new("color");
     repo.commit("main", &[ENVRC]);

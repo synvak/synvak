@@ -301,3 +301,39 @@ fn diff_with_policy_enforces_expiry_and_preserves_identity_law() {
             .any(|f| f.signal_id.as_str() == SVK_CONFIG_EXPIRY)
     );
 }
+
+#[test]
+fn same_tree_distinct_labels_emits_svk9005_while_self_diff_stays_empty() {
+    let mut store = MemTreeStore::new();
+    let cfg_blob = store.add_blob(rule_with_expiry("2026-06-01").into_bytes());
+    let tree = store.add_tree(vec![regular(b"synvak.toml", cfg_blob)]);
+    let db = Db::embedded().expect("db");
+
+    let t2 = diff_with_policy(
+        &store,
+        Some(tref(&tree, "base")),
+        tref(&tree, "head"),
+        db,
+        None,
+        Some(JUN_02_START),
+    )
+    .expect("same-tree diff");
+    assert!(t2.scope.warnings.is_empty());
+    assert!(
+        t2.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_CONFIG_EXPIRY)
+    );
+
+    let t1 = diff_with_policy(
+        &store,
+        Some(tref(&tree, "same")),
+        tref(&tree, "same"),
+        db,
+        None,
+        Some(JUN_02_START),
+    )
+    .expect("self diff");
+    assert!(t1.findings.is_empty());
+    assert_eq!(t1.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
+}

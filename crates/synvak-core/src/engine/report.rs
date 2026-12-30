@@ -27,7 +27,7 @@ impl AnalysisMode {
 /// Deterministic warning derived strictly from analysis inputs (ADR-0006, ADR-0009 §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReportWarning {
-    /// `base` and `head` resolved to the same object id, so the diff is empty.
+    /// `base` and `head` resolved to the same tree and revision label, so the diff is empty.
     BaseEqualsHead,
 }
 
@@ -52,9 +52,9 @@ impl ReportWarning {
 /// Tree reference passed to [`super::diff`] and [`super::audit`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeRef<'a, Id> {
-    /// Tree object id in the [`crate::git::TreeStore`].
+    /// Tree content identity in the [`crate::git::TreeStore`] that governs analysis.
     pub id: &'a Id,
-    /// Canonical object identifier string reported in [`ScopeHeader`].
+    /// Revision label reported in [`ScopeHeader`] and used for the equality warning.
     pub oid: String,
 }
 
@@ -74,8 +74,8 @@ pub struct ScopeHeader {
     /// Lowercase hex SHA-256 of the canonical `synvak-db.json` snapshot.
     pub db_sha256: String,
     /// Configuration source: `"default"`, `"base"`, or `"cli"`.
-    /// When `base` equals `head` and no CLI override is provided, this is
-    /// `"default"` because nothing is analyzed or loaded from the tree.
+    /// The `"default"` self-diff shortcut applies only when the identical tree
+    /// id and revision label are both equal and no CLI override is provided.
     pub config_source: &'static str,
     /// Deterministic warnings from the analysis inputs.
     pub warnings: Vec<ReportWarning>,
