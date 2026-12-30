@@ -281,19 +281,66 @@ mod tests {
 
     #[test]
     fn bounded_prefix_slice_matches_full_escape_across_edge_cases() {
-        let cases: &[&[u8]] = &[
+        let legacy: &[&[u8]] = &[
             b"::::::::error::tail",
             b"abc%0A%0D%25def",
             "😀😀😀😀😀😀😀😀😀😀😀😀".as_bytes(),
             b"\xff\xfe\xfda\x1b[31m\xe2\x80\xaepayload",
         ];
-        for bytes in cases {
-            for max in [0, 1, 3, 4, 7, 12, 32] {
+        let bounds = [0_usize, 1, 3, 4, 7, 12, 32];
+        // Production slices only above `(max + 16) * 4` bytes; legacy cases reach 48.
+        assert_eq!(
+            bounds.map(|max| (max + 16) * 4),
+            [64, 68, 76, 80, 92, 112, 192]
+        );
+        assert_eq!(legacy.iter().map(|bytes| bytes.len()).max(), Some(48));
+        let long = |prefix: usize, suffix: &[u8]| {
+            let mut bytes = vec![b'a'; prefix];
+            bytes.extend_from_slice(suffix);
+            bytes
+        };
+        // max=7 cuts at 92 bytes, ending after the emoji's first byte.
+        let straddle = long(91, "😀".as_bytes());
+        assert_eq!(straddle.len(), 95);
+        assert_eq!(straddle[91..], *"😀".as_bytes());
+        let bounded = EscapedText::from_untrusted_bounded(&straddle, 7);
+        assert_eq!(bounded.as_str(), "aaaa...");
+        assert_eq!(bounded.as_str().chars().count(), 7);
+        let (exact_92, past_92) = (long(92, b""), long(93, b""));
+        assert_eq!([exact_92.len(), past_92.len()], [92, 93]);
+        let mut edge = "😀\x1b[31m".as_bytes().to_vec();
+        edge.extend(long(200, b""));
+        let edge_out = EscapedText::from_untrusted_bounded(&edge, 7);
+        assert_eq!(edge_out.as_str(), "😀...");
+
+        let mut cases: Vec<Vec<u8>> = legacy.iter().map(|bytes| bytes.to_vec()).collect();
+        cases.extend([
+            straddle,
+            exact_92,
+            past_92,
+            long(91, b"\xff\xfe"),      // invalid UTF-8 split at 92
+            long(191, b"\xff\xfe\xfd"), // invalid UTF-8 split at 192
+            long(91, b"::tail"),        // `::` split at 92
+            long(91, b"%0A%0d%25"),     // `%XX` split at 92
+            long(191, b"::tail"),       // `::` split at 192
+            long(191, b"%0A%0d%25"),    // `%XX` split at 192
+            long(189, "😀".as_bytes()), // multibyte split at 192
+            long(200, b""),             // past every cutoff, including max=32
+            edge,
+        ]);
+        for max in bounds {
+            let cutoff = (max + 16) * 4;
+            assert!(cases.iter().any(|b| b.len() > cutoff), "max={max}");
+            for bytes in &cases {
+                let sliced = EscapedText::from_untrusted_bounded(bytes, max);
+                let full = EscapedText::from_untrusted(bytes).bounded(max);
                 assert_eq!(
-                    EscapedText::from_untrusted_bounded(bytes, max),
-                    EscapedText::from_untrusted(bytes).bounded(max),
-                    "max={max} bytes={bytes:?}"
+                    sliced,
+                    full,
+                    "max={max} len={} bytes={bytes:?}",
+                    bytes.len()
                 );
+                assert!(sliced.as_str().chars().count() <= max, "cap max={max}");
             }
         }
     }
