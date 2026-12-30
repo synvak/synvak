@@ -74,8 +74,9 @@ pub struct ScopeHeader {
     /// Lowercase hex SHA-256 of the canonical `synvak-db.json` snapshot.
     pub db_sha256: String,
     /// Configuration source: `"default"`, `"base"`, or `"cli"`.
-    /// The `"default"` self-diff shortcut applies only when the identical tree
-    /// id and revision label are both equal and no CLI override is provided.
+    /// `"default"` when base and head name the same tree and the same revision
+    /// and no CLI override is provided; nothing is loaded from the tree in that
+    /// self-diff shortcut.
     pub config_source: &'static str,
     /// Deterministic warnings from the analysis inputs.
     pub warnings: Vec<ReportWarning>,

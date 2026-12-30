@@ -27,6 +27,7 @@ use self::run::run_analyzers;
 ///
 /// Returns [`EngineError`] if reading or walking either tree fails, or
 /// [`EngineError::InvalidConfig`] if the `base` `synvak.toml` is invalid.
+/// Equal revision labels on distinct tree ids return [`EngineError::InvalidGitObject`].
 pub fn diff<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,
@@ -50,6 +51,7 @@ pub fn diff<S: TreeStore>(
 /// Returns [`EngineError`] if reading or walking either tree fails, or
 /// [`EngineError::InvalidConfig`] if `config_override` is `None` and the
 /// `base` `synvak.toml` is invalid.
+/// Equal revision labels on distinct tree ids return [`EngineError::InvalidGitObject`].
 pub fn diff_with_config<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,
@@ -69,6 +71,7 @@ pub fn diff_with_config<S: TreeStore>(
 /// Returns [`EngineError`] if reading or walking either tree fails, or
 /// [`EngineError::InvalidConfig`] if `config_override` is `None` and the
 /// `base` `synvak.toml` is invalid.
+/// Equal revision labels on distinct tree ids return [`EngineError::InvalidGitObject`].
 pub fn diff_with_policy<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,

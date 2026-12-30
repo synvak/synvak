@@ -3,7 +3,7 @@
 //! Integration and adversarial regression tests for applying `BaseConfig`
 //! inside `diff` / `audit` (ADR-0007 §1, §3).
 
-use synvak_core::analyzers::signals::{SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER};
+use synvak_core::analyzers::signals::{SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_UNANALYZED_FILE};
 use synvak_core::git::{MemId, MemTreeStore, RawEntry};
 use synvak_core::{
     BaseConfig, ConfigError, Db, EngineError, Report, ReportWarning, Severity, TreeRef, audit,
@@ -429,4 +429,31 @@ fn different_trees_with_same_label_reject_and_distinct_labels_diff() {
         .expect("distinct labels must diff normally");
     assert!(has_entry(&rep, ENVRC_ENTRY));
     assert!(rep.scope.warnings.is_empty());
+}
+
+#[test]
+fn same_tree_different_labels_keeps_sticky_unanalyzed_tier1_finding() {
+    let mut store = MemTreeStore::new();
+    let bad = store.add_blob(b"{not valid json".to_vec());
+    let vscode = store.add_tree(vec![regular(b"tasks.json", bad)]);
+    let tree = store.add_tree(vec![RawEntry {
+        name: b".vscode".to_vec(),
+        mode: 0o040_000,
+        id: vscode,
+    }]);
+    let db = Db::embedded().expect("embedded db");
+
+    let t2 = diff(&store, Some(tref(&tree, "base")), tref(&tree, "head"), db).expect("diff");
+    assert!(t2.scope.warnings.is_empty());
+    assert!(
+        t2.findings.iter().any(|f| {
+            f.signal_id.as_str() == SVK_UNANALYZED_FILE
+                && f.path.as_bytes() == b".vscode/tasks.json"
+        }),
+        "T2 must keep the sticky unanalyzed Tier 1 finding"
+    );
+
+    let t1 = diff(&store, Some(tref(&tree, "same")), tref(&tree, "same"), db).expect("self diff");
+    assert!(t1.findings.is_empty());
+    assert_eq!(t1.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
 }
