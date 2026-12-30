@@ -115,7 +115,8 @@ def target(name="repo", base="base", head="head"):
 
 
 def git(repo, *args, input_bytes=None, env=None):
-    merged = {**os.environ, **noise_gate.DETERMINISTIC_GIT_ENV, **(env or {})}
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    merged = {**inherited, **noise_gate.DETERMINISTIC_GIT_ENV, **(env or {})}
     return subprocess.run(
         ["git", "-C", str(repo), *args], cwd=repo, input=input_bytes,
         capture_output=True, env=merged, check=True,
@@ -545,6 +546,60 @@ class ReleaseLatencyTests(unittest.TestCase):
             git(repo, "add", "-A"); git(repo, "commit", "-qm", "head")
             info = noise_gate.classify_target(repo, base, git(repo, "rev-parse", "HEAD"))
             self.assertEqual((info["changed_paths"], info["changed_bytes"], info["typical"]), (3, 19, True))
+
+    def test_git_helper_strips_inherited_git_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            victim = Path(tmp) / "victim"; victim.mkdir(); git(victim, "init", "--quiet")
+            (victim / "v.txt").write_text("v"); git(victim, "add", "-A"); git(victim, "commit", "-qm", "victim")
+            before = git(victim, "count-objects", "-v")
+            repo = Path(tmp) / "repo"; repo.mkdir()
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(victim / ".git")}):
+                git(repo, "init", "--quiet"); (repo / "a.txt").write_text("a"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "temp")
+                self.assertEqual(git(repo, "rev-list", "--count", "HEAD"), "1")
+                self.assertTrue((repo / ".git").is_dir())
+            self.assertEqual(git(victim, "count-objects", "-v"), before)
+            self.assertEqual(git(victim, "rev-list", "--count", "HEAD"), "1")
+
+    def test_classify_target_ignores_replace_refs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"; repo.mkdir(); git(repo, "init", "--quiet")
+            for i in range(51): (repo / f"f{i}.txt").write_text("base")
+            git(repo, "add", "-A"); git(repo, "commit", "-qm", "base")
+            base = git(repo, "rev-parse", "HEAD")
+            for i in range(51): (repo / f"f{i}.txt").write_text("changed")
+            git(repo, "add", "-A"); git(repo, "commit", "-qm", "head")
+            head = git(repo, "rev-parse", "HEAD"); git(repo, "replace", head, base)
+            info = noise_gate.classify_target(repo, base, head)
+            self.assertEqual((info["changed_paths"], info["typical"], info["out_of_class_reasons"]), (51, False, ["files>50"]))
+
+    def test_classification_runs_after_timed_synvak_diff(self):
+        oid = "a" * 40; commands = []
+        def fake(cmd, *, input_bytes=None, env=None):
+            commands.append(cmd)
+            if cmd[0] != "git": return 0, json.dumps(report([])).encode(), b"", 1.0
+            if "diff-tree" in cmd: return 0, f":000000 100644 {'0' * 40} {oid} A\0f\0".encode(), b"", 0.1
+            return 0, f"{oid} blob 1\n".encode(), b"", 0.1
+        with mock.patch.object(noise_gate, "run_cmd", side_effect=fake):
+            result = noise_gate.run_noise_gate(Path("/fake/synvak"), [target()], max_fp_rate=0.02,
+                soft_latency_ms=200, hard_latency_ms=1000, release_latency=True)
+        self.assertTrue(result["release_latency"]["passed"]); self.assertEqual([c[0] for c in commands], ["/fake/synvak", "git", "git"])
+        for cmd in commands[1:]:
+            self.assertIn("--no-replace-objects", cmd)
+
+    def test_cat_file_nonzero_exit_fails_even_with_output_lines(self):
+        oid = "a" * 40; raw = f":000000 100644 {'0' * 40} {oid} A\0f\0".encode()
+        def fake(cmd, *, input_bytes=None, env=None):
+            return (0, raw, b"", 0.1) if "diff-tree" in cmd else (1, f"{oid} blob 1\n".encode(), b"cat boom", 0.1)
+        with mock.patch.object(noise_gate, "run_cmd", side_effect=fake), self.assertRaisesRegex(RuntimeError, "cat-file failed"):
+            noise_gate.classify_target(Path("/repo"), "base", "head")
+
+    def test_cat_file_line_count_mismatch_fails_closed(self):
+        oid_a, oid_b = "a" * 40, "b" * 40
+        raw = (f":000000 100644 {'0' * 40} {oid_a} A\0a\0" f":000000 100644 {'0' * 40} {oid_b} A\0b\0").encode()
+        def fake(cmd, *, input_bytes=None, env=None):
+            return (0, raw, b"", 0.1) if "diff-tree" in cmd else (0, f"{oid_a} blob 1\n".encode(), b"", 0.1)
+        with mock.patch.object(noise_gate, "run_cmd", side_effect=fake), self.assertRaisesRegex(RuntimeError, "malformed git cat-file output"):
+            noise_gate.classify_target(Path("/repo"), "base", "head")
 
     def test_non_release_mode_unchanged_and_comparator_reporting(self):
         result = run_gate([target(head=f"h{i}") for i in range(4)],

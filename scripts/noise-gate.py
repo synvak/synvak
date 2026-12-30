@@ -433,7 +433,7 @@ RELEASE_MAX_TYPICAL_BYTES = 5 * 1024 * 1024
 
 def classify_target(repo_path: Path, base: str, head: str) -> dict[str, Any]:
     """Measure changed paths and content bytes of a diff for release classification."""
-    prefix = ["git", "-C", str(repo_path)]
+    prefix = ["git", "--no-replace-objects", "-C", str(repo_path)]
     rc, out, err, _ = run_cmd(prefix + ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--raw", "-z", base, head])
     if rc != 0:
         raise RuntimeError(f"git diff-tree failed: {err.decode(errors='replace').strip()}")
