@@ -191,7 +191,6 @@ impl<'a> Parser<'a> {
                 ));
             }
             self.advance()?;
-            let value = self.parse_value(depth)?;
             if let Some(&first_span) = seen.get(&key) {
                 if self.duplicates.len() < MAX_RECORDED_DUPLICATES {
                     self.duplicates.push(DuplicateKey {
@@ -203,6 +202,7 @@ impl<'a> Parser<'a> {
             } else {
                 seen.insert(key.clone(), key_span);
             }
+            let value = self.parse_value(depth)?;
             entries.push(JsonEntry {
                 key,
                 key_span,
