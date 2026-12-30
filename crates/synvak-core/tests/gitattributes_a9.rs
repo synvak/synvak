@@ -1,8 +1,10 @@
 //! Integration and adversarial regression tests for A9 `.gitattributes` (`SVK5006`).
 
 use synvak_core::analyzers::gitattributes::MAX_FINDINGS_PER_GITATTRIBUTES;
-use synvak_core::analyzers::signals::{SVK_GITATTRIBUTES_EVASION, SVK_UNANALYZED_FILE};
-use synvak_core::engine::{TreeRef, audit, diff};
+use synvak_core::analyzers::signals::{
+    SVK_GITATTRIBUTES_EVASION, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
+};
+use synvak_core::engine::{ReportWarning, TreeRef, audit, diff};
 use synvak_core::finding::Severity;
 use synvak_core::git::{MemId, MemTreeStore, RawEntry};
 use synvak_core::parsers::MAX_GITATTRIBUTES_BYTES;
@@ -505,18 +507,65 @@ fn deleting_an_overriding_subdir_file_is_not_subtracted() {
 
 #[test]
 fn unchanged_root_without_descendant_changes_stays_subtracted() {
+    let db = Db::embedded().expect("db");
     let mut s = MemTreeStore::new();
-    let root = s.add_blob(b"*.js -diff\n".to_vec());
-    let sub = s.add_blob(b"*.md foo\n".to_vec());
+    let root_rule = b"*.js -diff\n";
+    let sub_rule = b"*.md foo\n";
+    let root = s.add_blob(root_rule.to_vec());
+    let sub = s.add_blob(sub_rule.to_vec());
     let sub_t = s.add_tree(vec![file(b".gitattributes", sub)]);
-    let t = s.add_tree(vec![file(b".gitattributes", root), dir(b"sub", sub_t)]);
-    let rep = diff(
-        &s,
-        Some(tref(&t, "b")),
-        tref(&t, "h"),
-        Db::embedded().expect("db"),
-    )
-    .expect("diff");
+    let base = s.add_tree(vec![file(b".gitattributes", root), dir(b"sub", sub_t)]);
+    // Only an unrelated inert head file changes, so the root blob, sub blob,
+    // and sub tree id are shared while the two trees and labels are distinct.
+    let readme = s.add_blob(b"inert\n".to_vec());
+    let head = s.add_tree(vec![
+        file(b".gitattributes", root),
+        dir(b"sub", sub_t),
+        file(b"README", readme),
+    ]);
+
+    // Old same-id path: the engine short-circuits before any analysis, so
+    // this proves the previous test never reached A9 at all (zero scans/reads).
+    s.reset_stats();
+    let same = diff(&s, Some(tref(&base, "b")), tref(&base, "h"), db).expect("same-id diff");
+    assert!(a9_lines(&same, b".gitattributes").is_empty());
+    assert_eq!(same.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
+    assert_eq!(same.scope.files_scanned, 0);
+    assert_eq!(s.blob_reads(), 0);
+
+    // Positive control: audit(head) must actually detect the shared root rule.
+    let audited = audit(&s, tref(&head, "h"), db).expect("audit");
+    assert_eq!(
+        a9_lines(&audited, b".gitattributes"),
+        vec![(1, Severity::High)]
+    );
+
+    s.reset_stats();
+    let base_ref = tref(&base, "b");
+    let head_ref = tref(&head, "h");
+    assert_ne!(base, head);
+    assert_ne!(base_ref.id, head_ref.id);
+    assert_ne!(base_ref.oid.as_str(), head_ref.oid.as_str());
+
+    let rep = diff(&s, Some(base_ref), head_ref, db).expect("diff");
+    assert_eq!(rep.scope.base_oid.as_deref(), Some("b"));
+    assert_eq!(rep.scope.head_oid, "h");
+    assert!(!rep.scope.warnings.contains(&ReportWarning::BaseEqualsHead));
+    assert_eq!(rep.scope.files_scanned, 3);
+    assert_eq!(s.blob_reads(), 3, "root base/head and sub head blobs");
+    assert_eq!(
+        s.blob_bytes_read(),
+        u64::try_from(2 * root_rule.len() + sub_rule.len()).expect("bytes fit u64"),
+        "only .gitattributes blobs are read"
+    );
+    assert!(
+        !rep.findings.iter().any(|f| {
+            f.signal_id.as_str() == SVK_UNANALYZED_FILE
+                || f.signal_id.as_str() == SVK_UNANALYZED_TREE_ENTRY
+        }),
+        "unexpected fail-closed finding: {:#?}",
+        rep.findings
+    );
     assert!(a9_lines(&rep, b".gitattributes").is_empty());
 }
 
