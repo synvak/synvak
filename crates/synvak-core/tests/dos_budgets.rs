@@ -17,7 +17,7 @@ use synvak_core::git::{
 };
 use synvak_core::output::MAX_SNIPPET_CHARS;
 use synvak_core::parsers::{
-    JsonErrorKind, JsonMode, MAX_JSON_NODES, MAX_RECORDED_DUPLICATES, parse_json,
+    JsonErrorKind, JsonMode, MAX_JSON_NODES, MAX_RECORDED_DUPLICATES, Span, parse_json,
 };
 use synvak_core::{EngineError, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
@@ -393,6 +393,140 @@ fn json_parser_bounds_ast_nodes_and_duplicate_key_retention() {
     dups.push('}');
     let doc = parse_json(dups.as_bytes(), JsonMode::Json).expect("parse");
     assert_eq!(doc.duplicates.len(), MAX_RECORDED_DUPLICATES);
+}
+
+fn nested_duplicate_tasks_json(total_duplicates: usize) -> String {
+    let inner_duplicates = total_duplicates - 1;
+    let mut json = String::from("{\n\"k\":0,\n\"k\":{\n");
+    for i in 0..=inner_duplicates {
+        if i > 0 {
+            json.push_str(",\n");
+        }
+        json.push_str("\"d\":0");
+    }
+    json.push_str("\n}\n}");
+    json
+}
+
+/// Nested duplicates keep the earliest source-order locations at the analyzer
+/// cap, fail closed above it, and remain sticky in `diff` on distinct trees.
+#[test]
+fn tasks_json_nested_duplicates_keep_earliest_locations_and_fail_closed() {
+    let db = Db::embedded().expect("embedded db");
+    let dup_id = SignalId::new(SVK_DUPLICATE_KEY).expect("valid");
+    let unanalyzed_id = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+
+    for total in [
+        MAX_DUPLICATE_KEYS_PER_FILE,
+        MAX_DUPLICATE_KEYS_PER_FILE + 1,
+        MAX_DUPLICATE_KEYS_PER_FILE + 2,
+    ] {
+        let json = nested_duplicate_tasks_json(total);
+        let parsed = parse_json(json.as_bytes(), JsonMode::Json).expect("parse");
+        assert_eq!(parsed.duplicates.len(), total.min(MAX_RECORDED_DUPLICATES));
+        assert_eq!(parsed.duplicates[0].key, "k");
+        assert_eq!(parsed.duplicates[0].first_span, Span { line: 2, column: 1 });
+        assert_eq!(
+            parsed.duplicates[0].duplicate_span,
+            Span { line: 3, column: 1 }
+        );
+
+        let mut store = MemTreeStore::new();
+        let blob = store.add_blob(json.into_bytes());
+        let vscode = store.add_tree(vec![RawEntry {
+            name: b"tasks.json".to_vec(),
+            mode: 0o100_644,
+            id: blob,
+        }]);
+        let root = store.add_tree(vec![RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o040_000,
+            id: vscode,
+        }]);
+        let res = analyze_tree(&store, Some(&root), db).expect("analyze");
+        let locations: Vec<(u32, u32)> = res
+            .findings
+            .iter()
+            .filter(|f| f.signal_id == dup_id && f.path.as_bytes() == b".vscode/tasks.json")
+            .map(|f| (f.line.expect("line"), f.column.expect("column")))
+            .collect();
+        let expected: Vec<(u32, u32)> = (0..MAX_DUPLICATE_KEYS_PER_FILE)
+            .map(|i| (if i == 0 { 3 } else { 4 + i as u32 }, 1))
+            .collect();
+        assert_eq!(locations, expected);
+
+        let summaries: Vec<_> = res
+            .findings
+            .iter()
+            .filter(|f| f.signal_id == unanalyzed_id && f.path.as_bytes() == b".vscode/tasks.json")
+            .collect();
+        if total == MAX_DUPLICATE_KEYS_PER_FILE {
+            assert!(summaries.is_empty(), "no overflow at {total} duplicates");
+        } else {
+            assert_eq!(
+                summaries.len(),
+                1,
+                "one overflow summary at {total} duplicates"
+            );
+            assert_eq!(summaries[0].severity, Severity::High);
+        }
+    }
+
+    let json = nested_duplicate_tasks_json(MAX_DUPLICATE_KEYS_PER_FILE + 2);
+    let mut store = MemTreeStore::new();
+    let config = store.add_blob(json.into_bytes());
+    let readme_v1 = store.add_blob(b"v1\n".to_vec());
+    let readme_v2 = store.add_blob(b"v2\n".to_vec());
+    let vscode = store.add_tree(vec![RawEntry {
+        name: b"tasks.json".to_vec(),
+        mode: 0o100_644,
+        id: config,
+    }]);
+    let base = store.add_tree(vec![
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o040_000,
+            id: vscode,
+        },
+        RawEntry {
+            name: b"README.md".to_vec(),
+            mode: 0o100_644,
+            id: readme_v1,
+        },
+    ]);
+    let head = store.add_tree(vec![
+        RawEntry {
+            name: b".vscode".to_vec(),
+            mode: 0o040_000,
+            id: vscode,
+        },
+        RawEntry {
+            name: b"README.md".to_vec(),
+            mode: 0o100_644,
+            id: readme_v2,
+        },
+    ]);
+    let rep = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "base".into(),
+        }),
+        TreeRef {
+            id: &head,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("diff");
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.signal_id == unanalyzed_id
+                && f.severity == Severity::High
+                && f.path.as_bytes() == b".vscode/tasks.json"
+        }),
+        "overflow SVK9002 must stay sticky on a distinct-tree diff"
+    );
 }
 
 /// Audit #2 H3: one hostile `composer.json` blob deduplicated across more
