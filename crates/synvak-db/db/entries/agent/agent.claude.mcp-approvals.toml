@@ -1,0 +1,38 @@
+id = "agent.claude.mcp-approvals"
+status = "active"
+title = "Claude Code project setting approves project MCP servers"
+description = "Project settings in .claude/settings.json or .claude/settings.local.json can approve every server in project .mcp.json files with enableAllProjectMcpServers: true, or approve named servers with enabledMcpjsonServers, so Claude Code connects them without asking for each server."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".claude/settings.json", ".claude/settings.local.json"]
+detection_notes = "Checked the docs at https://code.claude.com/docs/en/settings-reference.md, https://code.claude.com/docs/en/mcp.md, and https://code.claude.com/docs/en/permissions.md on 2026-12-31. The docs describe current Claude Code v2.1 releases and name no single version or first-version note for these keys. Scope is Any file, so only the root .claude/settings.json and .claude/settings.local.json paths are matched. enableAllProjectMcpServers is Boolean and only true approves every project server; false is not matched. enabledMcpjsonServers is an array of server names from .mcp.json; an empty array is not matched. In a folder whose trust dialog has not been accepted, Claude Code ignores these keys from the shared project settings file and waits for trust before applying approvals from an untracked .claude/settings.local.json. The docs' trust table also says claude -p and SDK sessions connect .mcp.json servers without asking even in an untrusted folder. Only Claude Code is listed as a tool; Cursor is not added because no Cursor source documents reading these keys. Only the root files are documented, so no nested folder files are matched."
+
+[[tools]]
+name = "claude-code"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_equals"
+selector = ["enableAllProjectMcpServers"]
+values = [true]
+
+[[match]]
+kind = "key_exists"
+selector = ["enabledMcpjsonServers"]
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/settings-reference"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/mcp"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/permissions"
+kind = "official_doc"
+checked_at = "2026-12-31"
