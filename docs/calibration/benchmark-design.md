@@ -51,8 +51,9 @@ from ADR-0008 §1 can be enforced locally with `--fail-on-budget`.
   for this shape of harness).
 - Report median, MAD, p95, min/max; Tukey 1.5×IQR outliers are flagged as
   warnings, never silently dropped (Criterion). p95 is nearest-rank: it
-  equals the maximum until 20+ runs, so at the weekly 10-run setting
-  treat p95 as the max, not a tail estimate.
+  equals the maximum until 20+ runs; the weekly job defaults to 20 runs
+  (p95 = 19th of 20), still near-max — treat it as such, not a stable
+  tail estimate.
 - A/B comparisons against a previous release binary interleave the two
   binaries per round in seeded order (randomized multiple interleaved
   trials, SPEC/ICPE 2017), so periodic interference hits both equally.
@@ -62,6 +63,13 @@ from ADR-0008 §1 can be enforced locally with `--fail-on-budget`.
   incomplete-analysis findings are counted separately so fail-closed
   behaviour can never inflate detections (Nyx scoring rules).
 - Child environment is pinned (`TZ=UTC`, `LC_ALL=C`, `GIT_*` scrubbed).
+- `--exact-rss` compiles a tiny C launcher (cc/gcc/clang) that forks the
+  target, so reported peak RSS is the target's own plus ~2 MiB instead
+  of the Python harness floor (~20+ MiB); the weekly job uses it. Without
+  it, `rss_exact` flags only values clearly above the harness floor.
+- Each run has a hard timeout (`--timeout-seconds`, default 300): on
+  expiry the child's whole process group is killed, so grandchildren
+  of wrapper scripts do not survive.
 - The harness needs a Unix-like platform with `os.wait4` (Linux/macOS);
   on Windows it exits with an explicit error instead of measuring.
 

@@ -19,7 +19,7 @@ on:
         default: "100000"
       runs:
         description: "Measured repetitions per scenario"
-        default: "10"
+        default: "20"
 
 permissions:
   contents: read
@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           files="${BENCH_FILES:-100000}"
-          runs="${BENCH_RUNS:-10}"
+          runs="${BENCH_RUNS:-20}"
           case "$files" in
             ''|*[!0-9]*) echo "ERROR: files must be digits, got '$files'" >&2; exit 2 ;;
           esac
@@ -71,15 +71,23 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           bench() {
             # $1 = report name, $2 = summary label, remaining args forwarded to bench.py
+            # Output is buffered and appended to the summary together with
+            # its heading after the run, so a failed scenario never leaves
+            # an empty heading behind (its error output is kept instead).
             name="$1"; label="$2"; shift 2
+            log="$(mktemp)"
+            rc=0
+            python3 scripts/bench.py --binary target/release/synvak --exact-rss \
+              --runs "$runs" --warmup 1 --report-out "artifacts/$name.json" "$@" \
+              >"$log" 2>&1 || rc=$?
             {
               echo ""
               echo "### $name — $label"
+              cat "$log"
             } >> "$GITHUB_STEP_SUMMARY"
-            python3 scripts/bench.py --binary target/release/synvak \
-              --runs "$runs" --warmup 1 --report-out "artifacts/$name.json" "$@" \
-              | tee -a bench-summary.txt \
-              | tee -a "$GITHUB_STEP_SUMMARY"
+            tee -a bench-summary.txt < "$log" >/dev/null
+            rm -f "$log"
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           }
           sizes="10000"
           if [ "$files" != "10000" ]; then
