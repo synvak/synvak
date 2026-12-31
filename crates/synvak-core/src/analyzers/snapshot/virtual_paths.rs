@@ -13,7 +13,9 @@ use synvak_db::schema::Entry;
 use super::TreeSnapshot;
 use crate::analyzers::tree::gitlink::{GitlinkCheck, is_catalog_location, links_into_gitlink};
 use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
-use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, ResolveBudget, WalkEntry};
+use crate::git::{
+    EntryKind, MAX_PATH_BYTES, MAX_SYMLINK_HOPS, Resolution, ResolveBudget, WalkEntry,
+};
 use crate::path::RepoPath;
 
 /// One catalog-matching virtual path projected through one or more directory symlinks.
@@ -169,8 +171,12 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 }
 
                 let rest = &sub_path[target_prefix.len()..];
-                let mut vbytes =
-                    Vec::with_capacity(virtual_prefix.as_bytes().len() + 1 + rest.len());
+                let projected_len = virtual_prefix.as_bytes().len() + 1 + rest.len();
+                if projected_len > MAX_PATH_BYTES {
+                    budget_exceeded.insert(root_link.clone());
+                    continue;
+                }
+                let mut vbytes = Vec::with_capacity(projected_len);
                 vbytes.extend_from_slice(virtual_prefix.as_bytes());
                 vbytes.push(b'/');
                 vbytes.extend_from_slice(rest);

@@ -5,9 +5,9 @@ use synvak_core::analyzers::signals::{
 };
 use synvak_core::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, analyze_tree};
 use synvak_core::git::{
-    MAX_NESTING_DEPTH, MAX_RESOLVE_STEPS, MAX_SYMLINK_HOPS, MAX_TARGET_BYTES,
-    MAX_TOTAL_SYMLINK_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry, Resolution, SkipReason,
-    TreeIndex, walk,
+    MAX_NESTING_DEPTH, MAX_PATH_BYTES, MAX_RESOLVE_STEPS, MAX_SEGMENT_BYTES, MAX_SYMLINK_HOPS,
+    MAX_TARGET_BYTES, MAX_TOTAL_SYMLINK_TARGET_BYTES, MemId, MemTreeStore, Node, RawEntry,
+    Resolution, SkipReason, TreeIndex, walk,
 };
 use synvak_core::{RepoPath, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
@@ -417,5 +417,163 @@ fn g06_resolver_segment_budget_fails_closed_and_is_sticky_in_diff() {
             .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b".envrc"),
         "diff must never subtract SVK9002 on .envrc: {:?}",
         diffed.findings
+    );
+}
+
+const ENVRC_ENTRY: &str = "shell.direnv.envrc";
+const ENVRC_PAYLOAD: &[u8] = b"export FOO=bar\n";
+
+/// Builds the physical catalog tree for a virtual path whose suffix after the
+/// 400-byte link path is exactly `rest_len` bytes.
+fn catalog_tree_for_rest_len(
+    s: &mut MemTreeStore,
+    payload: MemId,
+    rest_len: usize,
+) -> (MemId, Vec<u8>) {
+    let tail = b".envrc";
+    let mut segments: Vec<Vec<u8>> = Vec::new();
+    let mut remaining = rest_len;
+    while remaining > tail.len() {
+        let len = (remaining - tail.len() - 1).min(250);
+        assert!((1..=MAX_SEGMENT_BYTES).contains(&len));
+        segments.push(vec![b'p'; len]);
+        remaining -= len + 1;
+    }
+    assert_eq!(remaining, tail.len());
+
+    let mut rest = Vec::with_capacity(rest_len);
+    for segment in &segments {
+        rest.extend_from_slice(segment);
+        rest.push(b'/');
+    }
+    rest.extend_from_slice(tail);
+    assert_eq!(rest.len(), rest_len);
+
+    let mut cur = s.add_tree(vec![entry(b".envrc", 0o100_644, payload)]);
+    for segment in segments.iter().rev() {
+        cur = s.add_tree(vec![entry(segment, 0o040_000, cur)]);
+    }
+    (cur, rest)
+}
+
+fn long_virtual_path_tree(
+    s: &mut MemTreeStore,
+    payload: MemId,
+    rest_len: usize,
+) -> (MemId, Vec<u8>, Vec<u8>) {
+    let link_parent = "l".repeat(200);
+    let link_name = "l".repeat(199);
+    assert!(link_parent.len() <= MAX_SEGMENT_BYTES);
+    assert!(link_name.len() <= MAX_SEGMENT_BYTES);
+    let (target_contents, rest) = catalog_tree_for_rest_len(s, payload, rest_len);
+    let target_blob = s.add_blob(b"../d".to_vec());
+    let link_parent_tree = s.add_tree(vec![entry(link_name.as_bytes(), 0o120_000, target_blob)]);
+    let root = s.add_tree(vec![
+        entry(b"d", 0o040_000, target_contents),
+        entry(link_parent.as_bytes(), 0o040_000, link_parent_tree),
+    ]);
+    let link_path = format!("{link_parent}/{link_name}").into_bytes();
+    assert_eq!(link_path.len(), 400);
+    (root, link_path, rest)
+}
+
+#[test]
+fn projected_virtual_path_accepts_exact_max_path_bytes() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+    let envrc = s.add_blob(ENVRC_PAYLOAD.to_vec());
+    let rest_len = MAX_PATH_BYTES - 400 - 1;
+    let (root, link_path, rest) = long_virtual_path_tree(&mut s, envrc, rest_len);
+    let mut virtual_path = link_path.clone();
+    virtual_path.push(b'/');
+    virtual_path.extend_from_slice(&rest);
+    assert_eq!(virtual_path.len(), MAX_PATH_BYTES);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("valid");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        res.findings.iter().any(|f| {
+            f.signal_id == svk1001
+                && f.path.as_bytes() == virtual_path.as_slice()
+                && f.db_entry_id.as_deref() == Some(ENVRC_ENTRY)
+        }),
+        "catalog config at exact MAX_PATH_BYTES virtual path must be analyzed"
+    );
+    assert!(
+        !res.findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == link_path.as_slice()),
+        "exact MAX_PATH_BYTES virtual path must not exhaust projection budget"
+    );
+}
+
+#[test]
+fn projected_virtual_path_rejects_max_path_bytes_plus_one_with_svk9002() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+    let envrc = s.add_blob(ENVRC_PAYLOAD.to_vec());
+    let rest_len = MAX_PATH_BYTES - 400;
+    let (root, link_path, rest) = long_virtual_path_tree(&mut s, envrc, rest_len);
+    let mut virtual_path = link_path.clone();
+    virtual_path.push(b'/');
+    virtual_path.extend_from_slice(&rest);
+    assert_eq!(virtual_path.len(), MAX_PATH_BYTES + 1);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("valid");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        res.findings.iter().any(|f| {
+            f.signal_id == svk9002
+                && f.severity == Severity::High
+                && f.path.as_bytes() == link_path.as_slice()
+        }),
+        "virtual path one byte over MAX_PATH_BYTES must fail closed on the link"
+    );
+    assert!(
+        !res.findings
+            .iter()
+            .any(|f| f.signal_id == svk1001 && f.path.as_bytes() == virtual_path.as_slice()),
+        "oversized virtual path must not be projected as an analyzed catalog path"
+    );
+}
+
+#[test]
+fn projected_path_count_accepts_exact_max_projected_symlink_paths() {
+    let db = Db::embedded().expect("embedded db");
+    let mut s = MemTreeStore::new();
+    let dummy = s.add_blob(b"ok\n".to_vec());
+    let envrc = s.add_blob(ENVRC_PAYLOAD.to_vec());
+
+    // `!` sorts before `.`, so the catalog file is the 50,000th projected entry.
+    let mut target_entries = Vec::with_capacity(MAX_PROJECTED_SYMLINK_PATHS);
+    for i in 0..(MAX_PROJECTED_SYMLINK_PATHS - 1) {
+        target_entries.push(entry(format!("!f{i:05}.txt").as_bytes(), 0o100_644, dummy));
+    }
+    target_entries.push(entry(b".envrc", 0o100_644, envrc));
+    let target = s.add_tree(target_entries);
+    let link_target = s.add_blob(b"d".to_vec());
+    let root = s.add_tree(vec![
+        entry(b"d", 0o040_000, target),
+        entry(b"link", 0o120_000, link_target),
+    ]);
+
+    let res = analyze_tree(&s, Some(&root), db).expect("analyze_tree");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("valid");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("valid");
+    assert!(
+        res.findings.iter().any(|f| {
+            f.signal_id == svk1001
+                && f.path.as_bytes() == b"link/.envrc"
+                && f.db_entry_id.as_deref() == Some(ENVRC_ENTRY)
+        }),
+        "the 50,000th projected entry must still be analyzed"
+    );
+    assert!(
+        !res.findings
+            .iter()
+            .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"link"),
+        "exactly MAX_PROJECTED_SYMLINK_PATHS must be accepted"
     );
 }

@@ -98,7 +98,7 @@ pub struct TreeIndex {
     nodes: BTreeMap<Vec<u8>, StoredNode>,
     dirs: BTreeSet<Vec<u8>>,
     too_deep: BTreeSet<Vec<u8>>,
-    /// `(parent, ASCII-lowercased name)` to every real name in `parent`.
+    /// Parent directory bytes to ASCII-lowercased names to every real name.
     folded: fold::FoldMap,
     /// Full paths whose `(parent, lower_name)` collides with at least one
     /// directory (`dirs` or `too_deep`), precomputed once for O(log N) lookups
