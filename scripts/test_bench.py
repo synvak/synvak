@@ -103,6 +103,78 @@ class ExactLauncherTest(unittest.TestCase):
         self.assertEqual(len(ballast), 200 << 20)
 
 
+@unittest.skipUnless(hasattr(os, "wait4") and shutil.which("cc"), "needs wait4 and cc")
+class LauncherHardeningTest(unittest.TestCase):
+    def _script(self, tmp, name, body):
+        path = Path(tmp) / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def test_corrupt_metrics_fall_back_to_floor(self):
+        cases = (b"", b"12 3", b"1234 56 7", b"-5 -1 -1 0\n",
+                 b"\xff\xfe 1 2 3\n", b"9" * 400 + b" 1 1 0\n",
+                 b"1 " + b"9" * 400 + b" 1 0\n")
+        for raw in cases:
+            with self.subTest(raw=raw[:12]), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "m").write_bytes(raw)
+                fake = self._script(tmp, "l", f'#!/bin/sh\ncat {tmp}/m > "$BENCH_METRICS"\n')
+                sample, _ = bench.run_once(["/bin/true"], 10.0, launcher=fake)
+                self.assertEqual(sample["rss_mode"], "wait4-floor")
+
+    def test_launcher_never_falls_back_to_shell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._script(tmp, "t", "echo '{\"findings\":[]}'\n")
+            sample, data = bench.run_once(
+                [str(target)], 10.0, launcher=bench.build_launcher())
+            self.assertEqual(sample["exit_code"], 127)
+            self.assertEqual(data, b"")
+
+    def test_interrupt_kills_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            target = self._script(
+                tmp, "t", f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 20\n")
+            real_wait = bench.threading.Event.wait
+
+            def interrupt(event, timeout=None):
+                if timeout != 15.0:
+                    return real_wait(event, timeout)
+                while not (pid_file.exists() and pid_file.read_text().strip()):
+                    time.sleep(0.02)
+                raise KeyboardInterrupt
+
+            with mock.patch.object(bench.threading.Event, "wait", interrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                bench.run_once([str(target)], 15.0)
+            pid = int(pid_file.read_text())
+            for _ in range(40):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            os.kill(pid, 9)
+            self.fail("child survived KeyboardInterrupt")
+
+    def test_normal_exit_sweeps_background_grandchildren(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            target = self._script(
+                tmp, "t", f"#!/bin/sh\nsleep 30 & echo $! > {pid_file}\nexit 0\n")
+            sample, _ = bench.run_once([str(target)], 10.0)
+            self.assertEqual(sample["exit_code"], 0)
+            pid = int(pid_file.read_text())
+            for _ in range(40):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            os.kill(pid, 9)
+            self.fail("background grandchild survived normal exit")
+
+
 class LaunchFailureTest(unittest.TestCase):
     def _main(self, body: str, *extra: str) -> int:
         with tempfile.TemporaryDirectory() as tmp:

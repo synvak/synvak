@@ -66,8 +66,8 @@ int main(int argc, char **argv) {
     if (argc < 3 || strcmp(argv[1], "--") != 0) return 127;
     pid_t pid = fork();
     if (pid == 0) {
-        execvp(argv[2], &argv[2]);
-        perror("execvp");
+        execv(argv[2], &argv[2]);
+        perror("execv");
         _exit(127);
     }
     if (pid < 0) return 127;
@@ -103,6 +103,7 @@ def build_launcher() -> Path:
     if cc is None:
         raise RuntimeError("no C compiler (cc/gcc/clang) found for --exact-rss launcher")
     workdir = Path(tempfile.mkdtemp(prefix="synvak-launcher-"))
+    atexit.register(shutil.rmtree, workdir, ignore_errors=True)
     source = workdir / "launcher.c"
     binary = workdir / "launcher"
     source.write_text(LAUNCHER_C, encoding="utf-8")
@@ -113,7 +114,6 @@ def build_launcher() -> Path:
     if result.returncode != 0:
         raise RuntimeError(f"launcher compile failed: {result.stderr.strip()[:500]}")
     _LAUNCHER_CACHE = binary
-    atexit.register(shutil.rmtree, workdir, ignore_errors=True)
     return binary
 
 
@@ -334,18 +334,34 @@ def run_once(
                         return
                     exited.set()
 
-                watcher = threading.Thread(target=watch, daemon=True)
-                watcher.start()
-                timed_out = not exited.wait(timeout_s)
-                if timed_out:
+                def signal_group() -> None:
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
                         try:
                             os.kill(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass  # exited between the timeout and the kill
+                        except (ProcessLookupError, PermissionError):
+                            pass
+
+                watcher = threading.Thread(target=watch, daemon=True)
+                watcher.start()
+                try:
+                    timed_out = not exited.wait(timeout_s)
+                except BaseException:
+                    # Interrupted (e.g. Ctrl-C): the child is in its own
+                    # session and would otherwise be orphaned. Kill the
+                    # group, reap, then let the interrupt propagate.
+                    signal_group()
+                    try:
+                        os.wait4(proc.pid, 0)
+                    except ChildProcessError:
+                        pass
+                    watcher.join(1.0)
+                    raise
+                if timed_out:
+                    signal_group()
                 _, status, usage = os.wait4(proc.pid, 0)
+                signal_group()  # sweep grandchildren left after a normal exit
                 holder["status"] = status
                 holder["usage"] = usage
                 watcher.join(1.0)
@@ -354,7 +370,10 @@ def run_once(
         data = out_path.read_bytes() if proc is not None else b""
         stderr_text = err_path.read_bytes()[:65_536].decode(errors="replace")
         if launcher is not None and metrics_path.is_file():
-            holder["metrics"] = metrics_path.read_text(encoding="utf-8")
+            try:
+                holder["metrics"] = metrics_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass  # corrupt metrics: fall back to wait4-floor mode below
     if proc is None:
         return (
             {
@@ -379,12 +398,11 @@ def run_once(
     exact_rss = False
     if launcher is not None and holder.get("metrics"):
         fields = holder["metrics"].split()
-        try:
-            parsed = [int(f) for f in fields[:3]] if len(fields) >= 3 else []
-        except ValueError:
-            parsed = []
-        if parsed:
-            rss, user_us, system_us = parsed
+        parsed: list[int] = []
+        if len(fields) == 4 and all(f.isdigit() and len(f) <= 12 for f in fields):
+            parsed = [int(f) for f in fields]
+        if parsed and parsed[0] <= 16 * 1024 * 1024 and parsed[1] <= 10**15 and parsed[2] <= 10**15:
+            rss, user_us, system_us = parsed[0], parsed[1], parsed[2]
             user_ms = user_us / 1000.0
             system_ms = system_us / 1000.0
             rss_mode = "launcher"
