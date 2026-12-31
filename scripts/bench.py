@@ -30,6 +30,7 @@ import math
 import os
 import platform
 import random
+import signal
 import statistics
 import subprocess
 import sys
@@ -116,15 +117,19 @@ def parse_report(data: bytes) -> dict[str, Any]:
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"synvak output is not valid JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("synvak output is not a JSON object")
     by_signal_entry: dict[str, int] = {}
     incomplete = 0
     findings = doc.get("findings") or []
     for finding in findings:
-        signal = str(finding.get("signal_id", "?"))
-        if signal.startswith("SVK9"):
+        if not isinstance(finding, dict):
+            raise ValueError("synvak finding is not a JSON object")
+        signal_id = str(finding.get("signal_id", "?"))
+        if signal_id.startswith("SVK9"):
             incomplete += 1
             continue
-        key = f"{signal}|{finding.get('db_entry_id') or ''}"
+        key = f"{signal_id}|{finding.get('db_entry_id') or ''}"
         by_signal_entry[key] = by_signal_entry.get(key, 0) + 1
     scope = doc.get("scope") or {}
     return {
@@ -149,8 +154,8 @@ def interleaved_order(rounds: int, seed: int) -> list[str]:
 
 
 def wait4_supported(os_module: Any = os) -> bool:
-    """True when the platform provides wait4-based child rusage."""
-    return hasattr(os_module, "wait4")
+    """True when the platform provides wait4/waitid child monitoring."""
+    return hasattr(os_module, "wait4") and hasattr(os_module, "waitid")
 
 
 def child_env() -> dict[str, str]:
@@ -206,38 +211,72 @@ def run_once(
 ) -> tuple[dict[str, Any], bytes]:
     """Run once with a hard timeout; return sample metrics and stdout bytes.
 
-    The wait4 reap runs in a thread so the timeout can kill a hung child
-    instead of blocking forever. A timed-out sample is marked as such and
-    its exit code is the kill signal's, never a success.
+    A watcher thread only *observes* exit via waitid(WNOWAIT); this thread
+    is the sole owner of kill+wait4, so no reap race can deadlock or crash
+    the harness. The timeout kills the direct child only — grandchildren
+    of wrapper scripts may survive. A timed-out sample is marked as such
+    and its exit code is the kill signal's, never a success. A launch
+    failure (bad format, missing interpreter) yields exit code 127 with
+    the OS error in the sample stderr, never a traceback.
     """
     floor_kib = 0
     if resource is not None:
         floor_kib = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
         if sys.platform == "darwin":  # macOS reports bytes; Linux reports KiB.
             floor_kib //= 1024
+    launch_error = ""
+    timed_out = False
     with tempfile.TemporaryDirectory(prefix="synvak-bench-") as tmp:
         out_path, err_path = Path(tmp) / "out", Path(tmp) / "err"
         holder: dict[str, Any] = {}
+        proc: subprocess.Popen[bytes] | None = None
         with out_path.open("wb") as out, err_path.open("wb") as err:
             start = time.perf_counter_ns()
-            proc = subprocess.Popen(argv, stdout=out, stderr=err, env=child_env())
+            try:
+                proc = subprocess.Popen(argv, stdout=out, stderr=err, env=child_env())
+            except OSError as exc:
+                launch_error = str(exc)
+            if proc is not None:
+                exited = threading.Event()
 
-            def reap() -> None:
+                def watch() -> None:
+                    try:
+                        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+                    except OSError:
+                        return
+                    exited.set()
+
+                watcher = threading.Thread(target=watch, daemon=True)
+                watcher.start()
+                timed_out = not exited.wait(timeout_s)
+                if timed_out:
+                    try:
+                        os.kill(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # exited between the timeout and the kill
                 _, status, usage = os.wait4(proc.pid, 0)
                 holder["status"] = status
                 holder["usage"] = usage
-
-            reaper = threading.Thread(target=reap, daemon=True)
-            reaper.start()
-            reaper.join(timeout_s)
-            timed_out = reaper.is_alive()
-            if timed_out:
-                proc.kill()
-            reaper.join()
+                watcher.join(1.0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
             wall_ms = (time.perf_counter_ns() - start) / 1_000_000.0
-            proc.returncode = os.waitstatus_to_exitcode(holder["status"])
-        data = out_path.read_bytes()
+        data = out_path.read_bytes() if proc is not None else b""
         stderr_text = err_path.read_bytes()[:65_536].decode(errors="replace")
+    if proc is None:
+        return (
+            {
+                "wall_ms": round(wall_ms, 3),
+                "user_ms": 0.0,
+                "system_ms": 0.0,
+                "rss_kib": 0,
+                "rss_floor_kib": floor_kib,
+                "rss_exact": False,
+                "exit_code": 127,
+                "timeout": False,
+                "stderr": launch_error[:500],
+            },
+            b"",
+        )
     usage = holder["usage"]
     rss = usage.ru_maxrss
     if sys.platform == "darwin":  # macOS reports bytes; Linux reports KiB.
@@ -334,8 +373,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
         parser.error("--runs must be >= 1 and --warmup >= 0")
-    if args.timeout_seconds <= 0:
-        parser.error("--timeout-seconds must be > 0")
+    if not math.isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
+        parser.error("--timeout-seconds must be finite and > 0")
     if not wait4_supported():
         print(
             "ERROR: bench.py requires os.wait4 (Linux/macOS child rusage); "
@@ -343,18 +382,17 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    if args.report_out:
-        report_error = report_out_error(args.report_out)
-        if report_error is not None:
-            print(f"ERROR: {report_error}", file=sys.stderr)
-            return 2
-
     try:
         candidate = resolve_binary(args.binary)
         baseline = resolve_binary(args.baseline_binary) if args.baseline_binary else None
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    if args.report_out:
+        report_error = report_out_error(args.report_out)
+        if report_error is not None:
+            print(f"ERROR: {report_error}", file=sys.stderr)
+            return 2
 
     binaries: dict[str, Path] = {"candidate": candidate}
     if baseline is not None:

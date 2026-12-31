@@ -3,8 +3,11 @@
 
 import importlib.util
 import json
+import contextlib
+import io
 import os
 import subprocess
+from unittest import mock
 import sys
 import tempfile
 import time
@@ -87,6 +90,35 @@ class Wait4SupportTest(unittest.TestCase):
         self.assertEqual(bench.wait4_supported(), hasattr(os, "wait4"))
 
 
+class LaunchFailureTest(unittest.TestCase):
+    def _main(self, body: str, *extra: str) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "fake"
+            binary.write_text(body, encoding="utf-8")
+            binary.chmod(0o755)
+            argv = ["bench.py", "--binary", str(binary), "--repo", tmp,
+                    "--runs", "1", *extra]
+            with mock.patch.object(sys, "argv", argv), \
+                 contextlib.redirect_stderr(io.StringIO()), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    return bench.main()
+                except SystemExit as exc:
+                    return int(exc.code)
+
+    def test_unrunnable_or_malformed_binary_exits_two(self):
+        for body in ("not a binary\n", "#!/nonexistent/interp\n",
+                     "#!/bin/sh\necho '[]'\n"):
+            with self.subTest(body=body):
+                self.assertEqual(self._main(body), 2)
+
+    def test_non_finite_timeout_exits_two(self):
+        for value in ("nan", "inf"):
+            with self.subTest(value=value):
+                self.assertEqual(self._main(
+                    "#!/bin/sh\necho '{}'\n", "--timeout-seconds", value), 2)
+
+
 class RunOnceTimeoutTest(unittest.TestCase):
     def test_hung_child_is_killed_not_awaited_forever(self):
         if not hasattr(os, "wait4"):
@@ -96,6 +128,13 @@ class RunOnceTimeoutTest(unittest.TestCase):
         self.assertTrue(sample["timeout"])
         self.assertNotEqual(sample["exit_code"], 0)
         self.assertLess(time.monotonic() - start, 10)
+
+    def test_reap_race_at_timeout_boundary_never_crashes(self):
+        if not hasattr(os, "wait4"):
+            self.skipTest("wait4 unavailable on this platform")
+        for _ in range(50):
+            sample, _ = bench.run_once(["/bin/true"], timeout_s=0.001)
+            self.assertIn(sample["exit_code"], (0, -9))
 
     def test_fast_child_is_not_timed_out(self):
         if not hasattr(os, "wait4"):
