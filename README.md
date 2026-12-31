@@ -308,7 +308,7 @@ The database has **25 evidence-backed entries** across 6 categories. Each releas
 
 | Category | Entries |
 | --- | --- |
-| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
+| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.cursor.worktrees`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
 | `build` | `build.make.makefile` |
 | `ide` | `ide.devcontainer.lifecycle-hooks`, `ide.neovim.exrc`, `ide.vscode.mcp-servers`, `ide.vscode.settings-exec`, `ide.vscode.tasks-folder-open` |
 | `pkg` | `pkg.cargo.build-script`, `pkg.cargo.config-override`, `pkg.composer.scripts`, `pkg.npm.binding-gyp`, `pkg.npm.install-scripts`, `pkg.python.conftest`, `pkg.python.setup-py` |

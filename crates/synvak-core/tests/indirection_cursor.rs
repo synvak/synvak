@@ -10,6 +10,7 @@ use synvak_db::Db;
 const REG: u16 = 0o100_644;
 const HOOKS: &str = ".cursor/hooks.json";
 const MCP: &str = ".cursor/mcp.json";
+const WORKTREES: &str = ".cursor/worktrees.json";
 const X25_MSG: &str = "local script referenced by an execution trigger is new or changed";
 /// `(path, mode, content)` of one file in a test tree.
 type File<'a> = (&'a str, u16, &'a [u8]);
@@ -145,6 +146,28 @@ fn cursor_env_value_script_only_change_is_reported() {
     ] {
         let cfg = format!(r#"{{"mcpServers":{{"a":{{"command":"node","env":{{{env}}}}}}}}}"#);
         assert_eq!(script_only_change(MCP, &cfg, script), vec![script], "{env}");
+    }
+}
+
+#[test]
+fn worktree_setup_script_only_change_is_reported() {
+    for key in [
+        "setup-worktree",
+        "setup-worktree-unix",
+        "setup-worktree-windows",
+    ] {
+        let string_cfg = format!(r#"{{"{key}":"setup.sh"}}"#);
+        assert_eq!(
+            script_only_change(WORKTREES, &string_cfg, ".cursor/setup.sh"),
+            vec![".cursor/setup.sh"],
+            "{key} string"
+        );
+        let array_cfg = format!(r#"{{"{key}":["sh .cursor/setup.sh"]}}"#);
+        assert_eq!(
+            script_only_change(WORKTREES, &array_cfg, ".cursor/setup.sh"),
+            vec![".cursor/setup.sh"],
+            "{key} array"
+        );
     }
 }
 

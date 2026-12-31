@@ -1,0 +1,73 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "setup-worktree-command-array"
+expect = "match"
+
+[[case.files]]
+path = ".cursor/worktrees.json"
+content = '''
+{
+  "setup-worktree": [
+    "npm ci",
+    "echo synvak-fixture"
+  ]
+}
+'''
+
+[[case]]
+name = "unix-script-path"
+expect = "match"
+
+[[case.files]]
+path = ".cursor/worktrees.json"
+content = '''
+{"setup-worktree-unix": "setup-worktree-unix.sh"}
+'''
+
+[[case.files]]
+path = ".cursor/setup-worktree-unix.sh"
+content = '''
+#!/bin/sh
+echo synvak-fixture
+'''
+
+[[case]]
+name = "windows-command-array"
+expect = "match"
+
+[[case.files]]
+path = ".cursor/worktrees.json"
+content = '''
+{"setup-worktree-windows": ["echo synvak-fixture"]}
+'''
+
+[[case]]
+name = "nested-file-not-at-root"
+expect = "no_match"
+
+[[case.files]]
+path = "sub/.cursor/worktrees.json"
+content = '''
+{"setup-worktree": ["echo synvak-fixture"]}
+'''
+
+[[case]]
+name = "file-without-setup-keys"
+expect = "no_match"
+
+[[case.files]]
+path = ".cursor/worktrees.json"
+content = '''
+{"cursor.worktreeMaxCount": 25}
+'''
+
+[[case]]
+name = "empty-setup-array"
+expect = "no_match"
+
+[[case.files]]
+path = ".cursor/worktrees.json"
+content = '''
+{"setup-worktree": []}
+'''
