@@ -1,0 +1,57 @@
+id = "pkg.npm.binding-gyp"
+status = "active"
+title = "npm install runs node-gyp rebuild for a package with binding.gyp"
+description = "A binding.gyp in a package folder makes npm default the install lifecycle to node-gyp rebuild when package.json has no preinstall or install script and does not set gypfile to false. gyp evaluates command expansions such as <!(command) and <!@(command) while generating build files, usually through the system shell."
+format = "text"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = ["binding.gyp", "**/binding.gyp"]
+detection_notes = "Checked against npm 12.2.3 documentation and source, and node-gyp 13.2.0 with its bundled gyp, on 2026-12-31. npm runs node-gyp rebuild from the install lifecycle for a package folder with binding.gyp when package.json has no preinstall or install script and gypfile is not false. --ignore-scripts skips lifecycle scripts. It runs by default for the root package and workspace members, so root and nested paths are matched; npm 12 blocks it in installed dependencies unless the root package's allowScripts policy allows them. A presence-only matcher cannot observe gypfile:false or explicit install/preinstall scripts."
+
+[[tools]]
+name = "npm"
+trigger = "conventional_command"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://docs.npmjs.com/cli/v12/using-npm/scripts"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://docs.npmjs.com/cli/v12/configuring-npm/package-json"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://raw.githubusercontent.com/nodejs/node-gyp/v13.2.0/README.md"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://raw.githubusercontent.com/nodejs/node-gyp/v13.2.0/gyp/docs/InputFormatReference.md"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://raw.githubusercontent.com/npm/cli/v12.2.3/node_modules/@npmcli/run-script/lib/run-script-pkg.js"
+kind = "source_code"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://raw.githubusercontent.com/nodejs/node-gyp/v13.2.0/lib/configure.js"
+kind = "source_code"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://raw.githubusercontent.com/npm/cli/v12.2.3/workspaces/arborist/lib/arborist/rebuild.js"
+kind = "source_code"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://www.stepsecurity.io/blog/binding-gyp-npm-supply-chain-attack-spreads-like-worm"
+kind = "incident"
+checked_at = "2026-12-31"

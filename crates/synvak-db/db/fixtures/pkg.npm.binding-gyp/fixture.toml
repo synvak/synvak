@@ -1,0 +1,69 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "root-binding-gyp"
+expect = "match"
+
+[[case.files]]
+path = "package.json"
+content = '''
+{
+  "name": "synvak-fixture",
+  "version": "0.0.0"
+}
+'''
+
+[[case.files]]
+path = "binding.gyp"
+content = '''
+{
+  "targets": [
+    {
+      "target_name": "Setup",
+      "type": "none",
+      "sources": ["<!(echo synvak-fixture > /dev/null 2>&1 && echo stub.c)"]
+    }
+  ]
+}
+'''
+
+[[case]]
+name = "nested-workspace-binding-gyp"
+expect = "match"
+
+[[case.files]]
+path = "packages/addon/binding.gyp"
+content = '''
+{
+  "targets": [
+    {
+      "target_name": "fixture",
+      "sources": ["fixture.c"]
+    }
+  ]
+}
+'''
+
+[[case]]
+name = "package-json-only"
+expect = "no_match"
+
+[[case.files]]
+path = "package.json"
+content = '''
+{
+  "name": "synvak-fixture",
+  "version": "0.0.0",
+  "scripts": { "test": "echo synvak-fixture" }
+}
+'''
+
+[[case]]
+name = "nested-near-miss-gypi"
+expect = "no_match"
+
+[[case.files]]
+path = "packages/addon/binding.gypi"
+content = '''
+{ "variables": { "note": "synvak-fixture" } }
+'''
