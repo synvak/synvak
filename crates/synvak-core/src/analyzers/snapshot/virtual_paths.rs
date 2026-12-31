@@ -46,6 +46,10 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
         resolve_budget: &mut ResolveBudget,
     ) -> ProjectedCatalog<'db> {
         let mut out = ProjectedCatalog::default();
+        #[cfg(test)]
+        {
+            resolve_budget.projection.invocations += 1;
+        }
         let has_symlinks = self
             .walk
             .entries
@@ -113,6 +117,11 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 matched,
             })
             .collect();
+        #[cfg(test)]
+        {
+            resolve_budget.projection.retained +=
+                u64::try_from(out.paths.len()).unwrap_or(u64::MAX);
+        }
         out
     }
 
@@ -154,6 +163,10 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                     return;
                 }
                 *projected_remaining -= 1;
+                #[cfg(test)]
+                {
+                    resolve_budget.projection.visited += 1;
+                }
 
                 let rest = &sub_path[target_prefix.len()..];
                 let mut vbytes =
