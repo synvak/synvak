@@ -39,6 +39,66 @@ content = '''
 '''
 
 [[case]]
+name = "prompt-hook-without-command"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "synvak-fixture"
+          }
+        ]
+      }
+    ]
+  }
+}
+'''
+
+[[case]]
+name = "project-local-command-hook"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.local.json"
+content = '''
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo synvak-fixture"
+          }
+        ]
+      }
+    ]
+  }
+}
+'''
+
+[[case]]
+name = "project-local-settings-without-hooks"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.local.json"
+content = '''
+{
+  "permissions": {
+    "allow": ["Read"]
+  }
+}
+'''
+
+[[case]]
 name = "modified-session-start-hook"
 expect = "match"
 
