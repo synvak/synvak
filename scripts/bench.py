@@ -4,9 +4,9 @@
 Methodology (see docs/calibration/benchmark-design.md): warmup runs, >=7
 measured repetitions, median/MAD/p95 with Tukey outlier *warnings* (never
 silent drops), interleaved A/B against a baseline binary (RMIT, seeded),
-child peak RSS via wait4/ru_maxrss (exact only above the recording-harness
-RSS floor; an upper bound at or below that floor, flagged per run via
-rss_exact), output SHA-256 determinism check,
+child peak RSS via wait4/ru_maxrss (exact only clearly above the
+recording-harness RSS floor plus a 10% margin; an upper bound near or
+below it, flagged per run via rss_exact), output SHA-256 determinism check,
 and finding counts split so SVK9xxx incomplete-analysis findings can never
 inflate true detections. Wall-clock deltas on shared CI runners are
 informational only (ADR-0008 §3); pass --fail-on-budget to gate on the
@@ -248,7 +248,11 @@ def run_once(
         "system_ms": round(usage.ru_stime * 1000, 3),
         "rss_kib": int(rss),
         "rss_floor_kib": floor_kib,
-        "rss_exact": int(rss) > floor_kib,
+        # Exact only when clearly above the harness floor: the floor is
+        # sampled before Popen, whose own allocations can lift the peak
+        # the child inherits by a few percent. Within the margin the
+        # reported value is treated as an upper bound.
+        "rss_exact": int(rss) > floor_kib + max(1024, floor_kib // 10),
         "exit_code": proc.returncode,
         "timeout": timed_out,
         "stderr": stderr_text.strip()[:500],
