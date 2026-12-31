@@ -1,7 +1,7 @@
 //! Algebraic determinism and fail-closed property tests (ADR-0006 §3.1).
 //!
-//! Covers the six properties applicable in v0.1 (the seventh, ignore
-//! antisymmetry, enters with D1 in v0.3):
+//! Covers the properties currently enforced below; ignore antisymmetry is
+//! still pending and tracked in `docs/roadmap.md` (step 0.6-A1):
 //! 1. Identity: `diff(T, T) == ∅`.
 //! 2. Unification: `audit(T) == diff(∅, T)`.
 //! 3. Input permutation invariance: `f(perm(X)) == f(X)`.
