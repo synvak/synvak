@@ -86,11 +86,11 @@ Many developer tools run code from files inside a repository with no explicit co
 
 Download the archive for your platform from the [latest GitHub Release](https://github.com/synvak/synvak/releases/latest):
 
-- Linux: `synvak-v0.2.0-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.2.0-aarch64-unknown-linux-musl.tar.gz`
-- macOS: `synvak-v0.2.0-x86_64-apple-darwin.tar.gz`, `synvak-v0.2.0-aarch64-apple-darwin.tar.gz`
-- Windows: `synvak-v0.2.0-x86_64-pc-windows-msvc.zip`
+- Linux: `synvak-v0.2.1-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.2.1-aarch64-unknown-linux-musl.tar.gz`
+- macOS: `synvak-v0.2.1-x86_64-apple-darwin.tar.gz`, `synvak-v0.2.1-aarch64-apple-darwin.tar.gz`
+- Windows: `synvak-v0.2.1-x86_64-pc-windows-msvc.zip`
 
-Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.2.0.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
+Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.2.1.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
 
 Verify checksums:
 
@@ -101,7 +101,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 Verify SLSA build provenance with the GitHub CLI:
 
 ```sh
-gh attestation verify synvak-v0.2.0-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
+gh attestation verify synvak-v0.2.1-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
 ```
 
 ### Build from source
@@ -137,8 +137,8 @@ Commands:
   help                  Print this help
   version               Print the version
 
-Revisions are full object ids or exact reference names (HEAD, main,
-v1.0, refs/heads/main).
+Revisions accept a full object id, a reference name (HEAD, main, v1.0,
+refs/heads/main), or ancestor suffixes ~N and ^N (HEAD~1, HEAD^).
 
 Options:
   --format <text|json>  Output format on stdout (default: text)
@@ -151,6 +151,7 @@ Options:
   --color <WHEN>        Color text output: never, auto, always
                         (default: auto; NO_COLOR disables auto)
   --repo <PATH>         Repository to analyze (default: .)
+                        Parent folders are searched for .git
   -h, --help            Print this help
   -V, --version         Print the version
 
@@ -282,7 +283,7 @@ Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs
 
 ## What synvak detects
 
-`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, and the `agent.cursor.*` and `agent.gemini.*` entries are new in `v0.2.0`.
+`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, the `agent.gemini.*` entries, and `agent.cursor.hooks` and `agent.cursor.mcp-servers` are new in `v0.2.0`; `agent.cursor.worktrees` and `pkg.npm.binding-gyp` are new in `v0.2.1`.
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 
@@ -304,7 +305,7 @@ Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or re
 
 An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 
-The database has **25 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+The database has **26 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
 
 | Category | Entries |
 | --- | --- |

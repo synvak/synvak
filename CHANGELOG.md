@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [0.2.1] - 2026-12-31
+
+Fixes CLI repository discovery and revision handling, reports new npm and Cursor launchers, and reduces false positives in `.gitattributes` and unchanged JSON launcher diffs.
+
+> **Upgrading can change a CI result.** With `--fail-on`, `binding.gyp` (`pkg.npm.binding-gyp`, `medium`) and `.cursor/worktrees.json` (`agent.cursor.worktrees`, `critical`) are new findings. Claude Code hooks in `.claude/settings.json` and `.claude/settings.local.json` are now `critical` because Cursor runs them by default. An abandoned script-reference analysis (X25) now reports the highest severity of all matching entries.
+
+### Added
+
+- `pkg.npm.binding-gyp` (`medium`): a `binding.gyp` makes npm run `node-gyp rebuild` during install, and gyp runs `<!(...)`/`<!@(...)` command expansions (#120). The presence match cannot observe `gypfile: false` or explicit `install`/`preinstall` scripts.
+- `agent.cursor.worktrees` (`critical`): `.cursor/worktrees.json` defines `setup-worktree`, `setup-worktree-unix`, or `setup-worktree-windows` shell commands or script paths that Cursor/Grok Build runs when it creates a worktree (#122).
+- `diff` explains findings in changed JSON/JSONC launcher files when the matched command is unchanged: the message says `the launcher command is the same; other fields changed` and the changed top-level field names appear in `snippet` (#123).
+- `scripts/noise-gate.py --release-latency` adds an opt-in strict latency verdict for typical diffs (at most 50 changed paths and 5 MiB; hard limit 1000 ms, soft target 200 ms) (#117).
+
+### Changed
+
+- Cursor is a second tool on `agent.claude.hooks`: Cursor loads `.claude/settings.json` and `.claude/settings.local.json` hooks by default and ships with workspace trust off, so matching Claude Code hooks are now `critical` (#121). The Cursor tool for `ide.vscode.tasks-folder-open` is not included yet (deferred in #121).
+- The CLI finds the repository root from a subfolder; outside a repository it prints `synvak: not a git repository` and exits `2`, and bare repositories still work (#124).
+- Revisions accept ancestor suffixes `~N` and `^N` (for example `HEAD~1`, `HEAD^`, and merge parents) without invoking host `git`; malformed or missing parents exit `2` (#124).
+- Writing to a closed stdout pipe (`| head`) no longer prints an error or changes the exit code; other output write errors still exit `3` (#124).
+- The noise gate validates report shape and binds each incident expectation to concrete findings, rejecting malformed reports and unrelated findings that only matched a signal, entry, or global severity separately (#116).
+- `diff` separates tree identity from revision labels: distinct labels sharing a tree are analyzed normally (loading base `synvak.toml`, warnings, and fail-closed findings), while distinct tree ids with the same label are rejected (#118; test expectation updated in #127).
+- Internal tests count tree size probes, blob reads, and symlink projection work per side through the engine (#128).
+
+### Fixed
+
+- JSONC duplicate keys are recorded in source order across nested objects, so retention at the 65-entry cap keeps the earliest duplicates (#115).
+- Abandoning an X25 config (extraction/token/work/node budgets, resolution overflow, or a gitlink) preserves the highest severity of all script-capable entries matching that path instead of the entry currently processed (#119).
+- A9 baseline subtraction compares `.gitattributes` rules with the trailing lines touching the same attribute property, so an unrelated earlier edit no longer re-reports unchanged rules; macro tails still require equal macros (#125).
+
 ## [0.2.0] - 2026-12-25
 
 Detects the Gemini CLI and Cursor launchers in project settings, among them files that 2026 campaigns committed into repositories, adds a per-repository policy file (`synvak.toml`) read only from `BASE`, and reports `.gitattributes` rules that hide changes from review.
