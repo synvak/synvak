@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,22 @@ class LauncherHardeningTest(unittest.TestCase):
                 [str(target)], 10.0, launcher=bench.build_launcher())
             self.assertEqual(sample["exit_code"], 127)
             self.assertEqual(data, b"")
+
+    def _metrics_sample(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "m").write_bytes(raw)
+            fake = self._script(tmp, "l", f'#!/bin/sh\ncat {tmp}/m > "$BENCH_METRICS"\n')
+            return bench.run_once(["/bin/true"], 10.0, launcher=fake)[0]
+
+    def test_non_ascii_digits_fall_back(self):
+        sample = self._metrics_sample("\u00b2 1 1 0\n".encode())
+        self.assertEqual(sample["rss_mode"], "wait4-floor")
+
+    def test_darwin_byte_units_stay_exact(self):
+        with mock.patch.object(bench.sys, "platform", "darwin"):
+            sample = self._metrics_sample(b"41943040 2000 1000 0\n")
+        self.assertEqual(sample["rss_mode"], "launcher")
+        self.assertEqual(sample["rss_kib"], 40960)
 
     def test_interrupt_kills_child(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -255,6 +272,15 @@ class RunOnceTimeoutTest(unittest.TestCase):
                 time.sleep(0.05)
             else:
                 self.fail(f"grandchild {grandchild} survived the timeout kill")
+
+    def test_sigterm_handler_raises_system_exit(self):
+        previous = bench.install_sigterm_handler()
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                os.kill(os.getpid(), signal.SIGTERM)
+            self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, previous or signal.SIG_DFL)
 
     def test_fast_child_is_not_timed_out(self):
         if not hasattr(os, "wait4"):

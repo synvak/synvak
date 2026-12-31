@@ -399,9 +399,13 @@ def run_once(
     if launcher is not None and holder.get("metrics"):
         fields = holder["metrics"].split()
         parsed: list[int] = []
-        if len(fields) == 4 and all(f.isdigit() and len(f) <= 12 for f in fields):
+        if len(fields) == 4 and all(
+            f.isascii() and f.isdigit() and len(f) <= 12 for f in fields
+        ):
             parsed = [int(f) for f in fields]
-        if parsed and parsed[0] <= 16 * 1024 * 1024 and parsed[1] <= 10**15 and parsed[2] <= 10**15:
+        # ru_maxrss units are KiB on Linux but bytes on macOS; cap in KiB.
+        rss_kib_cap = parsed[0] // 1024 if sys.platform == "darwin" and parsed else (parsed[0] if parsed else 0)
+        if parsed and rss_kib_cap <= 16 * 1024 * 1024 and parsed[1] <= 10**15 and parsed[2] <= 10**15:
             rss, user_us, system_us = parsed[0], parsed[1], parsed[2]
             user_ms = user_us / 1000.0
             system_ms = system_us / 1000.0
@@ -482,6 +486,22 @@ def report_out_error(path: str) -> str | None:
     return None
 
 
+def install_sigterm_handler() -> Any:
+    """Route SIGTERM through cleanup (kill+reap in run_once, atexit dirs).
+
+    Python's default SIGTERM action skips both except-blocks and atexit,
+    orphaning a session-detached child. Raising SystemExit unwinds through
+    run_once's BaseException cleanup first. Returns the previous handler.
+    """
+    def _handler(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    try:
+        return signal.signal(signal.SIGTERM, _handler)
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("--binary", help="candidate synvak binary (default: target/release)")
@@ -507,6 +527,7 @@ def main() -> int:
     )
     parser.add_argument("--report-out", help="write the JSON report to this path")
     args = parser.parse_args()
+    install_sigterm_handler()
     if args.runs < 1 or args.warmup < 0:
         parser.error("--runs must be >= 1 and --warmup >= 0")
     if not math.isfinite(args.timeout_seconds) or not 0 < args.timeout_seconds <= 86400:
