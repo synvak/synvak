@@ -39,38 +39,107 @@ fn attr_names(label: &str) -> &'static [&'static [u8]] {
     }
 }
 
-/// Per-document index answering "can a later line override rule `i`?".
-struct OverrideIndex<'a> {
-    last_mention: BTreeMap<&'a [u8], usize>,
-    last_macro_use: Option<usize>,
+/// Whether a rule line uses a macro: the built-in `binary` or a root macro.
+fn uses_macro(line: &GitAttrRule, macro_names: &BTreeSet<Vec<u8>>) -> bool {
+    line.attrs
+        .iter()
+        .any(|a| a.name == b"binary" || macro_names.contains(&a.name))
 }
 
-impl<'a> OverrideIndex<'a> {
-    fn new(doc: &'a GitAttributesDoc, macro_names: &BTreeSet<Vec<u8>>) -> Self {
-        let mut last_mention = BTreeMap::new();
-        let mut last_macro_use = None;
-        // `[attr]` lines never apply to paths themselves; their uses are tracked below.
-        for (i, rule) in doc.rules.iter().enumerate().filter(|(_, r)| !r.is_macro) {
-            for attr in &rule.attrs {
-                last_mention.insert(attr.name.as_slice(), i);
-                if attr.name == b"binary" || macro_names.contains(&attr.name) {
-                    last_macro_use = Some(i);
-                }
-            }
-        }
+/// Whether `line` can affect attribute `names`: it names one directly or uses a
+/// macro that may expand to one.
+fn touches(line: &GitAttrRule, names: &[&[u8]], macro_names: &BTreeSet<Vec<u8>>) -> bool {
+    uses_macro(line, macro_names)
+        || names
+            .iter()
+            .any(|n| line.attrs.iter().any(|a| a.name.as_slice() == *n))
+}
+
+/// Trailing same-property lines after every rule, compared from the end.
+struct TailTable {
+    head_count: Vec<u32>,
+    head_macro: Vec<bool>,
+    base_count: Vec<u32>,
+    common: u32,
+}
+
+impl TailTable {
+    fn build(
+        head_doc: &GitAttributesDoc,
+        base: &BaseSide<'_>,
+        names: &[&[u8]],
+        ctx: &Ctx<'_>,
+    ) -> Self {
+        let (head_count, head_macro) = suffix_counts(head_doc, names, ctx);
+        let (base_count, _) = suffix_counts(base.doc, names, ctx);
+        let common = common_suffix(head_doc, base.doc, names, ctx);
         Self {
-            last_mention,
-            last_macro_use,
+            head_count,
+            head_macro,
+            base_count,
+            common,
         }
     }
 
-    /// Conservative: any later line naming one of `names`, or using any macro, may override.
-    fn may_override_after(&self, index: usize, names: &[&[u8]]) -> bool {
-        self.last_macro_use.is_some_and(|m| m > index)
-            || names
-                .iter()
-                .any(|n| self.last_mention.get(n).is_some_and(|&m| m > index))
+    fn equal_tail(&self, head_index: usize, base_index: usize, macros_equal: bool) -> bool {
+        let (Some(&head_n), Some(&base_n)) = (
+            self.head_count.get(head_index),
+            self.base_count.get(base_index),
+        ) else {
+            return false;
+        };
+        if head_n != base_n || head_n > self.common {
+            return false;
+        }
+        // A changed macro can silently change what a macro-using trailing line means.
+        macros_equal || !self.head_macro.get(head_index).copied().unwrap_or(true)
     }
+}
+
+/// For each rule index: how many later lines touch `names`, and whether one uses a macro.
+fn suffix_counts(doc: &GitAttributesDoc, names: &[&[u8]], ctx: &Ctx<'_>) -> (Vec<u32>, Vec<bool>) {
+    let n = doc.rules.len();
+    let mut count = vec![0u32; n];
+    let mut has_macro = vec![false; n];
+    let mut seen = 0u32;
+    let mut macro_seen = false;
+    for i in (0..n).rev() {
+        count[i] = seen;
+        has_macro[i] = macro_seen;
+        let rule = &doc.rules[i];
+        if rule.is_macro {
+            continue;
+        }
+        if touches(rule, names, ctx.macro_names) {
+            seen = seen.saturating_add(1);
+            macro_seen |= uses_macro(rule, ctx.macro_names);
+        }
+    }
+    (count, has_macro)
+}
+
+/// Length of the shared reversed sequence of same-property lines.
+fn common_suffix(
+    head_doc: &GitAttributesDoc,
+    base_doc: &GitAttributesDoc,
+    names: &[&[u8]],
+    ctx: &Ctx<'_>,
+) -> u32 {
+    let head = head_doc
+        .rules
+        .iter()
+        .rev()
+        .filter(|r| !r.is_macro && touches(r, names, ctx.macro_names));
+    let base = base_doc
+        .rules
+        .iter()
+        .rev()
+        .filter(|r| !r.is_macro && touches(r, names, ctx.macro_names));
+    let common = head
+        .zip(base)
+        .take_while(|(h, b)| line_identical(h, b))
+        .count();
+    u32::try_from(common).unwrap_or(u32::MAX)
 }
 
 /// Inputs shared by every file pair in one run.
@@ -96,7 +165,6 @@ pub(super) fn compute_outcome(
     // Deeper `.gitattributes` files take precedence, so any change below this
     // directory can re-activate or mask a rule that textually did not change.
     let base = base.filter(|_| !dirty_descendants);
-    let head_index = OverrideIndex::new(head_doc, ctx.macro_names);
     let base_state = base.map(|b| {
         let mut map: BTreeMap<RuleKey<'_>, (Severity, usize)> = BTreeMap::new();
         for r in b.rules {
@@ -107,14 +175,15 @@ pub(super) fn compute_outcome(
                 *slot = (r.severity, r.index as usize);
             }
         }
-        (b, OverrideIndex::new(b.doc, ctx.macro_names), map)
+        (b, map)
     });
+    let mut tails: BTreeMap<&'static [&'static [u8]], TailTable> = BTreeMap::new();
 
     let mut out = Vec::new();
     let mut over_budget = false;
     for rule in head_rules {
-        if let Some((b, base_index, map)) = &base_state
-            && is_unchanged(rule, head_doc, &head_index, b, base_index, map, ctx)
+        if let Some((b, map)) = &base_state
+            && is_unchanged(rule, head_doc, b, map, &mut tails, ctx)
         {
             continue;
         }
@@ -133,10 +202,9 @@ pub(super) fn compute_outcome(
 fn is_unchanged(
     rule: &DangerousRule,
     head_doc: &GitAttributesDoc,
-    head_index: &OverrideIndex<'_>,
     base: &BaseSide<'_>,
-    base_index: &OverrideIndex<'_>,
     map: &BTreeMap<RuleKey<'_>, (Severity, usize)>,
+    tails: &mut BTreeMap<&'static [&'static [u8]], TailTable>,
     ctx: &Ctx<'_>,
 ) -> bool {
     let key = (
@@ -148,21 +216,27 @@ fn is_unchanged(
     let Some(&(base_sev, base_idx)) = map.get(&key) else {
         return false;
     };
+    let names = attr_names(rule.attr);
+    if base_sev < rule.severity || names.is_empty() {
+        return false;
+    }
     let (Some(head_line), Some(base_line)) = (
         head_doc.rules.get(rule.index as usize),
         base.doc.rules.get(base_idx),
     ) else {
         return false;
     };
-    let names = attr_names(rule.attr);
-    base_sev >= rule.severity
-        && !names.is_empty()
-        && line_identical(head_line, base_line)
-        // A changed macro can silently change what a macro-using line means.
-        && (ctx.macros_equal
-            || !head_line.attrs.iter().any(|a| ctx.macro_names.contains(&a.name)))
-        && !head_index.may_override_after(rule.index as usize, names)
-        && !base_index.may_override_after(base_idx, names)
+    if !line_identical(head_line, base_line) {
+        return false;
+    }
+    // A changed macro can silently change what a macro-using line means.
+    if !ctx.macros_equal && uses_macro(head_line, ctx.macro_names) {
+        return false;
+    }
+    let table = tails
+        .entry(names)
+        .or_insert_with(|| TailTable::build(head_doc, base, names, ctx));
+    table.equal_tail(rule.index as usize, base_idx, ctx.macros_equal)
 }
 
 /// Strict ancestor directories (including the root `b""`) of every non-root
