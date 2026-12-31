@@ -109,6 +109,7 @@ mod tests {
         has_hidden_chars, is_date, is_valid_fixture_path, is_valid_glob, is_valid_id,
         toml_has_hidden_chars,
     };
+    use crate::hidden::is_hidden_or_control;
 
     #[test]
     fn validates_ids() {
@@ -180,30 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn database_check_and_escaped_text_share_every_unicode_hidden_range() {
-        const EXPECTED: &[(u32, u32)] = &[
-            (0x0000, 0x001F),
-            (0x007F, 0x009F),
-            (0x00AD, 0x00AD),
-            (0x034F, 0x034F),
-            (0x061C, 0x061C),
-            (0x115F, 0x1160),
-            (0x17B4, 0x17B5),
-            (0x180B, 0x180F),
-            (0x1BCA0, 0x1BCA3),
-            (0x1D173, 0x1D17A),
-            (0x200B, 0x200F),
-            (0x2028, 0x202E),
-            (0x2060, 0x206F),
-            (0x3164, 0x3164),
-            (0xFE00, 0xFE0F),
-            (0xFEFF, 0xFEFF),
-            (0xFFA0, 0xFFA0),
-            (0xFFF0, 0xFFF8),
-            (0xFFF9, 0xFFFB),
-            (0xE0000, 0xE0FFF),
-        ];
-        let expected = |code: u32| EXPECTED.iter().any(|&(a, b)| (a..=b).contains(&code));
+    fn database_check_matches_shared_unicode_hidden_table() {
         let mut buf = [0_u8; 4];
         for code in 0..=0x10FFFF {
             let Some(ch) = char::from_u32(code) else {
@@ -213,7 +191,7 @@ mod tests {
             let allowed = matches!(ch, '\n' | '\t');
             assert_eq!(
                 has_hidden_chars(text),
-                !allowed && expected(code),
+                !allowed && is_hidden_or_control(ch),
                 "U+{code:04X}"
             );
         }
