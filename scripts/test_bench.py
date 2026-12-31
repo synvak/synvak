@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Unit tests for bench.py pure statistics/parsing helpers (stdlib only)."""
 
-import importlib.util
-import json
 import contextlib
+import importlib.util
 import io
+import json
 import os
+import shutil
 import subprocess
-from unittest import mock
 import sys
 import tempfile
 import time
 import types
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -90,6 +89,20 @@ class Wait4SupportTest(unittest.TestCase):
         self.assertEqual(bench.wait4_supported(), hasattr(os, "wait4"))
 
 
+class ExactLauncherTest(unittest.TestCase):
+    def test_launcher_reports_child_rss_below_harness_ballast(self):
+        if not hasattr(os, "wait4") or shutil.which("cc") is None:
+            self.skipTest("needs wait4 and a C compiler")
+        ballast = bytearray(200 << 20)
+        launcher = bench.build_launcher()
+        sample, _ = bench.run_once(["/bin/true"], timeout_s=10.0, launcher=launcher)
+        self.assertEqual(sample["rss_mode"], "launcher")
+        self.assertTrue(sample["rss_exact"])
+        self.assertEqual(sample["exit_code"], 0)
+        self.assertLess(sample["rss_kib"], 50 * 1024)
+        self.assertEqual(len(ballast), 200 << 20)
+
+
 class LaunchFailureTest(unittest.TestCase):
     def _main(self, body: str, *extra: str) -> int:
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,6 +163,26 @@ class RunOnceTimeoutTest(unittest.TestCase):
         for _ in range(50):
             sample, _ = bench.run_once(["/bin/true"], timeout_s=0.001)
             self.assertIn(sample["exit_code"], (0, -9))
+
+    def test_timeout_kills_whole_process_group(self):
+        if not hasattr(os, "wait4"):
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            script = Path(tmp) / "wrapper"
+            script.write_text(f"#!/bin/sh\nsleep 30 & echo $! > {pid_file}\nwait\n")
+            script.chmod(0o755)
+            sample, _ = bench.run_once([str(script)], timeout_s=0.3)
+            self.assertTrue(sample["timeout"])
+            grandchild = int(pid_file.read_text().strip())
+            for _ in range(40):
+                try:
+                    os.kill(grandchild, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail(f"grandchild {grandchild} survived the timeout kill")
 
     def test_fast_child_is_not_timed_out(self):
         if not hasattr(os, "wait4"):

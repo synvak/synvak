@@ -24,12 +24,14 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import math
 import os
 import platform
 import random
+import shutil
 import signal
 import statistics
 import subprocess
@@ -46,6 +48,73 @@ except ImportError:  # Windows: wait4 is unavailable, but module must import.
     resource = None  # type: ignore[assignment]
 
 Z_95 = 1.959963984540054  # standard normal 97.5th percentile
+
+# Tiny native launcher used by --exact-rss: it forks/execs the target so the
+# reported ru_maxrss is the target's own (plus ~2MiB of launcher), escaping
+# the Python harness peak that fork inherits. Writes "maxrssKiB? user_us
+# system_us status" (ru_maxrss in OS units) to $BENCH_METRICS and exits with
+# the child's exit code (128+signal when killed).
+LAUNCHER_C = r'''
+#define _DEFAULT_SOURCE 1
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc < 3 || strcmp(argv[1], "--") != 0) return 127;
+    pid_t pid = fork();
+    if (pid == 0) {
+        execvp(argv[2], &argv[2]);
+        perror("execvp");
+        _exit(127);
+    }
+    if (pid < 0) return 127;
+    int status = 0;
+    struct rusage ru;
+    if (wait4(pid, &status, 0, &ru) < 0) return 127;
+    const char *path = getenv("BENCH_METRICS");
+    if (path) {
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fprintf(f, "%ld %lld %lld %d\n", (long)ru.ru_maxrss,
+                    (long long)ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec,
+                    (long long)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec,
+                    status);
+            fclose(f);
+        }
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 127;
+}
+'''
+
+_LAUNCHER_CACHE: Path | None = None
+
+
+def build_launcher() -> Path:
+    """Compile the exact-rss launcher once per process; RuntimeError if no cc."""
+    global _LAUNCHER_CACHE
+    if _LAUNCHER_CACHE is not None:
+        return _LAUNCHER_CACHE
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        raise RuntimeError("no C compiler (cc/gcc/clang) found for --exact-rss launcher")
+    workdir = Path(tempfile.mkdtemp(prefix="synvak-launcher-"))
+    source = workdir / "launcher.c"
+    binary = workdir / "launcher"
+    source.write_text(LAUNCHER_C, encoding="utf-8")
+    result = subprocess.run(
+        [cc, "-O2", "-std=c11", str(source), "-o", str(binary)],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"launcher compile failed: {result.stderr.strip()[:500]}")
+    _LAUNCHER_CACHE = binary
+    atexit.register(shutil.rmtree, workdir, ignore_errors=True)
+    return binary
 
 
 def _stats(values: list[float], *, integer: bool = False) -> dict[str, Any]:
@@ -215,14 +284,15 @@ def build_argv(binary: Path, mode: str, repo: str, base: str, head: str) -> list
 
 
 def run_once(
-    argv: list[str], timeout_s: float = 300.0
+    argv: list[str], timeout_s: float = 300.0, launcher: Path | None = None
 ) -> tuple[dict[str, Any], bytes]:
     """Run once with a hard timeout; return sample metrics and stdout bytes.
 
     A watcher thread only *observes* exit via waitid(WNOWAIT); this thread
     is the sole owner of kill+wait4, so no reap race can deadlock or crash
-    the harness. The timeout kills the direct child only — grandchildren
-    of wrapper scripts may survive. A timed-out sample is marked as such
+    the harness. The timeout kills the child's whole process group
+    (start_new_session), so grandchildren of wrapper scripts die too.
+    A timed-out sample is marked as such
     and measure_binary checks the timeout flag before the exit code, so
     even a boundary exit_code=0 is treated as a timeout error. A launch
     failure (bad format, missing interpreter) yields exit code 127 with
@@ -237,12 +307,21 @@ def run_once(
     timed_out = False
     with tempfile.TemporaryDirectory(prefix="synvak-bench-") as tmp:
         out_path, err_path = Path(tmp) / "out", Path(tmp) / "err"
+        metrics_path = Path(tmp) / "metrics.txt"
         holder: dict[str, Any] = {}
         proc: subprocess.Popen[bytes] | None = None
+        env_run = child_env()
+        argv_run = argv
+        if launcher is not None:
+            env_run["BENCH_METRICS"] = str(metrics_path)
+            argv_run = [str(launcher), "--", *argv]
         with out_path.open("wb") as out, err_path.open("wb") as err:
             start = time.perf_counter_ns()
             try:
-                proc = subprocess.Popen(argv, stdout=out, stderr=err, env=child_env())
+                proc = subprocess.Popen(
+                    argv_run, stdout=out, stderr=err, env=env_run,
+                    start_new_session=True,
+                )
             except OSError as exc:
                 launch_error = str(exc)
             if proc is not None:
@@ -260,9 +339,12 @@ def run_once(
                 timed_out = not exited.wait(timeout_s)
                 if timed_out:
                     try:
-                        os.kill(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass  # exited between the timeout and the kill
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        try:
+                            os.kill(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass  # exited between the timeout and the kill
                 _, status, usage = os.wait4(proc.pid, 0)
                 holder["status"] = status
                 holder["usage"] = usage
@@ -271,6 +353,8 @@ def run_once(
             wall_ms = (time.perf_counter_ns() - start) / 1_000_000.0
         data = out_path.read_bytes() if proc is not None else b""
         stderr_text = err_path.read_bytes()[:65_536].decode(errors="replace")
+        if launcher is not None and metrics_path.is_file():
+            holder["metrics"] = metrics_path.read_text(encoding="utf-8")
     if proc is None:
         return (
             {
@@ -282,25 +366,43 @@ def run_once(
                 "rss_exact": False,
                 "exit_code": 127,
                 "timeout": False,
+                "rss_mode": "wait4-floor",
                 "stderr": launch_error[:500],
             },
             b"",
         )
     usage = holder["usage"]
     rss = usage.ru_maxrss
+    user_ms = usage.ru_utime * 1000
+    system_ms = usage.ru_stime * 1000
+    rss_mode = "wait4-floor"
+    exact_rss = False
+    if launcher is not None and holder.get("metrics"):
+        fields = holder["metrics"].split()
+        try:
+            parsed = [int(f) for f in fields[:3]] if len(fields) >= 3 else []
+        except ValueError:
+            parsed = []
+        if parsed:
+            rss, user_us, system_us = parsed
+            user_ms = user_us / 1000.0
+            system_ms = system_us / 1000.0
+            rss_mode = "launcher"
+            exact_rss = True
     if sys.platform == "darwin":  # macOS reports bytes; Linux reports KiB.
         rss //= 1024
     sample = {
         "wall_ms": round(wall_ms, 3),
-        "user_ms": round(usage.ru_utime * 1000, 3),
-        "system_ms": round(usage.ru_stime * 1000, 3),
+        "user_ms": round(user_ms, 3),
+        "system_ms": round(system_ms, 3),
         "rss_kib": int(rss),
-        "rss_floor_kib": floor_kib,
+        "rss_mode": rss_mode,
+        "rss_floor_kib": 0 if exact_rss else floor_kib,
         # Exact only when clearly above the harness floor: the floor is
         # sampled before Popen, whose own allocations can lift the peak
         # the child inherits by a few percent. Within the margin the
         # reported value is treated as an upper bound.
-        "rss_exact": int(rss) > floor_kib + max(1024, floor_kib // 10),
+        "rss_exact": exact_rss or int(rss) > floor_kib + max(1024, floor_kib // 10),
         "exit_code": proc.returncode,
         "timeout": timed_out,
         "stderr": stderr_text.strip()[:500],
@@ -318,7 +420,9 @@ def measure_binary(
     errors: list[str] = []
     hashes: set[str] = set()
     for _ in range(count):
-        sample, data = run_once(argv, args.timeout_seconds)
+        sample, data = run_once(
+            argv, args.timeout_seconds, launcher=getattr(args, "launcher_path", None)
+        )
         if sample.get("timeout"):
             errors.append(
                 f"{label}: timed out after {args.timeout_seconds}s: {sample['stderr']}"
@@ -378,6 +482,11 @@ def main() -> int:
     parser.add_argument("--max-wall-ms", type=float, help="informational unless --fail-on-budget")
     parser.add_argument("--max-rss-mib", type=float, help="informational unless --fail-on-budget")
     parser.add_argument("--fail-on-budget", action="store_true")
+    parser.add_argument(
+        "--exact-rss", action="store_true",
+        help="compile and use the tiny C launcher so peak RSS is the child's "
+             "own (plus ~2MiB launcher) instead of the harness floor",
+    )
     parser.add_argument("--report-out", help="write the JSON report to this path")
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
@@ -402,6 +511,15 @@ def main() -> int:
         if report_error is not None:
             print(f"ERROR: {report_error}", file=sys.stderr)
             return 2
+
+    launcher_path: Path | None = None
+    if args.exact_rss:
+        try:
+            launcher_path = build_launcher()
+        except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+            print(f"ERROR: cannot build exact-rss launcher: {exc}", file=sys.stderr)
+            return 2
+    args.launcher_path = launcher_path
 
     binaries: dict[str, Path] = {"candidate": candidate}
     if baseline is not None:
@@ -481,7 +599,8 @@ def main() -> int:
         "binaries": {label: binary_info(path) for label, path in binaries.items()},
         "scenario": {"repo": args.repo, "mode": args.mode, "base": args.base,
                      "head": args.head, "runs": args.runs, "warmup": args.warmup,
-                     "seed": args.seed, "timeout_seconds": args.timeout_seconds},
+                     "seed": args.seed, "timeout_seconds": args.timeout_seconds,
+                     "exact_rss": args.exact_rss},
         "results": sections,
         "comparison": comparison,
         "budgets": {"max_wall_ms": args.max_wall_ms, "max_rss_mib": args.max_rss_mib,
