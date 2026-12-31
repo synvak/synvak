@@ -69,11 +69,9 @@ fn run_analyzers_inner<S: TreeStore>(
         None => sink.insert_prioritized(head_analysis.findings),
         Some(bs) => {
             let base_analysis =
-            let base_analysis =
                 analyze_snapshot_with_cache(store, bs, db, base_cache, base_resolve)?;
             {
-                let mut launcher =
-                    Launcher::new(store, bs, head_snap, db, head_cache, base_cache);
+                let mut launcher = Launcher::new(store, bs, head_snap, db, head_cache, base_cache);
                 for f in head_analysis.findings {
                     if FindingSink::is_truncation_sentinel(&f) {
                         sink.mark_truncated(f.severity);
