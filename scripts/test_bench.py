@@ -354,6 +354,101 @@ class MainCliTest(unittest.TestCase):
                 self.assertEqual(bench.main(), 2)
 
 
+class EndToEndCliTest(unittest.TestCase):
+    def _fake(self, directory: Path, name: str, log: Path | None = None) -> Path:
+        binary = directory / name
+        report = (
+            '{"findings":[{"signal_id":"SVK1001","db_entry_id":"x"},'
+            '{"signal_id":"SVK9002","db_entry_id":null}],'
+            '"scope":{"files_scanned":3,"files_skipped":1}}'
+        )
+        lines = [
+            "#!/bin/sh",
+            'if [ "$1" = "--version" ]; then echo fake-1.0; exit 0; fi',
+            f'echo "{name}" >> "{log}"' if log is not None else "",
+            f"cat <<'EOF'\n{report}\nEOF",
+        ]
+        binary.write_text("\n".join(line for line in lines if line) + "\n",
+                          encoding="utf-8")
+        binary.chmod(0o755)
+        return binary
+
+    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["bench.py", *argv]), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                code = bench.main()
+            except SystemExit as exc:
+                code = int(exc.code)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_ab_end_to_end_reports_labels_deltas_and_interleaved_order(self):
+        if not bench.wait4_supported():
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "order.log"
+            candidate = self._fake(root, "candidate", log)
+            baseline = self._fake(root, "baseline", log)
+            report_path = root / "report.json"
+            code, _stdout, stderr = self._run([
+                "--binary", str(candidate), "--baseline-binary", str(baseline),
+                "--repo", tmp, "--runs", "3", "--warmup", "0",
+                "--report-out", str(report_path),
+            ])
+            self.assertEqual(code, 0, stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(report["results"]), ["baseline", "candidate"])
+            self.assertIsNotNone(report["comparison"]["wall_ms_median_pct_delta"])
+            self.assertIsNotNone(report["comparison"]["rss_kib_median_pct_delta"])
+            order = log.read_text(encoding="utf-8").split()
+            self.assertEqual(len(order), 6)
+            self.assertEqual(sorted(order), ["baseline"] * 3 + ["candidate"] * 3)
+            for index in range(0, 6, 2):
+                self.assertEqual(sorted(order[index:index + 2]),
+                                 ["baseline", "candidate"])
+
+    def test_fail_on_budget_exit_codes(self):
+        if not bench.wait4_supported():
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._fake(Path(tmp), "fake")
+            passing = self._run([
+                "--binary", str(binary), "--repo", tmp, "--runs", "1",
+                "--warmup", "0", "--max-wall-ms", "60000",
+                "--max-rss-mib", "1024", "--fail-on-budget",
+            ])
+            self.assertEqual(passing[0], 0, passing[2])
+            failing = self._run([
+                "--binary", str(binary), "--repo", tmp, "--runs", "1",
+                "--warmup", "0", "--max-wall-ms", "0", "--max-rss-mib", "0",
+                "--fail-on-budget",
+            ])
+            self.assertEqual(failing[0], 1, failing[2])
+            self.assertIn("BUDGET:", failing[1])
+
+    def test_stdout_summary_surfaces_findings_and_files(self):
+        if not bench.wait4_supported():
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._fake(Path(tmp), "fake")
+            code, stdout, stderr = self._run([
+                "--binary", str(binary), "--repo", tmp, "--runs", "1",
+                "--warmup", "0",
+            ])
+            self.assertEqual(code, 0, stderr)
+            for field in (
+                "findings_total=2",
+                "incomplete_svk9=1",
+                "files_scanned=3",
+                "files_skipped=1",
+                "deterministic_output=True",
+            ):
+                self.assertIn(field, stdout)
+
+
 class WilsonIntervalTest(unittest.TestCase):
     def test_zero_denominator_is_none(self):
         self.assertEqual(bench.wilson_interval(0, 0), (None, None))
@@ -459,6 +554,10 @@ class SyntheticScenarioTest(unittest.TestCase):
         tree = self._tree("symlink")
         self.assertIn("120000 blob", tree.split("linkdir")[0][-80:])
         self.assertIn("\tpayload/.vscode/tasks.json", tree)
+
+    def test_blob_bomb_has_oversized_package_json(self):
+        tree = self._tree("blob-bomb")
+        self.assertIn("\tpackage.json", tree)
 
 
 if __name__ == "__main__":

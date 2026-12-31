@@ -656,6 +656,12 @@ def main() -> int:
               f"p95 {s['wall_ms']['p95']} ms, peak RSS {s['rss_kib']['median']} KiB "
               f"({s['runs']} runs, outliers {s['outliers_wall']})")
         found = section.get("findings")
+        if found is not None:
+            print(f"{label}: findings_total={found.get('findings_total')} "
+                  f"incomplete_svk9={found.get('incomplete_svk9')} "
+                  f"files_scanned={found.get('files_scanned')} "
+                  f"files_skipped={found.get('files_skipped')} "
+                  f"deterministic_output={found.get('deterministic_output')}")
         if found and found.get("deterministic_output") is False:
             print(f"WARNING: {label}: nondeterministic output across runs")
     if comparison:

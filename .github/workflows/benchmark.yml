@@ -7,8 +7,8 @@ name: Benchmarks
 # median/p95 wall time, child peak RSS (wait4 ru_maxrss; reported RSS is
 # max(child, harness at fork), so values at/below the harness floor are
 # upper bounds), output determinism, and finding counts for human triage.
-# Absolute ADR-0008 ceilings are reported against (--max-rss-mib, and
-# --max-wall-ms for diff), not gated on, in this job.
+# Absolute ADR-0008 ceilings are reported against (--max-rss-mib and
+# --max-wall-ms), not gated on, in this job.
 on:
   schedule:
     - cron: "17 3 * * 1"
@@ -97,7 +97,7 @@ jobs:
             repo="$RUNNER_TEMP/synth-$size"
             python3 scripts/make-synthetic-repo.py "$repo" --files "$size"
             bench "audit-uniform-$size" "repo=$repo mode=audit files=$size" \
-              --repo "$repo" --mode audit --max-rss-mib 256
+              --repo "$repo" --mode audit --max-rss-mib 256 --max-wall-ms 10000
             bench "diff-uniform-$size" "repo=$repo mode=diff files=$size" \
               --repo "$repo" --mode diff --max-rss-mib 384 --max-wall-ms 2000
           done
@@ -106,7 +106,9 @@ jobs:
             python3 scripts/make-synthetic-repo.py "$repo" \
               --files 10000 --scenario "$scenario"
             bench "audit-$scenario-10000" "repo=$repo mode=audit files=10000" \
-              --repo "$repo" --mode audit --max-rss-mib 256
+              --repo "$repo" --mode audit --max-rss-mib 256 --max-wall-ms 10000
+            bench "diff-$scenario-10000" "repo=$repo mode=diff files=10000" \
+              --repo "$repo" --mode diff --max-rss-mib 384 --max-wall-ms 2000
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
