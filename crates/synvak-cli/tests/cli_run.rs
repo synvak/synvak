@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use gix::objs::{Kind, Write as _};
 
@@ -12,11 +12,20 @@ const SIG: &str = "A <a@example.invalid> 0 +0000";
 
 struct Repo {
     dir: PathBuf,
+    git_dir: PathBuf,
     repo: gix::Repository,
 }
 
 impl Repo {
     fn new(name: &str) -> Self {
+        Self::init(name, gix::create::Kind::Bare)
+    }
+
+    fn new_worktree(name: &str) -> Self {
+        Self::init(name, gix::create::Kind::WithWorktree)
+    }
+
+    fn init(name: &str, kind: gix::create::Kind) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("cli_run")
             .join(name);
@@ -25,13 +34,14 @@ impl Repo {
         }
         let repo = gix::ThreadSafeRepository::init_opts(
             &dir,
-            gix::create::Kind::Bare,
+            kind,
             gix::create::Options::default(),
             gix::open::Options::isolated(),
         )
         .expect("init")
         .to_thread_local();
-        Self { dir, repo }
+        let git_dir = repo.git_dir().to_path_buf();
+        Self { dir, git_dir, repo }
     }
 
     /// Writes a commit of a flat tree of regular files and points `branch` at it.
@@ -40,6 +50,16 @@ impl Repo {
     }
 
     fn commit_at(&self, branch: &str, files: &[(&str, &[u8])], unix_secs: i64, tz: &str) -> String {
+        let tree = self.flat_tree(files);
+        self.write_commit(branch, &tree, &[], unix_secs, tz)
+    }
+
+    fn commit_child(&self, branch: &str, files: &[(&str, &[u8])], parent: &str) -> String {
+        let tree = self.flat_tree(files);
+        self.write_commit(branch, &tree, &[parent], 0, "+0000")
+    }
+
+    fn flat_tree(&self, files: &[(&str, &[u8])]) -> gix::ObjectId {
         let mut files = files.to_vec();
         files.sort_by_key(|(name, _)| *name);
         let mut tree = Vec::new();
@@ -48,22 +68,68 @@ impl Repo {
             tree.extend_from_slice(format!("100644 {name}\0").as_bytes());
             tree.extend_from_slice(blob.as_bytes());
         }
-        let tree = self
-            .repo
+        self.repo
             .objects
             .write_buf(Kind::Tree, &tree)
-            .expect("tree");
+            .expect("tree")
+    }
+
+    fn write_commit(
+        &self,
+        branch: &str,
+        tree: &gix::ObjectId,
+        parents: &[&str],
+        unix_secs: i64,
+        tz: &str,
+    ) -> String {
         let sig = format!("A <a@example.invalid> {unix_secs} {tz}");
-        let body = format!("tree {tree}\nauthor {SIG}\ncommitter {sig}\n\nc\n");
+        let mut body = format!("tree {tree}\n");
+        for parent in parents {
+            body.push_str(&format!("parent {parent}\n"));
+        }
+        body.push_str(&format!("author {SIG}\ncommitter {sig}\n\nc\n"));
         let commit = self
             .repo
             .objects
             .write_buf(Kind::Commit, body.as_bytes())
             .expect("commit");
-        let path = self.dir.join("refs/heads").join(branch);
+        let path = self.git_dir.join("refs/heads").join(branch);
         fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
         fs::write(path, format!("{commit}\n")).expect("ref");
         commit.to_string()
+    }
+
+    fn set_head(&self, branch: &str) {
+        let path = self.git_dir.join("HEAD");
+        fs::write(path, format!("ref: refs/heads/{branch}\n")).expect("head");
+    }
+
+    fn commit_envrc_dirs(&self, branch: &str, count: usize) -> String {
+        let blob = self
+            .repo
+            .objects
+            .write_buf(Kind::Blob, b"echo synvak-fixture\n")
+            .expect("blob");
+        let mut root = Vec::new();
+        for i in 0..count {
+            let name = format!("d{i:04}");
+            let mut dir = Vec::new();
+            dir.extend_from_slice(b"100644 .envrc\0");
+            dir.extend_from_slice(blob.as_bytes());
+            let dir_tree = self
+                .repo
+                .objects
+                .write_buf(Kind::Tree, &dir)
+                .expect("dir tree");
+            root.extend_from_slice(format!("40000 {name}\0").as_bytes());
+            root.extend_from_slice(dir_tree.as_bytes());
+        }
+        let tree = self
+            .repo
+            .objects
+            .write_buf(Kind::Tree, &root)
+            .expect("root tree");
+        self.write_commit(branch, &tree, &[], 0, "+0000")
     }
 }
 
@@ -86,6 +152,36 @@ fn synvak(repo: &Path, args: &[&str]) -> Run {
         stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
         stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
     }
+}
+
+fn synvak_at(cwd: &Path, args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_synvak"))
+        .args(args)
+        .current_dir(cwd)
+        .env_remove("NO_COLOR")
+        .output()
+        .expect("run synvak");
+    Run {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
+        stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
+    }
+}
+
+fn run_with(cmd: &mut Command) -> Run {
+    cmd.env_remove("NO_COLOR");
+    let out = cmd.output().expect("run synvak");
+    Run {
+        code: out.status.code().expect("exit code"),
+        stdout: String::from_utf8(out.stdout).expect("utf8 stdout"),
+        stderr: String::from_utf8(out.stderr).expect("utf8 stderr"),
+    }
+}
+
+fn synvak_revision(repo: &Path, rev: &str) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_synvak"));
+    cmd.arg("audit").arg("--repo").arg(repo).arg("--").arg(rev);
+    run_with(&mut cmd)
 }
 
 const ENVRC: (&str, &[u8]) = (".envrc", b"echo synvak-fixture\n");
@@ -197,6 +293,156 @@ fn a_missing_repository_is_a_fatal_io_error() {
     assert_eq!(run.code, 3);
     assert_eq!(run.stdout, "");
     assert_eq!(run.stderr, "synvak: fatal I/O failure\n");
+}
+
+#[test]
+fn repository_is_found_from_a_subfolder() {
+    let repo = Repo::new_worktree("subfolder");
+    let commit = repo.commit("main", &[ENVRC, README]);
+    let subdir = repo.dir.join("nested").join("deeper");
+    fs::create_dir_all(&subdir).expect("subdir");
+
+    let by_cwd = synvak_at(&subdir, &["audit", "main", "--format=json"]);
+    assert_eq!((by_cwd.code, by_cwd.stderr.as_str()), (0, ""));
+    assert!(
+        by_cwd
+            .stdout
+            .contains(&format!("\"head_oid\":\"{commit}\""))
+    );
+
+    let by_repo = synvak(&subdir, &["audit", "main", "--format=json"]);
+    assert_eq!((by_repo.code, by_repo.stderr.as_str()), (0, ""));
+    assert!(
+        by_repo
+            .stdout
+            .contains(&format!("\"head_oid\":\"{commit}\""))
+    );
+}
+
+#[test]
+fn no_repository_is_reported_with_exit_two() {
+    let dir = std::env::temp_dir().join(format!("synvak-cli-no-repo-{}", std::process::id()));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("clean");
+    }
+    fs::create_dir_all(&dir).expect("dir");
+    let run = synvak(&dir, &["audit"]);
+    fs::remove_dir_all(&dir).expect("cleanup");
+    assert_eq!(run.code, 2);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "synvak: not a git repository\n");
+}
+
+#[test]
+fn revision_syntax_like_head_parent_is_accepted() {
+    let repo = Repo::new("rev-syntax");
+    repo.set_head("main");
+    let parent = repo.commit("main", &[README]);
+    let head = repo.commit_child("main", &[ENVRC], &parent);
+
+    for rev in ["HEAD~1", "HEAD^"] {
+        let run = synvak(&repo.dir, &["audit", rev, "--format=json"]);
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{rev}");
+        assert!(
+            run.stdout.contains(&format!("\"head_oid\":\"{parent}\"")),
+            "{rev}"
+        );
+        assert!(!run.stdout.contains("shell.direnv.envrc"), "{rev}");
+    }
+
+    let zero = synvak(&repo.dir, &["audit", "HEAD~0", "--format=json"]);
+    assert_eq!((zero.code, zero.stderr.as_str()), (0, ""));
+    assert!(zero.stdout.contains(&format!("\"head_oid\":\"{head}\"")));
+    assert!(zero.stdout.contains("shell.direnv.envrc"));
+
+    let diff = synvak(&repo.dir, &["diff", "HEAD~1", "HEAD", "--format=json"]);
+    assert_eq!((diff.code, diff.stderr.as_str()), (0, ""));
+    assert!(diff.stdout.contains("shell.direnv.envrc"));
+}
+
+#[test]
+fn option_like_revisions_are_rejected_without_side_effects() {
+    let repo = Repo::new("option-revisions");
+    repo.commit("main", &[README]);
+    let side_effect =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_run/option-revisions-output");
+    if side_effect.exists() {
+        fs::remove_file(&side_effect).expect("clean side effect");
+    }
+    let output_rev = format!("--output={}", side_effect.display());
+    for rev in ["--help", "-c", output_rev.as_str()] {
+        let run = synvak_revision(&repo.dir, rev);
+        assert_eq!(run.code, 2, "{rev}");
+        assert_eq!(run.stdout, "", "{rev}");
+        assert_eq!(run.stderr, "synvak: unknown revision\n", "{rev}");
+    }
+    assert!(!side_effect.exists());
+}
+
+#[test]
+fn ancestor_revisions_work_with_empty_path() {
+    let repo = Repo::new("empty-path");
+    repo.set_head("main");
+    let parent = repo.commit("main", &[README]);
+    let head = repo.commit_child("main", &[ENVRC], &parent);
+
+    let cases: [(&str, &str); 3] = [("main", &head), ("HEAD~1", &parent), ("HEAD^", &parent)];
+    for (rev, expected) in cases {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_synvak"));
+        cmd.args(["audit", rev, "--format=json", "--repo"])
+            .arg(&repo.dir)
+            .env("PATH", "");
+        let run = run_with(&mut cmd);
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{rev}");
+        assert!(
+            run.stdout.contains(&format!("\"head_oid\":\"{expected}\"")),
+            "{rev}"
+        );
+    }
+}
+
+#[test]
+fn malformed_and_missing_ancestor_suffixes_exit_two() {
+    let repo = Repo::new("bad-suffix");
+    repo.set_head("main");
+    repo.commit("main", &[README]);
+
+    for rev in [
+        "HEAD~x", "HEAD^x", "HEAD~1x", "HEAD~", "HEAD^", "main~1", "~1", "HEAD^2",
+    ] {
+        let run = synvak(&repo.dir, &["audit", rev, "--format=json"]);
+        assert_eq!(run.code, 2, "{rev}");
+        assert_eq!(run.stdout, "", "{rev}");
+        assert_eq!(run.stderr, "synvak: unknown revision\n", "{rev}");
+    }
+}
+
+#[test]
+fn closed_stdout_pipe_is_quiet_and_keeps_exit_code() {
+    let repo = Repo::new("closed-pipe");
+    repo.commit_envrc_dirs("main", 1000);
+    for (args, expected) in [
+        (&["audit", "main", "--format=json"][..], 0),
+        (&["audit", "main", "--format=json", "--fail-on=info"][..], 1),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_synvak"))
+            .args(args)
+            .arg("--repo")
+            .arg(&repo.dir)
+            .env_remove("NO_COLOR")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn synvak");
+        drop(child.stdout.take());
+        let output = child.wait_with_output().expect("wait synvak");
+        assert_eq!(output.status.code(), Some(expected), "{args:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr).expect("utf8 stderr"),
+            "",
+            "{args:?}"
+        );
+    }
 }
 
 #[test]

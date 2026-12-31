@@ -3,7 +3,7 @@
 //! CLI entrypoint for `synvak`: the only place that touches the process
 //! environment and the standard streams.
 
-use std::io::{IsTerminal as _, Write as _};
+use std::io::{ErrorKind, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use synvak_cli::USAGE;
@@ -25,13 +25,16 @@ fn main() -> ExitCode {
     match execute(&invocation, host) {
         Ok(outcome) => {
             let mut stdout = std::io::stdout().lock();
-            if stdout
+            if let Err(err) = stdout
                 .write_all(outcome.document.as_bytes())
                 .and_then(|()| stdout.flush())
-                .is_err()
             {
-                eprintln!("synvak: failed to write output");
-                return ExitCode::from(3);
+                // The reader closing the pipe is normal (`| head`): stay quiet
+                // and keep the run's exit code instead of reporting an I/O error.
+                if err.kind() != ErrorKind::BrokenPipe {
+                    eprintln!("synvak: failed to write output");
+                    return ExitCode::from(3);
+                }
             }
             ExitCode::from(outcome.exit_code)
         }

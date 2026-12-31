@@ -16,6 +16,7 @@ use synvak_core::{BaseConfig, Db, EngineError, Report, Severity, TreeRef};
 
 use crate::args::{ColorChoice, Command, Format, Invocation};
 use crate::config_file::load_cli_config;
+use crate::repository::find_root;
 
 /// The outcome of a successful run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +38,8 @@ pub enum Failure {
     ConfigNotFound,
     /// `explain` was given an id that is neither a signal nor a db entry.
     UnknownExplainId,
+    /// The target path is inside no git repository.
+    NotAGitRepository,
 }
 
 impl Failure {
@@ -53,7 +56,8 @@ impl Failure {
                 | EngineError::InvalidConfig(_),
             )
             | Self::ConfigNotFound
-            | Self::UnknownExplainId => 2,
+            | Self::UnknownExplainId
+            | Self::NotAGitRepository => 2,
             Self::Engine(_) | Self::Database => 3,
         }
     }
@@ -66,6 +70,7 @@ impl fmt::Display for Failure {
             Self::Database => f.write_str("embedded database is invalid"),
             Self::ConfigNotFound => f.write_str("config file not found"),
             Self::UnknownExplainId => f.write_str("unknown signal or db entry id"),
+            Self::NotAGitRepository => f.write_str("not a git repository"),
         }
     }
 }
@@ -156,7 +161,8 @@ fn analyze(
     cli_config: Option<&BaseConfig>,
 ) -> Result<Report, Failure> {
     let db = Db::embedded().map_err(|_| Failure::Database)?;
-    let store = GixTreeStore::open(repo).map_err(Failure::Engine)?;
+    let root = find_root(repo)?;
+    let store = GixTreeStore::open(&root).map_err(Failure::Engine)?;
     // A revision is reported by the object id it names and analyzed by its tree.
     let resolve = |rev: &str| -> Result<_, EngineError> {
         let id = store.resolve_rev(rev)?;
@@ -247,6 +253,11 @@ mod tests {
         assert_eq!(Failure::UnknownExplainId.exit_code(), 2);
         assert_eq!(Failure::ConfigNotFound.exit_code(), 2);
         assert_eq!(Failure::ConfigNotFound.to_string(), "config file not found");
+        assert_eq!(Failure::NotAGitRepository.exit_code(), 2);
+        assert_eq!(
+            Failure::NotAGitRepository.to_string(),
+            "not a git repository"
+        );
         assert_eq!(
             Failure::Engine(EngineError::InvalidConfig(ConfigError::Syntax)).exit_code(),
             2

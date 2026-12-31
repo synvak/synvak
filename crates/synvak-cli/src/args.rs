@@ -74,7 +74,7 @@ pub struct Invocation {
     pub fail_on: Option<Option<Severity>>,
     /// Color policy for `text` output.
     pub color: ColorChoice,
-    /// Repository to open (default: the current directory).
+    /// Repository to open (default: `.`, searching parent folders for `.git`).
     pub repo: PathBuf,
     /// Optional explicit `synvak.toml` policy file passed via `--config`.
     pub config: Option<PathBuf>,
