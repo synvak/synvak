@@ -3,14 +3,20 @@
 //! Integration and adversarial regression tests for applying `BaseConfig`
 //! inside `diff` / `audit` (ADR-0007 §1, §3).
 
-use synvak_core::analyzers::signals::SVK_CONFIG_TAMPER;
+use synvak_core::analyzers::signals::{SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_UNANALYZED_FILE};
 use synvak_core::git::{MemId, MemTreeStore, RawEntry};
 use synvak_core::{
     BaseConfig, ConfigError, Db, EngineError, Report, ReportWarning, Severity, TreeRef, audit,
-    audit_with_config, diff, diff_with_config,
+    audit_with_config, diff, diff_with_config, diff_with_policy,
 };
 
 const ENVRC_ENTRY: &str = "shell.direnv.envrc";
+const AFTER_EXPIRY: i64 = 1_780_358_400; // 2026-06-02T00:00:00Z
+
+const EXPIRED_IGNORE: &[u8] = b"[[ignore]]\n\
+db_entry_id = \"shell.direnv.envrc\"\n\
+expires = \"2026-06-01\"\n\
+reason = \"expired exception\"\n";
 
 const IGNORE_ENVRC: &[u8] = b"[[ignore]]\n\
 db_entry_id = \"shell.direnv.envrc\"\n\
@@ -305,4 +311,149 @@ fn audit_without_config_reports_none_policy_fail_on() {
 
     assert_eq!(rep.scope.config_source, "default");
     assert_eq!(rep.policy_fail_on, None);
+}
+
+#[test]
+fn same_tree_different_labels_loads_base_config_policy() {
+    let mut store = MemTreeStore::new();
+    let cfg = store.add_blob(b"fail_on = \"high\"\n".to_vec());
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let tree = store.add_tree(vec![
+        regular(b"README.md", readme),
+        regular(b"synvak.toml", cfg),
+    ]);
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = diff(&store, Some(tref(&tree, "base")), tref(&tree, "head"), db).expect("diff");
+
+    assert_eq!(rep.scope.config_source, "base");
+    assert_eq!(rep.policy_fail_on, Some(Severity::High));
+    assert!(rep.scope.warnings.is_empty());
+    assert!(rep.scope.files_scanned > 0);
+}
+
+#[test]
+fn same_tree_different_labels_applies_cli_override() {
+    let mut store = MemTreeStore::new();
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let tree = store.add_tree(vec![regular(b"README.md", readme)]);
+    let cli_cfg = BaseConfig::parse_from_cli(b"fail_on = \"high\"\n").expect("cli cfg");
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = diff_with_config(
+        &store,
+        Some(tref(&tree, "base")),
+        tref(&tree, "head"),
+        db,
+        Some(&cli_cfg),
+    )
+    .expect("diff");
+
+    assert_eq!(rep.scope.config_source, "cli");
+    assert_eq!(rep.policy_fail_on, Some(Severity::High));
+    assert!(rep.scope.warnings.is_empty());
+    assert!(rep.scope.files_scanned > 0);
+}
+
+#[test]
+fn same_tree_different_labels_rejects_malformed_base_config() {
+    let mut store = MemTreeStore::new();
+    let bad = store.add_blob(b"unknown_key = 1\n".to_vec());
+    let tree = store.add_tree(vec![regular(b"synvak.toml", bad)]);
+    let db = Db::embedded().expect("embedded db");
+
+    let err = diff(&store, Some(tref(&tree, "base")), tref(&tree, "head"), db)
+        .expect_err("invalid base config must fail");
+
+    assert_eq!(err, EngineError::InvalidConfig(ConfigError::Syntax));
+}
+
+#[test]
+fn same_tree_different_labels_rejects_protected_base_rule() {
+    let mut store = MemTreeStore::new();
+    let cfg = store.add_blob(IGNORE_TAMPER.to_vec());
+    let tree = store.add_tree(vec![regular(b"synvak.toml", cfg)]);
+    let db = Db::embedded().expect("embedded db");
+
+    let err = diff(&store, Some(tref(&tree, "base")), tref(&tree, "head"), db)
+        .expect_err("protected-signal rule must fail");
+
+    assert_eq!(
+        err,
+        EngineError::InvalidConfig(ConfigError::ProtectedSignal)
+    );
+}
+
+#[test]
+fn same_tree_different_labels_emits_expired_rule_svk9005() {
+    let mut store = MemTreeStore::new();
+    let cfg = store.add_blob(EXPIRED_IGNORE.to_vec());
+    let tree = store.add_tree(vec![regular(b"synvak.toml", cfg)]);
+    let db = Db::embedded().expect("embedded db");
+
+    let rep = diff_with_policy(
+        &store,
+        Some(tref(&tree, "base")),
+        tref(&tree, "head"),
+        db,
+        None,
+        Some(AFTER_EXPIRY),
+    )
+    .expect("diff");
+
+    assert!(rep.scope.warnings.is_empty());
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.signal_id.as_str() == SVK_CONFIG_EXPIRY)
+    );
+}
+
+#[test]
+fn different_trees_with_same_label_reject_and_distinct_labels_diff() {
+    let mut store = MemTreeStore::new();
+    let readme = store.add_blob(b"hi\n".to_vec());
+    let envrc = store.add_blob(b"echo synvak-fixture\n".to_vec());
+    let base = store.add_tree(vec![regular(b"README.md", readme)]);
+    let head = store.add_tree(vec![
+        regular(b".envrc", envrc),
+        regular(b"README.md", readme),
+    ]);
+    let db = Db::embedded().expect("embedded db");
+
+    let err = diff(&store, Some(tref(&base, "same")), tref(&head, "same"), db)
+        .expect_err("same label on distinct trees must fail");
+    assert_eq!(err, EngineError::InvalidGitObject);
+
+    let rep = diff(&store, Some(tref(&base, "base")), tref(&head, "head"), db)
+        .expect("distinct labels must diff normally");
+    assert!(has_entry(&rep, ENVRC_ENTRY));
+    assert!(rep.scope.warnings.is_empty());
+}
+
+#[test]
+fn same_tree_different_labels_keeps_sticky_unanalyzed_tier1_finding() {
+    let mut store = MemTreeStore::new();
+    let bad = store.add_blob(b"{not valid json".to_vec());
+    let vscode = store.add_tree(vec![regular(b"tasks.json", bad)]);
+    let tree = store.add_tree(vec![RawEntry {
+        name: b".vscode".to_vec(),
+        mode: 0o040_000,
+        id: vscode,
+    }]);
+    let db = Db::embedded().expect("embedded db");
+
+    let t2 = diff(&store, Some(tref(&tree, "base")), tref(&tree, "head"), db).expect("diff");
+    assert!(t2.scope.warnings.is_empty());
+    assert!(
+        t2.findings.iter().any(|f| {
+            f.signal_id.as_str() == SVK_UNANALYZED_FILE
+                && f.path.as_bytes() == b".vscode/tasks.json"
+        }),
+        "T2 must keep the sticky unanalyzed Tier 1 finding"
+    );
+
+    let t1 = diff(&store, Some(tref(&tree, "same")), tref(&tree, "same"), db).expect("self diff");
+    assert!(t1.findings.is_empty());
+    assert_eq!(t1.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
 }

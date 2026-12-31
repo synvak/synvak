@@ -27,6 +27,7 @@ use self::run::run_analyzers;
 ///
 /// Returns [`EngineError`] if reading or walking either tree fails, or
 /// [`EngineError::InvalidConfig`] if the `base` `synvak.toml` is invalid.
+/// Equal revision labels on distinct tree ids return [`EngineError::InvalidGitObject`].
 pub fn diff<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,
@@ -50,6 +51,7 @@ pub fn diff<S: TreeStore>(
 /// Returns [`EngineError`] if reading or walking either tree fails, or
 /// [`EngineError::InvalidConfig`] if `config_override` is `None` and the
 /// `base` `synvak.toml` is invalid.
+/// Equal revision labels on distinct tree ids return [`EngineError::InvalidGitObject`].
 pub fn diff_with_config<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,
@@ -69,6 +71,7 @@ pub fn diff_with_config<S: TreeStore>(
 /// Returns [`EngineError`] if reading or walking either tree fails, or
 /// [`EngineError::InvalidConfig`] if `config_override` is `None` and the
 /// `base` `synvak.toml` is invalid.
+/// Equal revision labels on distinct tree ids return [`EngineError::InvalidGitObject`].
 pub fn diff_with_policy<S: TreeStore>(
     store: &S,
     base: Option<TreeRef<'_, S::Id>>,
@@ -85,9 +88,16 @@ pub fn diff_with_policy<S: TreeStore>(
     let base_oid = base.as_ref().map(|b| b.oid.clone());
     let db_sha256 = db.sha256_hex();
 
+    // Identity labels apply only when they agree with the tree id: equal tree
+    // ids with distinct revision labels are distinct revisions sharing content
+    // and must take the normal path; distinct tree ids with an equal label are
+    // inconsistent input and fail closed.
     if let Some(ref b) = base
-        && (b.id == head.id || b.oid == head.oid)
+        && b.oid == head.oid
     {
+        if b.id != head.id {
+            return Err(EngineError::InvalidGitObject);
+        }
         return Ok(Report {
             scope: ScopeHeader {
                 mode,
@@ -180,6 +190,7 @@ mod tests {
     use synvak_db::Db;
 
     use super::{AnalysisMode, ReportWarning, TreeRef, audit, diff};
+    use crate::error::EngineError;
     use crate::git::{MemId, MemTreeStore, RawEntry};
 
     fn tref<'a>(id: &'a MemId, oid: &str) -> TreeRef<'a, MemId> {
@@ -247,5 +258,35 @@ mod tests {
         assert_eq!(rep.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
         assert!(rep.findings.is_empty());
         assert_eq!(rep.scope.files_scanned, 0);
+    }
+
+    #[test]
+    fn different_trees_with_same_label_are_rejected() {
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let readme = store.add_blob(b"hi\n".to_vec());
+        let env = store.add_blob(b"SECRET=1\n".to_vec());
+        let base = store.add_tree(vec![file(b"README.md", readme)]);
+        let head = store.add_tree(vec![file(b".env", env)]);
+
+        let err = diff(&store, Some(tref(&base, "same")), tref(&head, "same"), db)
+            .expect_err("same label on distinct trees must fail");
+
+        assert_eq!(err, EngineError::InvalidGitObject);
+    }
+
+    #[test]
+    fn same_tree_with_different_labels_uses_normal_path() {
+        let db = Db::embedded().expect("embedded db");
+        let mut store = MemTreeStore::new();
+        let env = store.add_blob(b"SECRET=1\n".to_vec());
+        let tree = store.add_tree(vec![file(b".env", env)]);
+
+        let rep = diff(&store, Some(tref(&tree, "base")), tref(&tree, "head"), db).expect("diff");
+
+        assert!(rep.scope.warnings.is_empty());
+        assert!(rep.findings.is_empty());
+        assert_eq!(rep.scope.files_scanned, 1);
+        assert_eq!(rep.scope.config_source, "default");
     }
 }
