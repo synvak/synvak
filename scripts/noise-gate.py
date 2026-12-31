@@ -14,6 +14,7 @@ Examples:
   python3 scripts/noise-gate.py --repo . --sample-commits 20
   python3 scripts/noise-gate.py --repos-dir ../oss-corpus --sample-commits 5
   python3 scripts/noise-gate.py --manifest corpus.json --report-out gate.json
+  python3 scripts/noise-gate.py --manifest corpus.json --release-latency
 """
 
 from __future__ import annotations
@@ -426,9 +427,71 @@ def collect_pr_targets(args: argparse.Namespace) -> list[tuple[str, Path, str, s
     return targets
 
 
+RELEASE_MAX_TYPICAL_FILES = 50
+RELEASE_MAX_TYPICAL_BYTES = 5 * 1024 * 1024
+
+
+def classify_target(repo_path: Path, base: str, head: str) -> dict[str, Any]:
+    """Measure changed paths and content bytes of a diff for release classification."""
+    prefix = ["git", "--no-replace-objects", "-C", str(repo_path)]
+    rc, out, err, _ = run_cmd(prefix + ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--raw", "-z", base, head])
+    if rc != 0:
+        raise RuntimeError(f"git diff-tree failed: {err.decode(errors='replace').strip()}")
+    fields = out.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise RuntimeError("malformed git diff-tree output")
+    seen: set[bytes] = set()
+    blobs: list[str] = []
+    for index in range(0, len(fields), 2):
+        header, path = fields[index], fields[index + 1]
+        parts = header.split()
+        if len(parts) != 5 or not parts[0].startswith(b":"):
+            raise RuntimeError("malformed git diff-tree record")
+        if path in seen:
+            continue
+        seen.add(path)
+        old_mode, new_mode, old_oid, new_oid, status = (
+            parts[0][1:], parts[1], parts[2], parts[3], parts[4]
+        )
+        mode, oid = (old_mode, old_oid) if status == b"D" else (new_mode, new_oid)
+        if mode in (b"120000", b"160000"):
+            continue
+        if not oid or any(c not in b"0123456789abcdefABCDEF" for c in oid):
+            raise RuntimeError("malformed git diff-tree record")
+        blobs.append(oid.decode("ascii"))
+    total_bytes = 0
+    if blobs:
+        rc, out, err, _ = run_cmd(
+            prefix + ["cat-file", "--batch-check"],
+            input_bytes=("\n".join(blobs) + "\n").encode(),
+        )
+        if rc != 0:
+            raise RuntimeError(f"git cat-file failed: {err.decode(errors='replace').strip()}")
+        lines = out.decode("utf-8", errors="replace").splitlines()
+        if len(lines) != len(blobs):
+            raise RuntimeError("malformed git cat-file output")
+        for line in lines:
+            parts = line.split()
+            if len(parts) != 3 or parts[1] != "blob" or not parts[2].isdigit():
+                raise RuntimeError(f"unexpected git cat-file line: {line}")
+            total_bytes += int(parts[2])
+    reasons = []
+    if len(seen) > RELEASE_MAX_TYPICAL_FILES:
+        reasons.append("files>50")
+    if total_bytes > RELEASE_MAX_TYPICAL_BYTES:
+        reasons.append("bytes>5MiB")
+    return {
+        "changed_paths": len(seen), "changed_bytes": total_bytes,
+        "typical": not reasons, "out_of_class_reasons": reasons,
+    }
+
+
 def run_noise_gate(
     binary: Path, targets: list[tuple[str, Path, str, str]], *,
     max_fp_rate: float, soft_latency_ms: int, hard_latency_ms: int,
+    release_latency: bool = False,
 ) -> dict[str, Any]:
     latencies_ms: list[float] = []
     signal_counts: Counter[str] = Counter()
@@ -436,15 +499,46 @@ def run_noise_gate(
     errors: list[dict[str, Any]] = []
     slow_soft = 0
     slow_hard: list[dict[str, Any]] = []
+    release: dict[str, Any] = {
+        "enabled": True, "typical": [], "out_of_class": [], "classification_errors": [],
+        "hard_breaches": [], "over_soft": [],
+    }
+    typical_evaluated = typical_errors = 0
 
     for repo_name, repo_path, base, head in targets:
         cmd = [str(binary), "diff", base, head, "--repo", str(repo_path), "--format", "json"]
         rc, out, err, elapsed_ms = run_cmd(cmd)
         latencies_ms.append(elapsed_ms)
-        if elapsed_ms > soft_latency_ms:
+        classification = None
+        if release_latency:
+            try:
+                classification = classify_target(repo_path, base, head)
+            except RuntimeError as exc:
+                release["classification_errors"].append({
+                    "repo": repo_name, "base": base, "head": head, "error": str(exc),
+                })
+        if elapsed_ms >= soft_latency_ms:
             slow_soft += 1
-        if elapsed_ms > hard_latency_ms:
+        if elapsed_ms >= hard_latency_ms:
             slow_hard.append({"repo": repo_name, "base": base, "head": head, "elapsed_ms": round(elapsed_ms, 2)})
+        if release_latency and classification is not None:
+            entry = {
+                "repo": repo_name, "base": base, "head": head,
+                "changed_paths": classification["changed_paths"],
+                "changed_bytes": classification["changed_bytes"],
+            }
+            if classification["typical"]:
+                release["typical"].append(entry)
+                if elapsed_ms >= soft_latency_ms:
+                    release["over_soft"].append({**entry, "elapsed_ms": elapsed_ms})
+                if elapsed_ms >= hard_latency_ms:
+                    release["hard_breaches"].append({**entry, "elapsed_ms": elapsed_ms})
+                if rc == 0:
+                    typical_evaluated += 1
+                else:
+                    typical_errors += 1
+            else:
+                release["out_of_class"].append({**entry, "reasons": classification["out_of_class_reasons"]})
         if rc != 0:
             errors.append(
                 {"repo": repo_name, "base": base, "head": head, "exit_code": rc,
@@ -470,7 +564,7 @@ def run_noise_gate(
 
     evaluated = len(targets) - len(errors)
     rate = (len(flagged_prs) / evaluated) if evaluated > 0 else 1.0
-    return {
+    result = {
         "total_prs": len(targets), "evaluated_prs": evaluated, "error_prs": len(errors),
         "flagged_prs_count": len(flagged_prs), "flagged_rate": round(rate, 6),
         "max_fp_rate": max_fp_rate, "signal_breakdown": dict(signal_counts.most_common()),
@@ -478,6 +572,29 @@ def run_noise_gate(
         "over_soft_budget_count": slow_soft, "over_hard_budget": slow_hard,
         "passed": evaluated > 0 and not errors and rate <= max_fp_rate,
     }
+    if release_latency:
+        reasons = []
+        if release["classification_errors"]:
+            reasons.append(f"{len(release['classification_errors'])} classification error(s)")
+        if release["hard_breaches"]:
+            reasons.append(
+                f"{len(release['hard_breaches'])} hard latency breach(es) at ≥ {hard_latency_ms} ms"
+            )
+        if typical_errors:
+            reasons.append(f"{typical_errors} typical target error(s)")
+        if typical_evaluated == 0:
+            reasons.append("no evaluated typical targets")
+        release.update({
+            "passed": not reasons,
+            "typical_count": len(release["typical"]),
+            "evaluated_typical_count": typical_evaluated,
+            "out_of_class_count": len(release["out_of_class"]),
+            "classification_error_count": len(release["classification_errors"]),
+            "over_soft_count": len(release["over_soft"]),
+            "reasons": reasons,
+        })
+        result["release_latency"] = release
+    return result
 
 
 def print_summary(result: dict[str, Any]) -> None:
@@ -513,9 +630,30 @@ def print_summary(result: dict[str, Any]) -> None:
             f"({n['flagged_rate'] * 100:.2f}%, threshold <= {n['max_fp_rate'] * 100:.2f}%), "
             f"errors={n['error_prs']}\n"
             f"  Latency: min={lat['min']}ms p50={lat['p50']}ms p95={lat['p95']}ms max={lat['max']}ms "
-            f"(>{result['soft_latency_ms']}ms: {n['over_soft_budget_count']}, "
-            f">{result['hard_latency_ms']}ms: {len(n['over_hard_budget'])})"
+            f"(≥{result['soft_latency_ms']}ms: {n['over_soft_budget_count']}, "
+            f"≥{result['hard_latency_ms']}ms: {len(n['over_hard_budget'])})"
         )
+        release = n.get("release_latency")
+        if release is not None:
+            print(
+                f"  [Release Latency: {'PASS' if release['passed'] else 'FAIL'}] "
+                f"typical={release['typical_count']} evaluated={release['evaluated_typical_count']} "
+                f"out_of_class={release['out_of_class_count']} "
+                f"(soft ≥{result['soft_latency_ms']}ms: {release['over_soft_count']}, "
+                f"hard ≥{result['hard_latency_ms']}ms: {len(release['hard_breaches'])})"
+            )
+            for breach in release["hard_breaches"]:
+                print(
+                    f"    HARD BREACH {breach['repo']} {breach['base'][:10]}..{breach['head'][:10]}: "
+                    f"{breach['elapsed_ms']}ms ≥ {result['hard_latency_ms']}ms"
+                )
+            for item in release["out_of_class"]:
+                print(
+                    f"    EXCLUDED {item['repo']} {item['base'][:10]}..{item['head'][:10]}: "
+                    f"{', '.join(item['reasons'])}"
+                )
+            for reason in release["reasons"]:
+                print(f"    FAIL: {reason}")
         if n["signal_breakdown"]:
             print("  High/critical signals:")
             for sig, count in n["signal_breakdown"].items():
@@ -548,6 +686,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-fp-rate", type=float, default=0.02, help="Max high/critical PR rate (default: 0.02)")
     p.add_argument("--soft-latency-ms", type=int, default=200, help="ADR-0008 soft target in ms (default: 200)")
     p.add_argument("--hard-latency-ms", type=int, default=1000, help="ADR-0008 hard ceiling in ms (default: 1000)")
+    p.add_argument(
+        "--release-latency", action="store_true",
+        help="Fail release on hard latency for typical diffs (<= 50 paths, <= 5 MiB)",
+    )
     p.add_argument("--report-out", help="Write full JSON calibration report to this path")
     return p.parse_args()
 
@@ -568,13 +710,16 @@ def main() -> int:
         result["incidents"] = incidents
         passed = passed and incidents["passed"]
     targets = collect_pr_targets(args)
-    if targets:
+    if targets or args.release_latency:
         noise = run_noise_gate(
             binary, targets, max_fp_rate=args.max_fp_rate,
             soft_latency_ms=args.soft_latency_ms, hard_latency_ms=args.hard_latency_ms,
+            release_latency=args.release_latency,
         )
         result["noise"] = noise
         passed = passed and noise["passed"]
+        if "release_latency" in noise:
+            passed = passed and noise["release_latency"]["passed"]
     result["passed"] = passed
     print_summary(result)
     if args.report_out:
