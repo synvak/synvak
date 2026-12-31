@@ -54,6 +54,8 @@ from ADR-0008 §1 can be enforced locally with `--fail-on-budget`.
   incomplete-analysis findings are counted separately so fail-closed
   behaviour can never inflate detections (Nyx scoring rules).
 - Child environment is pinned (`TZ=UTC`, `LC_ALL=C`, `GIT_*` scrubbed).
+- The harness needs a Unix-like platform with `os.wait4` (Linux/macOS);
+  on Windows it exits with an explicit error instead of measuring.
 
 ## Scenarios
 

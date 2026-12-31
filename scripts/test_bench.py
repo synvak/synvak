@@ -5,6 +5,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import types
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,16 @@ class SummarizeRunsTest(unittest.TestCase):
     def test_empty_runs_rejected(self):
         with self.assertRaises(ValueError):
             bench.summarize_runs([])
+
+
+class Wait4SupportTest(unittest.TestCase):
+    def test_module_without_wait4_is_rejected(self):
+        self.assertFalse(bench.wait4_supported(types.SimpleNamespace()))
+
+    def test_current_platform_support_is_detected(self):
+        import os
+
+        self.assertEqual(bench.wait4_supported(), hasattr(os, "wait4"))
 
 
 class WilsonIntervalTest(unittest.TestCase):

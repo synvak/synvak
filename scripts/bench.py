@@ -10,6 +10,9 @@ inflate true detections. Wall-clock deltas on shared CI runners are
 informational only (ADR-0008 §3); pass --fail-on-budget to gate on the
 absolute ADR-0008 ceilings instead of deltas.
 
+Requires a Unix-like platform with os.wait4 (Linux/macOS measurement);
+on Windows it exits with an explicit error (code 2) instead of measuring.
+
 Examples:
   python3 scripts/bench.py --repo /tmp/synth-10k --mode audit --runs 7
   python3 scripts/bench.py --repo /tmp/synth-100k --mode diff --runs 7 \
@@ -127,6 +130,11 @@ def interleaved_order(rounds: int, seed: int) -> list[str]:
         rng.shuffle(pair)
         order.extend(pair)
     return order
+
+
+def wait4_supported(os_module: Any = os) -> bool:
+    """True when the platform provides wait4-based child rusage."""
+    return hasattr(os_module, "wait4")
 
 
 def child_env() -> dict[str, str]:
@@ -248,6 +256,13 @@ def main() -> int:
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
         parser.error("--runs must be >= 1 and --warmup >= 0")
+    if not wait4_supported():
+        print(
+            "ERROR: bench.py requires os.wait4 (Linux/macOS child rusage); "
+            "this platform cannot measure exact peak RSS",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         candidate = resolve_binary(args.binary)
