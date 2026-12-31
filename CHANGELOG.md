@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [Unreleased]
+
+### Changed
+
+- `synvak.toml` validation now rejects, and reports now escape, the Unicode shorthand and musical-symbol format controls `U+1BCA0–U+1BCA3` and `U+1D173–U+1D17A`; these ranges are part of the single hidden-character table shared by the database check and `EscapedText`.
+
 ## [0.2.1] - 2026-12-31
 
 Fixes CLI repository discovery and revision handling, reports new npm and Cursor launchers, and reduces false positives in `.gitattributes` and unchanged JSON launcher diffs.
