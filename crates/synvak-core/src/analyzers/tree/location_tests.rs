@@ -1,125 +1,37 @@
-//! Per-path cost and equivalence tests for database location lookups.
+//! Differential equivalence tests for database location lookups.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 use synvak_db::Db;
 use synvak_db::schema::Entry;
 
 use super::lookup::DbLookup;
-use crate::analyzers::glob::{glob_tries, matches_glob, reset_glob_tries};
+use crate::analyzers::glob::matches_glob;
 use crate::analyzers::signals::entry_severity;
 use crate::finding::Severity;
 use crate::path::RepoPath;
 
-fn entry_toml(id: &str, paths: &BTreeSet<String>, case_sensitive: bool) -> String {
+const CASES: u32 = 128;
+
+pub(super) fn entry_toml(id: &str, paths: &BTreeSet<String>, case_sensitive: bool) -> String {
     let paths: Vec<String> = paths.iter().map(|p| format!("\"{p}\"")).collect();
-    let trigger = if id.contains("critical") {
-        "auto"
+    let (trigger, gate) = if id.contains("critical") {
+        ("auto", "none")
     } else {
-        "auto_after_consent"
-    };
-    let gate = if id.contains("critical") {
-        "none"
-    } else {
-        "trust"
+        ("auto_after_consent", "trust")
     };
     format!(
-        r#"
-id = "{id}"
-status = "active"
-title = "T"
-description = "D"
-format = "text"
-execution_context = "host"
-platforms = ["linux"]
-paths = [{}]
-case_sensitive = {case_sensitive}
-
-[[tools]]
-name = "t"
-trigger = "{trigger}"
-gate = "{gate}"
-
-[[evidence]]
-url = "https://example.com/doc"
-kind = "official_doc"
-checked_at = "2026-12-04"
-"#,
+        "id = \"{id}\"\nstatus = \"active\"\ntitle = \"T\"\ndescription = \"D\"\n\
+         format = \"text\"\nexecution_context = \"host\"\nplatforms = [\"linux\"]\n\
+         paths = [{}]\ncase_sensitive = {case_sensitive}\n\n\
+         [[tools]]\nname = \"t\"\ntrigger = \"{trigger}\"\ngate = \"{gate}\"\n\n\
+         [[evidence]]\nurl = \"https://example.com/doc\"\nkind = \"official_doc\"\n\
+         checked_at = \"2026-12-04\"\n",
         paths.join(", ")
     )
-}
-
-fn database(unrelated_entries: usize) -> Db {
-    let mut files: Vec<(String, String)> = vec![(
-        "ide/ide.test.zzz-critical.toml".to_owned(),
-        entry_toml(
-            "ide.test.zzz-critical",
-            &BTreeSet::from([".auto/run.json".to_owned()]),
-            false,
-        ),
-    )];
-    for i in 0..unrelated_entries {
-        let id = format!("ide.test.unrelated-{i}");
-        files.push((
-            format!("ide/{id}.toml"),
-            entry_toml(
-                &id,
-                &BTreeSet::from([format!("case-{i}/file-{i}.txt")]),
-                false,
-            ),
-        ));
-    }
-    let borrowed: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    Db::from_files(&borrowed).expect("generated db is valid")
-}
-
-fn count_tries(run: impl FnOnce()) -> u64 {
-    reset_glob_tries();
-    run();
-    glob_tries()
-}
-
-#[test]
-fn per_path_glob_tries_do_not_grow_with_database_entries() {
-    let small_db = database(8);
-    let large_db = database(256);
-    let small = DbLookup::new(&small_db);
-    let large = DbLookup::new(&large_db);
-    let file = RepoPath::new(b".auto/run.json".to_vec()).expect("path");
-    let dir = RepoPath::new(b".auto".to_vec()).expect("path");
-
-    let small_match = count_tries(|| {
-        assert_eq!(small.matching_entries(&file).len(), 1);
-    });
-    let large_match = count_tries(|| {
-        assert_eq!(large.matching_entries(&file).len(), 1);
-    });
-    assert_eq!(small_match, large_match);
-    assert!(small_match <= 2, "{small_match}");
-
-    let small_location = count_tries(|| assert!(small.is_catalog_location(&dir)));
-    let large_location = count_tries(|| assert!(large.is_catalog_location(&dir)));
-    assert_eq!(small_location, large_location);
-    assert!(small_location <= 2, "{small_location}");
-
-    let small_severity = count_tries(|| {
-        assert_eq!(
-            small.unanalyzed_severity_for_location(&dir, true),
-            Severity::Critical
-        );
-    });
-    let large_severity = count_tries(|| {
-        assert_eq!(
-            large.unanalyzed_severity_for_location(&dir, true),
-            Severity::Critical
-        );
-    });
-    assert_eq!(small_severity, large_severity);
-    assert!(small_severity <= 4, "{small_severity}");
 }
 
 fn reference_covers_location(entry: &Entry, path: &RepoPath, include_recursive: bool) -> bool {
@@ -213,21 +125,94 @@ fn concrete_prefixes(pattern: &str) -> Vec<RepoPath> {
     out
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 128,
+fn non_utf8_paths() -> Vec<RepoPath> {
+    [
+        &b"\xff/run.json"[..],
+        b"a/\xff/run.json",
+        b"\xff/build.rs",
+        b"\xff/.envrc",
+    ]
+    .into_iter()
+    .filter_map(|raw| RepoPath::new(raw.to_vec()).ok())
+    .collect()
+}
+
+#[derive(Default)]
+struct Coverage {
+    catalog: Cell<u32>,
+    critical: Cell<u32>,
+    non_utf8: Cell<u32>,
+    non_utf8_match: Cell<u32>,
+}
+
+impl Coverage {
+    fn record(&self, db: &Db, path: &RepoPath) {
+        let catalog = reference_catalog(db, path);
+        let critical = reference_severity(db, path, true) == Severity::Critical;
+        let bump = |counter: &Cell<u32>, hit: bool| counter.set(counter.get() + u32::from(hit));
+        bump(&self.catalog, catalog);
+        bump(&self.critical, critical);
+        if std::str::from_utf8(path.as_bytes()).is_err() {
+            bump(&self.non_utf8, true);
+            bump(&self.non_utf8_match, catalog || critical);
+        }
+    }
+
+    fn assert_reached(&self) {
+        assert!(self.catalog.get() > 100, "{}", self.catalog.get());
+        assert!(self.critical.get() > 10, "{}", self.critical.get());
+        assert!(self.non_utf8.get() > 0, "{}", self.non_utf8.get());
+        assert!(
+            self.non_utf8_match.get() > 0,
+            "{}",
+            self.non_utf8_match.get()
+        );
+    }
+}
+
+fn check(db: &Db, paths: &[RepoPath], coverage: &Coverage) -> Result<(), TestCaseError> {
+    let lookup = DbLookup::new(db);
+    for path in paths {
+        let expected_catalog = reference_catalog(db, path);
+        prop_assert_eq!(
+            lookup.is_catalog_location(path),
+            expected_catalog,
+            "catalog location for {:?}",
+            path
+        );
+        for include_recursive in [false, true] {
+            prop_assert_eq!(
+                lookup.unanalyzed_severity_for_location(path, include_recursive),
+                reference_severity(db, path, include_recursive),
+                "severity for {:?} (recursive={})",
+                path,
+                include_recursive
+            );
+        }
+        coverage.record(db, path);
+    }
+    Ok(())
+}
+
+fn runner() -> TestRunner {
+    TestRunner::new(ProptestConfig {
+        cases: CASES,
         failure_persistence: None,
         ..ProptestConfig::default()
-    })]
+    })
+}
 
-    #[test]
-    fn location_lookup_equals_full_scan_on_generated_databases(
-        specs in prop::collection::vec(
-            (prop::collection::btree_set(location_patterns(), 1..3), any::<bool>()),
-            1..5,
+#[test]
+fn location_lookup_equals_full_scan_on_generated_databases() {
+    let coverage = Coverage::default();
+    let specs = prop::collection::vec(
+        (
+            prop::collection::btree_set(location_patterns(), 1..3),
+            any::<bool>(),
         ),
-        extra_queries in query_paths(),
-    ) {
+        1..5,
+    );
+    let result = runner().run(&(specs, query_paths()), |(specs, extra_queries)| {
         let files: Vec<(String, String)> = specs
             .iter()
             .enumerate()
@@ -237,7 +222,10 @@ proptest! {
                 } else {
                     format!("ide.test.high-{n}")
                 };
-                (format!("ide/{id}.toml"), entry_toml(&id, paths, *case_sensitive))
+                (
+                    format!("ide/{id}.toml"),
+                    entry_toml(&id, paths, *case_sensitive),
+                )
             })
             .collect();
         let borrowed: Vec<(&str, &str)> = files
@@ -245,7 +233,6 @@ proptest! {
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         let db = Db::from_files(&borrowed).expect("generated db is valid");
-        let lookup = DbLookup::new(&db);
         let mut paths: Vec<RepoPath> = extra_queries
             .iter()
             .filter_map(|p| RepoPath::new(p.as_bytes().to_vec()).ok())
@@ -255,22 +242,40 @@ proptest! {
                 paths.extend(concrete_prefixes(pattern));
             }
         }
-        for path in paths {
-            prop_assert_eq!(
-                lookup.is_catalog_location(&path),
-                reference_catalog(&db, &path),
-                "catalog location for {:?}",
-                path
-            );
-            for include_recursive in [false, true] {
-                prop_assert_eq!(
-                    lookup.unanalyzed_severity_for_location(&path, include_recursive),
-                    reference_severity(&db, &path, include_recursive),
-                    "severity for {:?} (recursive={})",
-                    path,
-                    include_recursive
-                );
-            }
+        paths.extend(non_utf8_paths());
+        check(&db, &paths, &coverage)
+    });
+    if let Err(error) = result {
+        panic!("{error}");
+    }
+    coverage.assert_reached();
+}
+
+#[test]
+fn location_lookup_equals_full_scan_on_embedded_database() {
+    let db = Db::embedded().expect("embedded db");
+    let mut paths: Vec<RepoPath> = [
+        &b"a"[..],
+        b".vscode",
+        b".husky",
+        b"sub/.vscode",
+        b"sub/package.json",
+        b".vscode/tasks.json",
+        b"sub/.envrc",
+        b"a/build.rs",
+    ]
+    .into_iter()
+    .filter_map(|raw| RepoPath::new(raw.to_vec()).ok())
+    .collect();
+    paths.extend(non_utf8_paths());
+    for entry in db.entries() {
+        for pattern in &entry.paths {
+            paths.extend(concrete_prefixes(pattern));
         }
     }
+    let coverage = Coverage::default();
+    if let Err(error) = check(db, &paths, &coverage) {
+        panic!("{error}");
+    }
+    coverage.assert_reached();
 }

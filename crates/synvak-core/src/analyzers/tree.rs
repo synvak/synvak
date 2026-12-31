@@ -3,6 +3,8 @@
 mod collisions;
 pub(crate) mod gitlink;
 #[cfg(test)]
+mod location_cost_tests;
+#[cfg(test)]
 mod location_tests;
 mod lookup;
 #[cfg(test)]
