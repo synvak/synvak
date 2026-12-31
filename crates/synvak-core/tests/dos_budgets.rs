@@ -1,5 +1,8 @@
 //! Regression tests for ADR-0008 §2 DoS budgets and per-blob JSON memoization.
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
 use synvak_core::analyzers::budget::{
     MAX_DUPLICATE_KEYS_PER_FILE, MAX_FINDINGS, MAX_TOTAL_PARSED_BYTES,
 };
@@ -12,8 +15,8 @@ use synvak_core::analyzers::signals::{
 use synvak_core::analyzers::snapshot::TreeSnapshot;
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
 use synvak_core::git::{
-    MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MAX_TOTAL_TREE_BYTES, MemTreeStore, RawEntry, SkipReason,
-    TreeIndex, walk,
+    Blob, MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MAX_TOTAL_TREE_BYTES, MemId, MemTreeStore, RawEntry,
+    SkipReason, TreeIndex, TreeStore, walk,
 };
 use synvak_core::output::MAX_SNIPPET_CHARS;
 use synvak_core::parsers::{
@@ -21,6 +24,100 @@ use synvak_core::parsers::{
 };
 use synvak_core::{EngineError, Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
+
+/// Private test wrapper that separates metadata probes, read attempts and
+/// successful full reads/materialized bytes from `MemTreeStore`'s counters.
+struct ProbeStore<'a> {
+    inner: &'a MemTreeStore,
+    log: RefCell<ProbeLog>,
+}
+
+#[derive(Default)]
+struct ProbeLog {
+    size_queries: BTreeMap<MemId, u64>,
+    read_attempts: BTreeMap<MemId, u64>,
+    full_reads: u64,
+    full_bytes: u64,
+}
+
+impl<'a> ProbeStore<'a> {
+    fn new(inner: &'a MemTreeStore) -> Self {
+        Self {
+            inner,
+            log: RefCell::new(ProbeLog::default()),
+        }
+    }
+
+    fn size_queries(&self, id: &MemId) -> u64 {
+        self.log.borrow().size_queries.get(id).copied().unwrap_or(0)
+    }
+
+    fn read_attempts(&self, id: &MemId) -> u64 {
+        self.log
+            .borrow()
+            .read_attempts
+            .get(id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn full_reads(&self) -> u64 {
+        self.log.borrow().full_reads
+    }
+
+    fn full_bytes(&self) -> u64 {
+        self.log.borrow().full_bytes
+    }
+
+    fn reset(&self) {
+        *self.log.borrow_mut() = ProbeLog::default();
+    }
+}
+
+impl TreeStore for ProbeStore<'_> {
+    type Id = MemId;
+
+    fn tree_size(&self, id: &MemId) -> Result<u64, EngineError> {
+        self.inner.tree_size(id)
+    }
+
+    fn read_tree(
+        &self,
+        id: &MemId,
+        max_entries: usize,
+    ) -> Result<Vec<RawEntry<MemId>>, EngineError> {
+        self.inner.read_tree(id, max_entries)
+    }
+
+    fn blob_size(&self, id: &MemId) -> Result<u64, EngineError> {
+        *self.log.borrow_mut().size_queries.entry(*id).or_default() += 1;
+        self.inner.blob_size(id)
+    }
+
+    fn read_blob(&self, id: &MemId, max_bytes: u64) -> Result<Blob, EngineError> {
+        *self.log.borrow_mut().read_attempts.entry(*id).or_default() += 1;
+        let blob = self.inner.read_blob(id, max_bytes)?;
+        if let Blob::Full(bytes) = &blob {
+            let mut log = self.log.borrow_mut();
+            log.full_reads += 1;
+            log.full_bytes += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        }
+        Ok(blob)
+    }
+}
+
+fn composer_dir(store: &mut MemTreeStore, name: &str, blob: MemId) -> RawEntry<MemId> {
+    let tree = store.add_tree(vec![RawEntry {
+        name: b"composer.json".to_vec(),
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    RawEntry {
+        name: name.as_bytes().to_vec(),
+        mode: 0o040_000,
+        id: tree,
+    }
+}
 
 #[test]
 fn duplicate_keys_are_capped_per_file_with_fail_closed_summary() {
@@ -175,15 +272,140 @@ fn json_cache_checks_size_before_inflate_and_memoizes_budget_exceeded() {
     }
 
     let root = store.add_tree(root_entries);
-    let res = analyze_tree(&store, Some(&root), db).expect("analyze");
+    let probe = ProbeStore::new(&store);
+    let res = analyze_tree(&probe, Some(&root), db).expect("analyze");
     let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
-    assert!(res.findings.iter().any(|f| f.signal_id == svk9002));
+    let affected: BTreeSet<Vec<u8>> = (0..200)
+        .map(|i| format!("z_{i:03}/composer.json").into_bytes())
+        .collect();
+    let flagged: BTreeSet<Vec<u8>> = res
+        .findings
+        .iter()
+        .filter(|f| f.signal_id == svk9002 && f.severity == Severity::High)
+        .map(|f| f.path.as_bytes().to_vec())
+        .collect();
+    assert_eq!(flagged, affected, "SVK9002 must cover every affected path");
+    assert_eq!(
+        (
+            probe.size_queries(&extra_blob),
+            probe.read_attempts(&extra_blob)
+        ),
+        (1, 0),
+        "shared extra id is size-probed once and never read"
+    );
+    let full_count_u64 = u64::try_from(full_count).expect("u64");
+    assert_eq!(
+        (probe.full_reads(), probe.full_bytes()),
+        (full_count_u64, MAX_TOTAL_PARSED_BYTES)
+    );
     assert_eq!(
         store.blob_reads(),
-        u64::try_from(full_count).expect("u64"),
-        "BudgetExceeded blobs must never be inflated"
+        full_count_u64,
+        "only accepted blobs inflate"
     );
     assert_eq!(store.blob_bytes_read(), MAX_TOTAL_PARSED_BYTES);
+}
+
+#[test]
+fn probe_separates_single_repeated_distinct_too_large_valid_and_reset() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let shared_doc = br#"{"name":"shared"}"#;
+    let single_doc = br#"{"name":"single"}"#;
+    let shared = store.add_blob(shared_doc.to_vec());
+    let single = store.add_blob(single_doc.to_vec());
+    let chunk = usize::try_from(MAX_CONFIG_BYTES).expect("chunk");
+    let too_large = store.add_blob(vec![b' '; chunk + 1]);
+    let mut root_entries = Vec::new();
+    for (name, blob) in [
+        ("s0", shared),
+        ("s1", shared),
+        ("s2", shared),
+        ("one", single),
+        ("big0", too_large),
+        ("big1", too_large),
+    ] {
+        root_entries.push(composer_dir(&mut store, name, blob));
+    }
+    let root = store.add_tree(root_entries);
+    let probe = ProbeStore::new(&store);
+    let res = analyze_tree(&probe, Some(&root), db).expect("analyze");
+    let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    let flagged: BTreeSet<Vec<u8>> = res
+        .findings
+        .iter()
+        .filter(|f| f.signal_id == svk9002)
+        .map(|f| f.path.as_bytes().to_vec())
+        .collect();
+    let expected: BTreeSet<Vec<u8>> = ["big0/composer.json", "big1/composer.json"]
+        .iter()
+        .map(|p| p.as_bytes().to_vec())
+        .collect();
+    assert_eq!(flagged, expected);
+    assert_eq!(
+        (probe.size_queries(&shared), probe.read_attempts(&shared)),
+        (1, 1),
+        "repeated valid id is probed and read once"
+    );
+    assert_eq!(
+        (probe.size_queries(&single), probe.read_attempts(&single)),
+        (1, 1),
+        "distinct id has its own probe and read"
+    );
+    assert_eq!(
+        (
+            probe.size_queries(&too_large),
+            probe.read_attempts(&too_large)
+        ),
+        (1, 0),
+        "repeated too-large id is probed once and never read"
+    );
+    let expected_bytes = u64::try_from(shared_doc.len() + single_doc.len()).expect("bytes");
+    assert_eq!(probe.full_reads(), 2);
+    assert_eq!(probe.full_bytes(), expected_bytes);
+
+    probe.reset();
+    assert_eq!(probe.size_queries(&shared), 0);
+    assert_eq!((probe.full_reads(), probe.full_bytes()), (0, 0));
+    let fresh = analyze_tree(&probe, Some(&root), db).expect("fresh analyze");
+    assert_eq!(fresh.findings, res.findings);
+    assert_eq!(
+        (
+            probe.size_queries(&shared),
+            probe.read_attempts(&shared),
+            probe.full_reads(),
+            probe.full_bytes()
+        ),
+        (1, 1, 2, expected_bytes)
+    );
+
+    // A TooLarge read_blob attempt counts as an attempt, not a Full read.
+    probe.reset();
+    let shared_len = u64::try_from(shared_doc.len()).expect("len");
+    assert_eq!(
+        probe.read_blob(&shared, 4).expect("read"),
+        Blob::TooLarge { size: shared_len }
+    );
+    assert_eq!(
+        (
+            probe.read_attempts(&shared),
+            probe.full_reads(),
+            probe.full_bytes()
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        probe.read_blob(&shared, shared_len).expect("read"),
+        Blob::Full(shared_doc.to_vec())
+    );
+    assert_eq!(
+        (
+            probe.read_attempts(&shared),
+            probe.full_reads(),
+            probe.full_bytes()
+        ),
+        (2, 1, shared_len)
+    );
 }
 
 /// Audit #9a: `FilePresence` entries must check `blob_size()` without inflating blobs.
@@ -195,7 +417,7 @@ fn file_presence_never_inflates_blobs() {
     let makefile_blob = store.add_blob(vec![b'#'; 512 * 1024]);
     let huge_build_rs = store.add_blob(vec![b'/'; 2 * 1024 * 1024]);
 
-    let mut root_entries = Vec::with_capacity(101);
+    let mut root_entries = Vec::with_capacity(102);
     for i in 0..100 {
         let dir = store.add_tree(vec![RawEntry {
             name: b"Makefile".to_vec(),
@@ -208,6 +430,12 @@ fn file_presence_never_inflates_blobs() {
             id: dir,
         });
     }
+    // Positive root control: root-only `Makefile` matches build.make.makefile.
+    root_entries.push(RawEntry {
+        name: b"Makefile".to_vec(),
+        mode: 0o100_644,
+        id: makefile_blob,
+    });
     root_entries.push(RawEntry {
         name: b"build.rs".to_vec(),
         mode: 0o100_644,
@@ -215,20 +443,33 @@ fn file_presence_never_inflates_blobs() {
     });
 
     let root = store.add_tree(root_entries);
-    let res = analyze_tree(&store, Some(&root), db).expect("analyze");
+    let probe = ProbeStore::new(&store);
+    let res = analyze_tree(&probe, Some(&root), db).expect("analyze");
     let svk9002 = SignalId::new(SVK_UNANALYZED_FILE).expect("svk");
+    let svk1001 = SignalId::new(SVK_AUTORUN_MATCH).expect("svk");
     assert!(
         res.findings
             .iter()
             .any(|f| f.signal_id == svk9002 && f.path.as_bytes() == b"build.rs"),
-        "oversized FilePresence entry must still fail closed with SVK9002"
+        "oversized root build.rs FilePresence must fail closed with SVK9002"
+    );
+    assert!(
+        res.findings.iter().any(|f| {
+            f.signal_id == svk1001
+                && f.path.as_bytes() == b"Makefile"
+                && f.db_entry_id.as_deref() == Some("build.make.makefile")
+        }),
+        "matching root Makefile must emit the positive FilePresence finding"
     );
     assert_eq!(
-        store.blob_reads(),
+        probe.read_attempts(&huge_build_rs) + probe.read_attempts(&makefile_blob),
         0,
-        "FilePresence must use blob_size() without inflating any blob"
+        "FilePresence must not read blobs"
     );
-    assert_eq!(store.blob_bytes_read(), 0);
+    assert!(probe.size_queries(&huge_build_rs) >= 1);
+    assert!(probe.size_queries(&makefile_blob) >= 1);
+    assert_eq!((probe.full_reads(), probe.full_bytes()), (0, 0));
+    assert_eq!((store.blob_reads(), store.blob_bytes_read()), (0, 0));
 }
 
 /// Audit #9b: `*.pem` inspection must deduplicate by blob id and enforce
