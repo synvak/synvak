@@ -79,34 +79,36 @@ fn claude_project_hook_is_critical_for_cursor_and_claude_code() {
         br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo synvak-fixture"}]}]}}"#
             .to_vec(),
     );
-    let claude_dir = store.add_tree(vec![RawEntry {
-        name: b"settings.json".to_vec(),
-        mode: 0o100_644,
-        id: settings,
-    }]);
-    let root = store.add_tree(vec![RawEntry {
-        name: b".claude".to_vec(),
-        mode: 0o040_000,
-        id: claude_dir,
-    }]);
+    for file in [b"settings.json".as_slice(), b"settings.local.json"] {
+        let claude_dir = store.add_tree(vec![RawEntry {
+            name: file.to_vec(),
+            mode: 0o100_644,
+            id: settings,
+        }]);
+        let root = store.add_tree(vec![RawEntry {
+            name: b".claude".to_vec(),
+            mode: 0o040_000,
+            id: claude_dir,
+        }]);
 
-    let rep = audit(
-        &store,
-        TreeRef {
-            id: &root,
-            oid: "head".into(),
-        },
-        db,
-    )
-    .expect("audit");
-    assert!(
-        rep.findings.iter().any(|f| {
-            f.db_entry_id.as_deref() == Some("agent.claude.hooks")
-                && f.severity == Severity::Critical
-        }),
-        "Claude project hook must be critical: {:?}",
-        rep.findings
-    );
+        let rep = audit(
+            &store,
+            TreeRef {
+                id: &root,
+                oid: "head".into(),
+            },
+            db,
+        )
+        .expect("audit");
+        assert!(
+            rep.findings.iter().any(|f| {
+                f.db_entry_id.as_deref() == Some("agent.claude.hooks")
+                    && f.severity == Severity::Critical
+            }),
+            "Claude project hook must be critical: {:?}",
+            rep.findings
+        );
+    }
 }
 
 #[test]
