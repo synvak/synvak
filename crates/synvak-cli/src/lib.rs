@@ -5,6 +5,7 @@
 
 pub mod args;
 mod config_file;
+mod repository;
 pub mod run;
 
 /// Usage text printed for `--help`, and after a usage error on `stderr`.
@@ -18,8 +19,8 @@ Commands:
   help                  Print this help
   version               Print the version
 
-Revisions are full object ids or exact reference names (HEAD, main,
-v1.0, refs/heads/main).
+Revisions accept a full object id, a reference name (HEAD, main, v1.0,
+refs/heads/main), or ancestor suffixes ~N and ^N (HEAD~1, HEAD^).
 
 Options:
   --format <text|json>  Output format on stdout (default: text)
@@ -32,6 +33,7 @@ Options:
   --color <WHEN>        Color text output: never, auto, always
                         (default: auto; NO_COLOR disables auto)
   --repo <PATH>         Repository to analyze (default: .)
+                        Parent folders are searched for .git
   -h, --help            Print this help
   -V, --version         Print the version
 
