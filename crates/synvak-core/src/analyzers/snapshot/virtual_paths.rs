@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use synvak_db::Db;
 use synvak_db::schema::Entry;
 
-use super::TreeSnapshot;
+use super::{MAX_PROJECTED_SYMLINK_BYTES, TreeSnapshot};
 use crate::analyzers::tree::gitlink::{GitlinkCheck, is_catalog_location, links_into_gitlink};
 use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
 use crate::git::{
@@ -69,6 +69,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             .collect();
 
         let mut projected_remaining = MAX_PROJECTED_SYMLINK_PATHS;
+        let mut projected_bytes_remaining = MAX_PROJECTED_SYMLINK_BYTES;
         let mut collected: BTreeMap<RepoPath, Vec<&'db Entry>> = BTreeMap::new();
 
         for entry in &self.walk.entries {
@@ -106,6 +107,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 initial_prefix,
                 resolve_budget,
                 &mut projected_remaining,
+                &mut projected_bytes_remaining,
                 &mut collected,
                 &mut out.budget_exceeded,
                 &mut out.gitlink_hits,
@@ -136,6 +138,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
         initial_prefix: Vec<u8>,
         resolve_budget: &mut ResolveBudget,
         projected_remaining: &mut usize,
+        projected_bytes_remaining: &mut usize,
         collected: &mut BTreeMap<RepoPath, Vec<&'db Entry>>,
         budget_exceeded: &mut BTreeSet<RepoPath>,
         gitlink_hits: &mut BTreeSet<RepoPath>,
@@ -176,6 +179,11 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                     budget_exceeded.insert(root_link.clone());
                     continue;
                 }
+                if projected_len > *projected_bytes_remaining {
+                    budget_exceeded.insert(root_link.clone());
+                    return;
+                }
+                *projected_bytes_remaining -= projected_len;
                 let mut vbytes = Vec::with_capacity(projected_len);
                 vbytes.extend_from_slice(virtual_prefix.as_bytes());
                 vbytes.push(b'/');

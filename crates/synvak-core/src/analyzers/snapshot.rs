@@ -9,6 +9,10 @@ use crate::git::{
 };
 use crate::path::RepoPath;
 
+/// Maximum cumulative virtual-path bytes projected through directory symlinks
+/// per tree before failing closed with `SVK9002` (32 MiB, ADR-0008 §2).
+pub const MAX_PROJECTED_SYMLINK_BYTES: usize = 32 * 1024 * 1024;
+
 /// A metadata-only walk of one tree plus its symlink index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeSnapshot<Id> {

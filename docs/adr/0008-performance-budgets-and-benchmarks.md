@@ -1,6 +1,6 @@
 # ADR-0008: Performance Budgets, Tiered Limits, and CI Benchmarks
 
-- **Status:** Accepted (Amended 2026-12-22)
+- **Status:** Accepted (Amended 2026-12-31)
 - **Date:** 2026-12-04
 
 ## Context
@@ -33,6 +33,7 @@
    - Iterative X25 reference traversal with `visited` `BTreeSet` and deterministic caps (`MAX_REF_NODES = 1024`, `MAX_REF_DEPTH = 16`).
    - Deterministic ignore-rule cap per ignore file (`MAX_IGNORE_RULES = 10_000`, fail-closed). This is about `.gitignore`-style files; the `[[ignore]]` list of `synvak.toml` has its own cap of 256.
    - **Worst case (2026-12-22 amendment):** a limit is valid only if the most expensive input it still accepts stays affordable. ADR-0018 §3 says how to test it.
+6. **Directory-symlink projection budgets (2026-12-31 amendment):** Each projected virtual path must stay `<= MAX_PATH_BYTES` (4,096 bytes), and cumulative projected virtual-path bytes per tree are capped at `MAX_PROJECTED_SYMLINK_BYTES = 32 MiB` alongside `MAX_PROJECTED_SYMLINK_PATHS = 50,000`. Exceeding any cap fails closed with `SVK9002` on the root link and stops that link's projection. The 32 MiB cap is at most 1/8 of the 256 MB `audit` budget and 1/12 of the 384 MB `diff` budget, leaving room for the walk, index, and report.
 
 ### 3. CI Benchmarks (Jitter-Resistant)
 - `criterion` microbenchmarks for parsers/matchers + end-to-end benchmark on a deterministic synthetic repo (10k / 100k files).
