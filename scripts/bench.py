@@ -4,7 +4,9 @@
 Methodology (see docs/calibration/benchmark-design.md): warmup runs, >=7
 measured repetitions, median/MAD/p95 with Tukey outlier *warnings* (never
 silent drops), interleaved A/B against a baseline binary (RMIT, seeded),
-exact child peak RSS via wait4/ru_maxrss, output SHA-256 determinism check,
+child peak RSS via wait4/ru_maxrss (exact only above the recording-harness
+RSS floor; an upper bound at or below that floor, flagged per run via
+rss_exact), output SHA-256 determinism check,
 and finding counts split so SVK9xxx incomplete-analysis findings can never
 inflate true detections. Wall-clock deltas on shared CI runners are
 informational only (ADR-0008 §3); pass --fail-on-budget to gate on the
@@ -32,9 +34,15 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
+
+try:
+    import resource
+except ImportError:  # Windows: wait4 is unavailable, but module must import.
+    resource = None  # type: ignore[assignment]
 
 Z_95 = 1.959963984540054  # standard normal 97.5th percentile
 
@@ -71,7 +79,7 @@ def summarize_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
     if not runs:
         raise ValueError("at least one run is required")
     wall = [float(r["wall_ms"]) for r in runs]
-    return {
+    summary: dict[str, Any] = {
         "wall_ms": _stats(wall),
         "rss_kib": _stats([float(r["rss_kib"]) for r in runs], integer=True),
         "user_ms": _stats([float(r["user_ms"]) for r in runs]),
@@ -79,6 +87,14 @@ def summarize_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "outliers_wall": tukey_outliers(wall),
         "runs": len(runs),
     }
+    if all("rss_floor_kib" in run for run in runs):
+        exact_runs = sum(1 for run in runs if run.get("rss_exact"))
+        summary["rss_floor_kib"] = _stats(
+            [float(run["rss_floor_kib"]) for run in runs], integer=True
+        )
+        summary["rss_exact_runs"] = exact_runs
+        summary["rss_all_exact"] = exact_runs == len(runs)
+    return summary
 
 
 def wilson_interval(successes: int, total: int) -> tuple[float | None, float | None]:
@@ -149,27 +165,33 @@ def resolve_binary(explicit: str | None) -> Path:
         path = Path(explicit)
         if not path.is_file():
             raise ValueError(f"synvak binary not found at {path}")
+        if not os.access(path, os.X_OK):
+            raise ValueError(f"synvak binary is not executable: {path}")
         return path.resolve()
     for candidate in (Path("target/release/synvak"), Path("target/debug/synvak")):
-        if candidate.is_file():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate.resolve()
     raise ValueError("no synvak binary found; build release or pass --binary")
 
 
-def binary_info(path: Path) -> dict[str, Any]:
+def binary_info(path: Path, version_timeout_s: float = 5.0) -> dict[str, Any]:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
-    version = subprocess.run(
-        [str(path), "--version"], capture_output=True, text=True,
-        env=child_env(), check=False, timeout=30,
-    )
+    try:
+        version = subprocess.run(
+            [str(path), "--version"], capture_output=True, text=True,
+            env=child_env(), check=False, timeout=version_timeout_s,
+        )
+        version_text = (version.stdout or version.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired):
+        version_text = ""
     return {
         "path": str(path),
         "sha256": digest.hexdigest(),
         "size_bytes": path.stat().st_size,
-        "version": (version.stdout or version.stderr).strip(),
+        "version": version_text,
     }
 
 
@@ -179,17 +201,44 @@ def build_argv(binary: Path, mode: str, repo: str, base: str, head: str) -> list
     return [str(binary), "audit", head, "--repo", repo, "--format", "json"]
 
 
-def run_once(argv: list[str]) -> tuple[dict[str, Any], bytes]:
-    """Run once; return (wall/user/system ms, peak RSS KiB, rc) and stdout."""
+def run_once(
+    argv: list[str], timeout_s: float = 300.0
+) -> tuple[dict[str, Any], bytes]:
+    """Run once with a hard timeout; return sample metrics and stdout bytes.
+
+    The wait4 reap runs in a thread so the timeout can kill a hung child
+    instead of blocking forever. A timed-out sample is marked as such and
+    its exit code is the kill signal's, never a success.
+    """
+    floor_kib = 0
+    if resource is not None:
+        floor_kib = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform == "darwin":  # macOS reports bytes; Linux reports KiB.
+            floor_kib //= 1024
     with tempfile.TemporaryDirectory(prefix="synvak-bench-") as tmp:
         out_path, err_path = Path(tmp) / "out", Path(tmp) / "err"
+        holder: dict[str, Any] = {}
         with out_path.open("wb") as out, err_path.open("wb") as err:
             start = time.perf_counter_ns()
             proc = subprocess.Popen(argv, stdout=out, stderr=err, env=child_env())
-            _, status, usage = os.wait4(proc.pid, 0)
+
+            def reap() -> None:
+                _, status, usage = os.wait4(proc.pid, 0)
+                holder["status"] = status
+                holder["usage"] = usage
+
+            reaper = threading.Thread(target=reap, daemon=True)
+            reaper.start()
+            reaper.join(timeout_s)
+            timed_out = reaper.is_alive()
+            if timed_out:
+                proc.kill()
+            reaper.join()
             wall_ms = (time.perf_counter_ns() - start) / 1_000_000.0
-            proc.returncode = os.waitstatus_to_exitcode(status)
+            proc.returncode = os.waitstatus_to_exitcode(holder["status"])
         data = out_path.read_bytes()
+        stderr_text = err_path.read_bytes()[:65_536].decode(errors="replace")
+    usage = holder["usage"]
     rss = usage.ru_maxrss
     if sys.platform == "darwin":  # macOS reports bytes; Linux reports KiB.
         rss //= 1024
@@ -198,7 +247,11 @@ def run_once(argv: list[str]) -> tuple[dict[str, Any], bytes]:
         "user_ms": round(usage.ru_utime * 1000, 3),
         "system_ms": round(usage.ru_stime * 1000, 3),
         "rss_kib": int(rss),
+        "rss_floor_kib": floor_kib,
+        "rss_exact": int(rss) > floor_kib,
         "exit_code": proc.returncode,
+        "timeout": timed_out,
+        "stderr": stderr_text.strip()[:500],
     }
     return sample, data
 
@@ -213,9 +266,16 @@ def measure_binary(
     errors: list[str] = []
     hashes: set[str] = set()
     for _ in range(count):
-        sample, data = run_once(argv)
+        sample, data = run_once(argv, args.timeout_seconds)
+        if sample.get("timeout"):
+            errors.append(
+                f"{label}: timed out after {args.timeout_seconds}s: {sample['stderr']}"
+            )
+            continue
         if sample["exit_code"] != 0:
-            errors.append(f"{label}: synvak exited {sample['exit_code']}")
+            errors.append(
+                f"{label}: synvak exited {sample['exit_code']}: {sample['stderr']}"
+            )
             continue
         try:
             parsed = parse_report(data)
@@ -238,6 +298,16 @@ def pct_delta(candidate: float, baseline: float) -> float | None:
     return round((candidate - baseline) / baseline * 100, 3)
 
 
+def report_out_error(path: str) -> str | None:
+    """Return an error string if the report path is not writable, else None."""
+    try:
+        with open(path, "a", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        return f"cannot write --report-out {path}: {exc}"
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("--binary", help="candidate synvak binary (default: target/release)")
@@ -249,6 +319,10 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=7, help="measured repetitions (default: 7)")
     parser.add_argument("--warmup", type=int, default=1, help="discarded warmup runs (default: 1)")
     parser.add_argument("--seed", type=int, default=42, help="RMIT shuffle seed (default: 42)")
+    parser.add_argument(
+        "--timeout-seconds", type=float, default=300.0,
+        help="per-run hard timeout; a hung child is killed (default: 300)",
+    )
     parser.add_argument("--max-wall-ms", type=float, help="informational unless --fail-on-budget")
     parser.add_argument("--max-rss-mib", type=float, help="informational unless --fail-on-budget")
     parser.add_argument("--fail-on-budget", action="store_true")
@@ -256,13 +330,20 @@ def main() -> int:
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
         parser.error("--runs must be >= 1 and --warmup >= 0")
+    if args.timeout_seconds <= 0:
+        parser.error("--timeout-seconds must be > 0")
     if not wait4_supported():
         print(
             "ERROR: bench.py requires os.wait4 (Linux/macOS child rusage); "
-            "this platform cannot measure exact peak RSS",
+            "this platform cannot measure child peak RSS",
             file=sys.stderr,
         )
         return 2
+    if args.report_out:
+        report_error = report_out_error(args.report_out)
+        if report_error is not None:
+            print(f"ERROR: {report_error}", file=sys.stderr)
+            return 2
 
     try:
         candidate = resolve_binary(args.binary)
@@ -275,9 +356,17 @@ def main() -> int:
     if baseline is not None:
         binaries["baseline"] = baseline
     errors: list[str] = []
-    for label, binary in binaries.items():
-        _, _, warm_errors, _ = measure_binary(label, binary, args, measured=False)
-        errors.extend(warm_errors)
+    if baseline is not None and args.warmup:
+        for label in interleaved_order(args.warmup, args.seed):
+            one_warm = argparse.Namespace(**{**vars(args), "runs": 1, "warmup": 1})
+            _, _, warm_errors, _ = measure_binary(
+                label, binaries[label], one_warm, measured=False
+            )
+            errors.extend(warm_errors)
+    else:
+        for label, binary in binaries.items():
+            _, _, warm_errors, _ = measure_binary(label, binary, args, measured=False)
+            errors.extend(warm_errors)
 
     hashes_by_label: dict[str, set[str]] = {label: set() for label in binaries}
     samples: dict[str, list[dict[str, Any]]] = {label: [] for label in binaries}
@@ -341,7 +430,7 @@ def main() -> int:
         "binaries": {label: binary_info(path) for label, path in binaries.items()},
         "scenario": {"repo": args.repo, "mode": args.mode, "base": args.base,
                      "head": args.head, "runs": args.runs, "warmup": args.warmup,
-                     "seed": args.seed},
+                     "seed": args.seed, "timeout_seconds": args.timeout_seconds},
         "results": sections,
         "comparison": comparison,
         "budgets": {"max_wall_ms": args.max_wall_ms, "max_rss_mib": args.max_rss_mib,
@@ -357,6 +446,9 @@ def main() -> int:
         print(f"{label}: median {s['wall_ms']['median']} ms, "
               f"p95 {s['wall_ms']['p95']} ms, peak RSS {s['rss_kib']['median']} KiB "
               f"({s['runs']} runs, outliers {s['outliers_wall']})")
+        found = section.get("findings")
+        if found and found.get("deterministic_output") is False:
+            print(f"WARNING: {label}: nondeterministic output across runs")
     if comparison:
         print(f"delta vs baseline: wall {comparison['wall_ms_median_pct_delta']}%, "
               f"rss {comparison['rss_kib_median_pct_delta']}%")

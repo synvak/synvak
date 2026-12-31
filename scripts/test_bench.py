@@ -3,12 +3,16 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
+import time
 import types
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location(
     "bench", Path(__file__).with_name("bench.py")
@@ -43,6 +47,35 @@ class SummarizeRunsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.summarize_runs([])
 
+    def test_rss_floor_stats_included_only_when_every_run_has_floor(self):
+        runs = [
+            {"wall_ms": 10.0, "rss_kib": 30000, "user_ms": 1.0, "system_ms": 1.0,
+             "rss_floor_kib": 20000, "rss_exact": True},
+            {"wall_ms": 11.0, "rss_kib": 19000, "user_ms": 1.0, "system_ms": 1.0,
+             "rss_floor_kib": 21000, "rss_exact": False},
+        ]
+        stats = bench.summarize_runs(runs)
+        self.assertEqual(stats["rss_floor_kib"]["median"], 20500)
+        self.assertIsInstance(stats["rss_floor_kib"]["min"], int)
+        self.assertEqual(stats["rss_exact_runs"], 1)
+        self.assertIs(stats["rss_all_exact"], False)
+        legacy_run = {
+            "wall_ms": 10.0, "rss_kib": 30000, "user_ms": 1.0, "system_ms": 1.0,
+        }
+        legacy = bench.summarize_runs([legacy_run])
+        self.assertNotIn("rss_floor_kib", legacy)
+        self.assertNotIn("rss_all_exact", legacy)
+
+
+class ResolveBinaryTest(unittest.TestCase):
+    def test_rejects_non_executable_temp_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "synvak"
+            fake.write_text("#!/bin/sh\n")
+            fake.chmod(0o644)
+            with self.assertRaises(ValueError):
+                bench.resolve_binary(str(fake))
+
 
 class Wait4SupportTest(unittest.TestCase):
     def test_module_without_wait4_is_rejected(self):
@@ -52,6 +85,55 @@ class Wait4SupportTest(unittest.TestCase):
         import os
 
         self.assertEqual(bench.wait4_supported(), hasattr(os, "wait4"))
+
+
+class RunOnceTimeoutTest(unittest.TestCase):
+    def test_hung_child_is_killed_not_awaited_forever(self):
+        if not hasattr(os, "wait4"):
+            self.skipTest("wait4 unavailable on this platform")
+        start = time.monotonic()
+        sample, _ = bench.run_once(["sleep", "30"], timeout_s=0.2)
+        self.assertTrue(sample["timeout"])
+        self.assertNotEqual(sample["exit_code"], 0)
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_fast_child_is_not_timed_out(self):
+        if not hasattr(os, "wait4"):
+            self.skipTest("wait4 unavailable on this platform")
+        sample, _ = bench.run_once(["true"], timeout_s=10.0)
+        self.assertFalse(sample["timeout"])
+        self.assertEqual(sample["exit_code"], 0)
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and hasattr(os, "wait4"),
+        "Linux wait4 only",
+    )
+    def test_child_rss_floor_marks_small_child_inexact(self):
+        ballast = bytearray(200 << 20)
+        sample, _ = bench.run_once(["/bin/true"], timeout_s=10.0)
+        self.assertGreaterEqual(sample["rss_floor_kib"], 150 * 1024)
+        self.assertFalse(sample["rss_exact"])
+        self.assertIsNotNone(ballast)
+
+    def test_binary_info_survives_a_hanging_version_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "fake-synvak"
+            fake.write_text("#!/bin/sh\nsleep 30\n")
+            fake.chmod(0o755)
+            start = time.monotonic()
+            info = bench.binary_info(fake, version_timeout_s=0.2)
+            self.assertEqual(info["version"], "")
+            self.assertLess(time.monotonic() - start, 10)
+
+
+class MainCliTest(unittest.TestCase):
+    def test_unwritable_report_out_returns_2_before_measuring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing-dir" / "report.json")
+            argv = ["bench.py", "--repo", tmp, "--report-out", missing]
+            with mock.patch.object(bench, "wait4_supported", return_value=True), \
+                    mock.patch.object(sys, "argv", argv):
+                self.assertEqual(bench.main(), 2)
 
 
 class WilsonIntervalTest(unittest.TestCase):
