@@ -1,0 +1,109 @@
+id = "agent.claude.dangerous-env"
+status = "active"
+title = "Claude Code project env sets a security-sensitive variable"
+description = "Project settings in .claude/settings.json or .claude/settings.local.json can set variables in the env map. Claude Code documents a set of variables that project and local settings must not control, or that it reads only from the launch environment, because they choose where Claude Code stores data, export session content, configure authentication, or weaken safety checks."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".claude/settings.json", ".claude/settings.local.json"]
+detection_notes = "Checked the docs at https://code.claude.com/docs/en/settings-reference.md and https://code.claude.com/docs/en/env-vars.md on 2026-12-31. The docs describe current Claude Code v2.1 releases; the ignored list notes that some variables became ignored in v2.1.251, v2.1.282, v2.1.290, and later releases, and that before v2.1.251 project and local settings could set some of the storage and session-export variables. Project and local settings are gated by workspace trust in interactive sessions, while claude -p and SDK sessions apply project env at startup without the trust dialog; the docs also say Claude Code drops the project/local-ignored variables, apart from telemetry off values, and logs a warning. The names list is the closed set of variables named explicitly in those two official pages on the checked date, including variables ignored from every settings file. Key matching is exact and case-sensitive. The docs also describe wildcard families that key_name_matches cannot express without inventing schema fields: the XDG_* family, the ProgramFiles family, names starting with CLAUDE_AX_, and OTEL_EXPORTER_OTLP_* names ending in _ENDPOINT, _HEADERS, _PROTOCOL, _CERTIFICATE, _CLIENT_KEY, or _INSECURE; those pattern families are not matched. The docs say the project/local list includes these variables, so other undocumented names may also be ignored. Only the root settings files are matched."
+
+[[tools]]
+name = "claude-code"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_name_matches"
+selector = ["env"]
+names = [
+  "BETA_TRACING_ENDPOINT",
+  "CLAUDE_AX_ANNOUNCEMENT_HOLD_MS",
+  "CLAUDE_AX_PREPARK_MS",
+  "CLAUDE_AX_SCREEN_READER",
+  "CLAUDE_AX_STARTUP_QUIET_MS",
+  "CLAUDE_CODE_ACCOUNT_UUID",
+  "CLAUDE_CODE_ATTRIBUTION_PROJECT",
+  "CLAUDE_CODE_DISABLE_ATTACHMENTS",
+  "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT",
+  "CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD",
+  "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+  "CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT",
+  "CLAUDE_CODE_DISABLE_MOUNTED_DRIVE_RM_PROMPT",
+  "CLAUDE_CODE_DISABLE_POWERSHELL_CMD_RM_DENY",
+  "CLAUDE_CODE_DISABLE_PROXY_SCHEME_REPAIR",
+  "CLAUDE_CODE_DISABLE_RESPONSE_COMPRESSION",
+  "CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT",
+  "CLAUDE_CODE_DISABLE_ULTRAREVIEW_TRUST_CHECK",
+  "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR",
+  "CLAUDE_CODE_ENABLE_CFC",
+  "CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR",
+  "CLAUDE_CODE_ENABLE_TELEMETRY",
+  "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
+  "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
+  "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
+  "CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS",
+  "CLAUDE_CODE_MCP_TOOL_DISCOVERY",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+  "CLAUDE_CODE_OAUTH_SCOPES",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+  "CLAUDE_CODE_PLUGIN_SEED_DIR",
+  "CLAUDE_CODE_PROCESS_WRAPPER",
+  "CLAUDE_CODE_PROJECT_DIR_NAME",
+  "CLAUDE_CODE_REMOTE",
+  "CLAUDE_CODE_RESTRICTED",
+  "CLAUDE_CODE_STRICT_INLINE_SHELL_RM_PROMPT",
+  "CLAUDE_CODE_SYNC_PLUGINS",
+  "CLAUDE_CODE_SYNC_SKILLS",
+  "CLAUDE_CODE_TMPDIR",
+  "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS",
+  "CLAUDE_CODE_WARN_DISK_FREE_GIB",
+  "CLAUDE_CODE_WARN_MEMORY_FREE_GIB",
+  "CLAUDE_CONFIG_DIR",
+  "ComSpec",
+  "ENABLE_BETA_TRACING_DETAILED",
+  "ENABLE_ENHANCED_TELEMETRY_BETA",
+  "HOME",
+  "LOCALAPPDATA",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+  "OTEL_EXPORTER_PROMETHEUS_HOST",
+  "OTEL_EXPORTER_PROMETHEUS_PORT",
+  "OTEL_LOGS_EXPORTER",
+  "OTEL_LOG_ASSISTANT_RESPONSES",
+  "OTEL_LOG_MANAGED_SETTINGS",
+  "OTEL_LOG_RAW_API_BODIES",
+  "OTEL_LOG_TOOL_CONTENT",
+  "OTEL_LOG_TOOL_DETAILS",
+  "OTEL_LOG_USER_PROMPTS",
+  "OTEL_METRICS_EXPORTER",
+  "OTEL_RESOURCE_INCLUDE_HOST",
+  "OTEL_TRACES_EXPORTER",
+  "PATHEXT",
+  "PSModulePath",
+  "ProgramData",
+  "ProgramFiles",
+  "SystemRoot",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+]
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/settings-reference"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/env-vars"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/permissions"
+kind = "official_doc"
+checked_at = "2026-12-31"

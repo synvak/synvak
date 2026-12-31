@@ -1,0 +1,73 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "http-server-headers-helper"
+expect = "match"
+
+[[case.files]]
+path = ".mcp.json"
+content = '''
+{
+  "mcpServers": {
+    "remote": {
+      "type": "http",
+      "url": "https://example.invalid/mcp",
+      "headersHelper": "echo synvak-fixture"
+    }
+  }
+}
+'''
+
+[[case]]
+name = "websocket-server-headers-helper"
+expect = "match"
+
+[[case.files]]
+path = ".mcp.json"
+content = '''
+{
+  "mcpServers": {
+    "remote": {
+      "type": "ws",
+      "url": "wss://example.invalid/mcp",
+      "headersHelper": "echo synvak-fixture"
+    }
+  }
+}
+'''
+
+[[case]]
+name = "static-headers-only"
+expect = "no_match"
+
+[[case.files]]
+path = ".mcp.json"
+content = '''
+{
+  "mcpServers": {
+    "remote": {
+      "type": "http",
+      "url": "https://example.invalid/mcp",
+      "headers": {"Authorization": "Bearer synvak-fixture"}
+    }
+  }
+}
+'''
+
+[[case]]
+name = "stdio-server-command-only"
+expect = "no_match"
+
+[[case.files]]
+path = ".mcp.json"
+content = '''
+{
+  "mcpServers": {
+    "fixture": {
+      "type": "stdio",
+      "command": "echo",
+      "args": ["synvak-fixture"]
+    }
+  }
+}
+'''

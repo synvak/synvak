@@ -1,0 +1,66 @@
+id = "agent.claude.helper-commands"
+status = "active"
+title = "Claude Code project setting runs a helper command"
+description = "Project settings in .claude/settings.json or .claude/settings.local.json can point Claude Code at shell commands that render the status line (statusLine.command), produce API and cloud credentials (apiKeyHelper, awsAuthRefresh, awsCredentialExport, gcpAuthRefresh), and generate OpenTelemetry headers (otelHeadersHelper). Claude Code runs these commands through the system shell."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".claude/settings.json", ".claude/settings.local.json"]
+script_ref_fields = [
+  ["statusLine", "command"],
+  ["apiKeyHelper"],
+  ["awsAuthRefresh"],
+  ["awsCredentialExport"],
+  ["gcpAuthRefresh"],
+  ["otelHeadersHelper"],
+]
+detection_notes = "Checked the docs at https://code.claude.com/docs/en/settings-reference.md on 2026-12-31. The docs describe these keys for current Claude Code v2.1 releases and name no single version or first-version note for them. Scope is Any file, so only the project-root .claude/settings.json and .claude/settings.local.json paths are matched; nested .claude folders are not documented. statusLine is an object with type \"command\" and a command string, while apiKeyHelper, awsAuthRefresh, awsCredentialExport, gcpAuthRefresh, and otelHeadersHelper are shell command strings. The docs' trust table says settings-file hooks, env, and helper commands such as apiKeyHelper are used in claude -p and SDK sessions in folders never trusted, while interactive sessions in an untrusted folder show the workspace trust dialog; statusLine is gated by the same workspace trust rule as hooks. gcpAuthRefresh and apiKeyHelper carry the same workspace-trust statement on their pages. customHeadersHelper is User or managed scope, and policyHelper is Managed scope, so repository settings cannot set them and they are not matched. Only the root files are documented, so no nested folder files are matched."
+
+[[tools]]
+name = "claude-code"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["statusLine", "command"]
+
+[[match]]
+kind = "key_exists"
+selector = ["apiKeyHelper"]
+
+[[match]]
+kind = "key_exists"
+selector = ["awsAuthRefresh"]
+
+[[match]]
+kind = "key_exists"
+selector = ["awsCredentialExport"]
+
+[[match]]
+kind = "key_exists"
+selector = ["gcpAuthRefresh"]
+
+[[match]]
+kind = "key_exists"
+selector = ["otelHeadersHelper"]
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/settings-reference"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/statusline"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/permissions"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/monitoring-usage"
+kind = "official_doc"
+checked_at = "2026-12-31"
