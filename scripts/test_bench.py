@@ -3,6 +3,9 @@
 
 import importlib.util
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -107,6 +110,44 @@ class InterleavedOrderTest(unittest.TestCase):
         self.assertEqual(first.count("baseline"), 6)
         for index in range(0, 12, 2):
             self.assertEqual(sorted(first[index : index + 2]), ["baseline", "candidate"])
+
+
+class SyntheticScenarioTest(unittest.TestCase):
+    """Each scenario builds deterministically and carries its marker paths."""
+
+    def _tree(self, scenario: str) -> str:
+        script = Path(__file__).with_name("make-synthetic-repo.py")
+        with tempfile.TemporaryDirectory(prefix="synvak-scenario-") as tmp:
+            repo = str(Path(tmp) / scenario)
+            subprocess.run(
+                [sys.executable, str(script), repo, "--files", "300",
+                 "--scenario", scenario],
+                check=True, capture_output=True, text=True,
+            )
+            out = subprocess.run(
+                ["git", "-C", repo, "ls-tree", "-r", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            return out
+
+    def test_uniform_has_fixed_catalog(self):
+        tree = self._tree("uniform")
+        self.assertIn("\t.envrc", tree)
+        self.assertIn("\t.vscode/tasks.json", tree)
+
+    def test_catalog_heavy_has_service_catalogs(self):
+        tree = self._tree("catalog-heavy")
+        self.assertGreaterEqual(tree.count("svc"), 100)
+
+    def test_padding_sorts_before_moved_catalog(self):
+        tree = self._tree("padding")
+        self.assertIn("!pad000000.txt", tree)
+        self.assertIn("\tzzz/.envrc", tree)
+
+    def test_symlink_scenario_projects_payload(self):
+        tree = self._tree("symlink")
+        self.assertIn("120000 blob", tree.split("linkdir")[0][-80:])
+        self.assertIn("\tpayload/.vscode/tasks.json", tree)
 
 
 if __name__ == "__main__":

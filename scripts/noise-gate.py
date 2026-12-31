@@ -138,6 +138,17 @@ def summarize_latencies(values: list[float]) -> dict[str, float]:
     }
 
 
+def wilson_95(successes: int, total: int) -> list[float | None]:
+    """Wilson 95% interval via bench.py (single source for the formula)."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from bench import wilson_interval
+
+    lo, hi = wilson_interval(successes, total)
+    return [lo, hi]
+
+
 def run_recall_gate(binary: Path, fixtures_dir: Path) -> dict[str, Any]:
     """Verify 100% recall on `match` fixtures and 0 false matches on `no_match`."""
     fixture_files = sorted(fixtures_dir.glob("*/fixture.toml"))
@@ -571,9 +582,27 @@ def run_noise_gate(
 
     evaluated = len(targets) - len(errors)
     rate = (len(flagged_prs) / evaluated) if evaluated > 0 else 1.0
+    entry_flagged: Counter[str] = Counter()
+    for pr in flagged_prs:
+        entries = {
+            f.get("db_entry_id") or f["signal_id"] for f in pr["findings"]
+        }
+        for entry in entries:
+            entry_flagged[entry] += 1
+    per_entry_fp_rate = {
+        entry: {
+            "flagged_prs": count,
+            "evaluated_prs": evaluated,
+            "rate": round(count / evaluated, 6) if evaluated else 0.0,
+            "wilson_95": wilson_95(count, evaluated),
+        }
+        for entry, count in sorted(entry_flagged.items())
+    }
     result = {
         "total_prs": len(targets), "evaluated_prs": evaluated, "error_prs": len(errors),
         "flagged_prs_count": len(flagged_prs), "flagged_rate": round(rate, 6),
+        "flagged_rate_wilson_95": wilson_95(len(flagged_prs), evaluated),
+        "per_entry_fp_rate": per_entry_fp_rate,
         "max_fp_rate": max_fp_rate, "signal_breakdown": dict(signal_counts.most_common()),
         "flagged_prs": flagged_prs, "errors": errors, "latency_ms": summarize_latencies(latencies_ms),
         "over_soft_budget_count": slow_soft, "over_hard_budget": slow_hard,

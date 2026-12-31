@@ -2,13 +2,20 @@
 """Create a deterministic synthetic git repository for timing synvak.
 
 Usage:
-  python3 scripts/make-synthetic-repo.py PATH [--files N]
+  python3 scripts/make-synthetic-repo.py PATH [--files N] [--scenario NAME]
 
 PATH must not exist. The repository gets two commits on `main`, and `base`
 points at the first, so both `synvak audit --repo PATH` and
 `synvak diff base HEAD --repo PATH` can be measured. The first commit has N files
 (default 10000): ordinary source files plus a few inert catalog files. Files are
 only written to the object store, never checked out.
+
+Scenarios stress different code paths under the same file count:
+  uniform        ordinary files plus the fixed CATALOG (default, historic)
+  catalog-heavy  half the tree is catalog paths in per-service directories
+  padding        `!pad*` Tier-2 padding files sorting before a `zzz/` catalog
+  symlink        a directory symlink (`linkdir -> payload`) with catalog files
+                 under the target, exercising virtual-path projection
 
 Requires git 2.32 or newer. A failed run leaves PATH behind; remove it before
 running again.
@@ -64,9 +71,59 @@ def write_data(out: IO[bytes], text: str) -> None:
     out.write(b"\n")
 
 
-def write_file(out: IO[bytes], path: str, text: str) -> None:
-    out.write(f"M 100644 inline {path}\n".encode())
+Entry = tuple[str, str, str]  # (path, text, git mode)
+
+
+def write_file(out: IO[bytes], entry: Entry) -> None:
+    path, text, mode = entry
+    out.write(f"M {mode} inline {path}\n".encode())
     write_data(out, text)
+
+
+def ordinary_entries(count: int, start: int = 0) -> tuple[list[Entry], list[int]]:
+    entries = [
+        (ordinary_path(index), source(index, 0), "100644")
+        for index in range(start, start + count)
+    ]
+    return entries, list(range(start, start + count))
+
+
+def scenario_entries(files: int, scenario: str) -> tuple[list[Entry], list[int]]:
+    """First-commit entries plus the ordinary indices the 2nd commit touches."""
+    catalog: list[Entry] = [(p, t, "100644") for p, t in CATALOG.items()]
+    if scenario == "uniform":
+        ordinary, indices = ordinary_entries(files - len(catalog))
+        return catalog + ordinary, indices
+    if scenario == "catalog-heavy":
+        templates = list(CATALOG.items())
+        heavy: list[Entry] = []
+        service = 0
+        while len(heavy) < files // 2:
+            for relpath, text in templates:
+                if len(heavy) >= files // 2:
+                    break
+                heavy.append((f"svc{service:04}/{relpath}", text, "100644"))
+            service += 1
+        ordinary, indices = ordinary_entries(files - len(heavy))
+        return heavy + ordinary, indices
+    if scenario == "padding":
+        moved = [(f"zzz/{p}", t, "100644") for p, t in CATALOG.items()]
+        ordinary, indices = ordinary_entries(10)
+        padding_count = files - len(moved) - len(ordinary)
+        padding: list[Entry] = [
+            (f"!pad{index:06}.txt", "padding\n", "100644")
+            for index in range(padding_count)
+        ]
+        return padding + moved + ordinary, indices
+    if scenario == "symlink":
+        extra: list[Entry] = [
+            ("payload/.vscode/tasks.json", CATALOG[".vscode/tasks.json"], "100644"),
+            ("payload/run.sh", f"{FIXTURE}\n", "100755"),
+            ("linkdir", "payload", "120000"),
+        ]
+        ordinary, indices = ordinary_entries(files - len(catalog) - len(extra))
+        return catalog + extra + ordinary, indices
+    raise ValueError(f"unknown scenario: {scenario}")
 
 
 def write_commit(
@@ -77,21 +134,19 @@ def write_commit(
     write_data(out, message)
 
 
-def write_stream(out: IO[bytes], files: int) -> None:
-    ordinary = files - len(CATALOG)
+def write_stream(out: IO[bytes], files: int, scenario: str) -> None:
+    entries, ordinary_indices = scenario_entries(files, scenario)
     write_commit(out, FIRST_DATE, "synthetic base", mark=b"mark :1\n")
-    for path, text in CATALOG.items():
-        write_file(out, path, text)
-    for index in range(ordinary):
-        write_file(out, ordinary_path(index), source(index, 0))
+    for entry in entries:
+        write_file(out, entry)
     # synvak takes no `HEAD~1`, so the diff base needs a name of its own.
     out.write(b"reset refs/heads/base\nfrom :1\n\n")
     # A later commit in the same stream continues from the branch tip.
     write_commit(out, SECOND_DATE, "synthetic change")
     out.write(b"from refs/heads/base\n")
-    write_file(out, "package.json", CHANGED_PACKAGE_JSON)
-    for index in range(0, ordinary, 100):
-        write_file(out, ordinary_path(index), source(index, 1))
+    write_file(out, ("package.json", CHANGED_PACKAGE_JSON, "100644"))
+    for index in ordinary_indices[::100]:
+        write_file(out, (ordinary_path(index), source(index, 1), "100644"))
     # With --done, git rejects a stream that stops before this line.
     out.write(b"done\n")
 
@@ -104,7 +159,7 @@ def git_environment() -> dict[str, str]:
     return env
 
 
-def create(path: str, files: int) -> None:
+def create(path: str, files: int, scenario: str) -> None:
     env = git_environment()
     os.mkdir(path)  # Fails if anything already exists there.
     subprocess.run(
@@ -117,7 +172,7 @@ def create(path: str, files: int) -> None:
     with subprocess.Popen(command, stdin=subprocess.PIPE, env=env) as process:
         assert process.stdin is not None
         try:
-            write_stream(process.stdin, files)
+            write_stream(process.stdin, files, scenario)
         except BrokenPipeError:
             pass  # git quit early; the exit code checked below says why.
         finally:
@@ -132,12 +187,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("path", help="directory to create (must not exist)")
     parser.add_argument("--files", type=int, default=10_000, help="default: 10000")
+    parser.add_argument(
+        "--scenario",
+        choices=("uniform", "catalog-heavy", "padding", "symlink"),
+        default="uniform",
+        help="default: uniform",
+    )
     args = parser.parse_args()
-    if args.files < len(CATALOG):
-        parser.error(f"--files must be at least {len(CATALOG)}")
+    minimum = len(CATALOG) + 3 if args.scenario == "symlink" else len(CATALOG) + 10
+    if args.files < minimum:
+        parser.error(f"--files must be at least {minimum} for scenario {args.scenario}")
     if os.path.lexists(args.path):
         parser.error(f"refusing to use an existing path: {args.path}")
-    create(args.path, args.files)
+    create(args.path, args.files, args.scenario)
     return 0
 
 
