@@ -12,14 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use synvak_db::Db;
-use synvak_db::schema::Entry;
-
+use super::lookup::DbLookup;
 use crate::analyzers::budget::FindingSink;
-use crate::analyzers::glob::matches_glob;
-use crate::analyzers::signals::{
-    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_severity, simple_finding,
-};
+use crate::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, simple_finding};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::finding::Severity;
 use crate::git::{EntryKind, Resolution, ResolveBudget, WalkEntry};
@@ -40,14 +35,14 @@ pub(crate) enum GitlinkCheck {
 /// a catalog path or catalog directory, and `SVK9002` if resolution is unanalyzed.
 pub(super) fn flag_catalog_gitlinks<Id: Clone + Ord>(
     snapshot: &TreeSnapshot<Id>,
-    db: &Db,
+    lookup: &DbLookup<'_>,
     by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
     resolve_budget: &mut ResolveBudget,
     findings: &mut FindingSink,
 ) {
     for entry in &snapshot.walk.entries {
         if !matches!(entry.kind, EntryKind::Gitlink | EntryKind::Symlink)
-            || !is_catalog_location(db, &entry.path)
+            || !is_catalog_location(lookup, &entry.path)
         {
             continue;
         }
@@ -69,7 +64,7 @@ pub(super) fn flag_catalog_gitlinks<Id: Clone + Ord>(
             },
         };
         findings.insert(simple_finding(
-            unanalyzed_severity_for_location(db, &entry.path, true),
+            unanalyzed_severity_for_location(lookup, &entry.path, true),
             signal,
             entry.path.clone(),
             message,
@@ -79,50 +74,19 @@ pub(super) fn flag_catalog_gitlinks<Id: Clone + Ord>(
 
 /// `path` is a catalog path itself, or a literal directory prefix of one
 /// (each entry's `case_sensitive` honored).
-pub(crate) fn is_catalog_location(db: &Db, path: &RepoPath) -> bool {
-    db.entries()
-        .iter()
-        .any(|entry| entry_covers_location(entry, path, false))
+pub(crate) fn is_catalog_location(lookup: &DbLookup<'_>, path: &RepoPath) -> bool {
+    lookup.is_catalog_location(path)
 }
 
 /// Fail-closed severity floor for an unanalyzed path or directory location
 /// (ADR-0009 §4): `Critical` when any `auto` + `none` entry covers `path`,
 /// otherwise `High`.
 pub(crate) fn unanalyzed_severity_for_location(
-    db: &Db,
+    lookup: &DbLookup<'_>,
     path: &RepoPath,
     include_recursive_dir: bool,
 ) -> Severity {
-    if db.entries().iter().any(|entry| {
-        entry_severity(entry) == Severity::Critical
-            && entry_covers_location(entry, path, include_recursive_dir)
-    }) {
-        Severity::Critical
-    } else {
-        Severity::High
-    }
-}
-
-fn entry_covers_location(entry: &Entry, path: &RepoPath, include_recursive_dir: bool) -> bool {
-    entry.paths.iter().any(|pattern| {
-        if (include_recursive_dir && pattern.starts_with("**/"))
-            || matches_glob(pattern, path, entry.case_sensitive)
-        {
-            return true;
-        }
-        let segments: Vec<&str> = pattern.split('/').collect();
-        let dirs = &segments[..segments.len().saturating_sub(1)];
-        (1..=dirs.len()).any(|k| {
-            if dirs[k - 1] == "**" {
-                include_recursive_dir
-                    && (k == 1
-                        || matches_glob(&dirs[..k - 1].join("/"), path, entry.case_sensitive)
-                        || matches_glob(&dirs[..k].join("/"), path, entry.case_sensitive))
-            } else {
-                matches_glob(&dirs[..k].join("/"), path, entry.case_sensitive)
-            }
-        })
-    })
+    lookup.unanalyzed_severity_for_location(path, include_recursive_dir)
 }
 
 /// Checks whether `link` resolves to a gitlink, continues into one, or cannot
