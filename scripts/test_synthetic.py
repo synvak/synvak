@@ -102,6 +102,15 @@ class SyntheticRepoTests(unittest.TestCase):
         self.assertIn("payload/.vscode/tasks.json", entries)
         self.assertIn("payload/.envrc", entries)
 
+    def test_base_commit_has_exactly_the_requested_files(self) -> None:
+        for scenario in ("uniform", "catalog-heavy", "padding", "symlink", "blob-bomb"):
+            with self.subTest(scenario=scenario):
+                repo = self.build(300, scenario)
+                out = subprocess.run(
+                    ["git", "-C", repo, "ls-tree", "-r", "--name-only", "base"],
+                    capture_output=True, text=True, check=True).stdout
+                self.assertEqual(len(out.splitlines()), 300)
+
 
 if __name__ == "__main__":
     unittest.main()

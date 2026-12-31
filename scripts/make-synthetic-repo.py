@@ -145,8 +145,6 @@ def symlink_entries(files: int) -> Iterator[Entry]:
     ]
     yield from catalog
     yield from extra
-    ordinary_count = files - len(catalog) - len(extra)
-    yield from ordinary_entries(range(ordinary_count))
 
 
 def scenario_entries(files: int, scenario: str) -> tuple[Iterator[Entry], range]:
@@ -161,7 +159,7 @@ def scenario_entries(files: int, scenario: str) -> tuple[Iterator[Entry], range]
         indices = range(10)
         return chain(padding_entries(files), ordinary_entries(indices)), indices
     if scenario == "symlink":
-        indices = range(files - 7)
+        indices = range(files - 8)
         return chain(symlink_entries(files), ordinary_entries(indices)), indices
     if scenario == "blob-bomb":
         indices = range(files - 1)
