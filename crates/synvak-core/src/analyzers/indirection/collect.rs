@@ -140,7 +140,6 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
             continue;
         };
         'entries: for entry in entries {
-            let entry_sev = unanalyzed_severity_for(&[entry]);
             let key = (file.id.clone(), mode, entry.id.as_str());
             let tokens = if let Some(cached) = memo.get(&key) {
                 cached.clone()
@@ -151,13 +150,13 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                 fresh
             };
             let Some(tokens) = tokens else {
-                out.overflow.flag(config_path.clone(), entry_sev);
+                out.overflow.flag(config_path.clone(), all_sev);
                 break 'entries;
             };
             for token in tokens.iter() {
                 // O(1) per remaining path once the token or byte budget is spent.
                 if tokens_left == 0 || work_bytes_left == 0 {
-                    out.overflow.flag(config_path.clone(), entry_sev);
+                    out.overflow.flag(config_path.clone(), all_sev);
                     break 'entries;
                 }
                 tokens_left -= 1;
@@ -174,7 +173,7 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                         continue;
                     }
                     if out.refs.len() >= MAX_REF_NODES {
-                        out.overflow.flag(config_path.clone(), entry_sev);
+                        out.overflow.flag(config_path.clone(), all_sev);
                         break 'entries;
                     }
                     out.refs.insert(key, (config_path.clone(), entry));
@@ -182,11 +181,11 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                 match resolve_err {
                     None => {}
                     Some(TokenResolveError::Overflow) => {
-                        out.overflow.flag(config_path.clone(), entry_sev);
+                        out.overflow.flag(config_path.clone(), all_sev);
                         break 'entries;
                     }
                     Some(TokenResolveError::Gitlink) => {
-                        out.gitlink_refs.flag(config_path.clone(), entry_sev);
+                        out.gitlink_refs.flag(config_path.clone(), all_sev);
                     }
                 }
             }
