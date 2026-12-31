@@ -57,6 +57,14 @@ from ADR-0008 §1 can be enforced locally with `--fail-on-budget`.
 - A/B comparisons against a previous release binary interleave the two
   binaries per round in seeded order (randomized multiple interleaved
   trials, SPEC/ICPE 2017), so periodic interference hits both equally.
+  Prefer a baseline rebuilt from the release tag with the same local
+  toolchain as the candidate: a published musl asset raced against a
+  glibc candidate mixes toolchain effects into wall time (measured
+  2027-01-01: the same v0.2.1 code ran ~2x slower wall as musl than as
+  glibc on the same machine). Validate the comparison machinery with
+  an A/A control run (the candidate binary raced against itself): the
+  measured noise floor was ~±1.2% on medians (20 runs, exact RSS), so
+  A/B deltas below that floor are noise, and larger deltas are real.
 - Every run records the binary's SHA-256 and size, the SHA-256 of stdout,
   and whether output was byte-identical across repetitions.
 - Findings are counted by `signal_id` + `db_entry_id`; `SVK9xxx`
