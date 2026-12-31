@@ -1,7 +1,7 @@
 id = "agent.claude.hooks"
 status = "active"
 title = "Claude Code project hook executes a shell command"
-description = "Project settings in .claude/settings.json or .claude/settings.local.json can define lifecycle hooks (such as SessionStart, UserPromptSubmit, PreToolUse, or PostToolUse) that run local shell commands automatically during a Claude Code session."
+description = "Project settings in .claude/settings.json or .claude/settings.local.json can define lifecycle hooks (such as SessionStart, UserPromptSubmit, PreToolUse, or PostToolUse) that run local shell commands automatically during a Claude Code session. Cursor also loads these Claude Code hooks by default and ships with workspace trust off."
 format = "json"
 execution_context = "host"
 platforms = ["linux", "macos", "windows"]
@@ -9,11 +9,17 @@ paths = [".claude/settings.json", ".claude/settings.local.json"]
 script_ref_fields = [
   ["hooks", "*", "[]", "hooks", "[]", "command"],
 ]
+detection_notes = "Checked the docs at https://docs.grok.com on 2026-12-31: cursor.com/docs redirects there and the pages brand the product as Grok Build (SpaceXSI/xAI), not Cursor. The third-party hooks page says Claude Code hooks load from .claude/settings.json and .claude/settings.local.json when 'Include Third-Party Plugins, Skills, and Other Configs' is enabled, which is on by default, and maps PreToolUse, PostToolUse, Stop, SubagentStop, SessionStart, SessionEnd, PreCompact, and UserPromptSubmit; Notification and PermissionRequest are unsupported. Command-based hooks (type command) are supported; prompt-based hooks have no command field. The security page says workspace trust is disabled by default. Only the project root files are documented, so no nested folder files are matched. The match selector accepts any event name under hooks, including the unsupported ones, because Claude Code supports more events than the mapped Cursor subset."
 
 [[tools]]
 name = "claude-code"
 trigger = "auto_after_consent"
 gate = "trust"
+
+[[tools]]
+name = "cursor"
+trigger = "auto"
+gate = "none"
 
 [[match]]
 kind = "key_exists"
@@ -23,3 +29,13 @@ selector = ["hooks", "*", "[]", "hooks", "[]", "command"]
 url = "https://code.claude.com/docs/en/hooks"
 kind = "official_doc"
 checked_at = "2026-12-06"
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/reference/third-party-hooks"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/agent/security"
+kind = "official_doc"
+checked_at = "2026-12-31"

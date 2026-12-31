@@ -68,7 +68,7 @@ To stop a script or a Git hook, add `--fail-on medium`: `synvak` then exits with
 Many developer tools run code from files inside a repository with no explicit command from you:
 
 - **`.vscode/tasks.json`** with `runOptions.runOn: "folderOpen"`: VS Code runs the task when the folder is opened, once the workspace is trusted and automatic tasks are allowed (`ide.vscode.tasks-folder-open`).
-- **`.claude/settings.json`** / **`.mcp.json`**: AI coding agents can run shell hooks or spawn local MCP servers configured by the repository (`agent.claude.hooks`, `agent.claude.mcp-servers`).
+- **`.claude/settings.json`** / **`.mcp.json`**: AI coding agents can run shell hooks or spawn local MCP servers configured by the repository; Cursor also loads Claude Code project hooks by default and ships with workspace trust off (`agent.claude.hooks`, `agent.claude.mcp-servers`).
 - **`.cursor/hooks.json`**: Cursor runs project hooks without a separate trust step; one kind runs when the workspace is opened (`agent.cursor.hooks`).
 - **`.gemini/settings.json`**: Gemini CLI runs project hooks once the folder is trusted (`agent.gemini.hooks`).
 - **npm lifecycle scripts** in `package.json` run during `npm install` (`pkg.npm.install-scripts`).

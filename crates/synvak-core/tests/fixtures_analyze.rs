@@ -6,7 +6,7 @@ use synvak_core::analyzers::signals::{
 };
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, analyze_tree};
 use synvak_core::git::{MemTreeStore, RawEntry};
-use synvak_core::{Severity, SignalId, TreeRef, diff};
+use synvak_core::{Severity, SignalId, TreeRef, audit, diff};
 use synvak_db::Db;
 use synvak_db::fixture::{Expect, Fixture};
 
@@ -69,6 +69,44 @@ fn embedded_db_fixtures_match_expected_outcomes() {
         }
     }
     assert!(tested >= 3, "expected at least 3 fixture cases");
+}
+
+#[test]
+fn claude_project_hook_is_critical_for_cursor_and_claude_code() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let settings = store.add_blob(
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo synvak-fixture"}]}]}}"#
+            .to_vec(),
+    );
+    let claude_dir = store.add_tree(vec![RawEntry {
+        name: b"settings.json".to_vec(),
+        mode: 0o100_644,
+        id: settings,
+    }]);
+    let root = store.add_tree(vec![RawEntry {
+        name: b".claude".to_vec(),
+        mode: 0o040_000,
+        id: claude_dir,
+    }]);
+
+    let rep = audit(
+        &store,
+        TreeRef {
+            id: &root,
+            oid: "head".into(),
+        },
+        db,
+    )
+    .expect("audit");
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.db_entry_id.as_deref() == Some("agent.claude.hooks")
+                && f.severity == Severity::Critical
+        }),
+        "Claude project hook must be critical: {:?}",
+        rep.findings
+    );
 }
 
 #[test]
