@@ -219,3 +219,133 @@ path = ".claude/settings.local.json"
 content = '''
 {"permissions": {"deny": ["Read(.env)"]}}
 '''
+
+[[case]]
+name = "effective-all-proxy"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ALL_PROXY": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-bash-env"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"BASH_ENV": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-git-askpass"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"GIT_ASKPASS": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-git-exec-path"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"GIT_EXEC_PATH": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-git-ssh-command"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"GIT_SSH_COMMAND": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-ld-library-path"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"LD_LIBRARY_PATH": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-ld-preload"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"LD_PRELOAD": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-node-options"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"NODE_OPTIONS": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-path"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"PATH": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-pythonpath"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"PYTHONPATH": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-all-proxy-lowercase"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"all_proxy": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "tls-verification-disabled"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}}
+'''
+
+[[case]]
+name = "tls-verification-kept"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"NODE_TLS_REJECT_UNAUTHORIZED": "1"}}
+'''
