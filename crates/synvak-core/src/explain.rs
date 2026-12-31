@@ -53,12 +53,12 @@ pub const SIGNALS: &[SignalInfo] = &[
         title: "file matches a synvak-db autorun entry",
         description: "A path matches a synvak-db entry: a file that a tool runs or trusts \
             without an explicit user command, such as an editor task that runs when a folder \
-            opens. Also reported when a script that such a file runs is new, changed, or newly referenced. The \
+            opens, or a file that only instructs an AI agent. Also reported when a script that such a file runs is new, changed, or newly referenced. The \
             finding names the entry; run `synvak explain <entry id>` for its \
             evidence.",
         severity: "derived from the entry's tools: critical for automatic with no gate, high \
             for automatic or after consent, medium for a conventional command, low when it is \
-            opt-in; info for entries that are no longer active",
+            opt-in; low for agent instruction files; info for entries that are no longer active",
     },
     SignalInfo {
         id: SVK_DUPLICATE_KEY,
@@ -124,7 +124,7 @@ pub const SIGNALS: &[SignalInfo] = &[
         description: "A Tier 1 file, a catalog configuration or a script it references, \
             exceeds its size budget or fails to parse. It is reported instead of skipped so a \
             corrupted or inflated config cannot hide what it runs.",
-        severity: "high, or critical when the path matches an active auto+none entry",
+        severity: "high, or critical when the path matches an active auto+none entry that executes directly",
     },
     SignalInfo {
         id: SVK_UNANALYZED_TREE_ENTRY,
@@ -132,7 +132,7 @@ pub const SIGNALS: &[SignalInfo] = &[
         title: "git tree entry skipped during the walk",
         description: "A tree entry was not walked: its name is invalid, it is a nested `.git`, \
             or it is nested deeper than the limit. Its contents were not analyzed.",
-        severity: "high, or critical when the path matches an active auto+none entry",
+        severity: "high, or critical when the path matches an active auto+none entry that executes directly",
     },
     SignalInfo {
         id: SVK_CONFIG_TAMPER,

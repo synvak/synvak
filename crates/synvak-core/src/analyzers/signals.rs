@@ -1,6 +1,6 @@
 //! Permanent `SVKdddd` signal identifiers and severity derivation (ADR-0009).
 
-use synvak_db::schema::{Entry, Gate, Status, Trigger};
+use synvak_db::schema::{Effect, Entry, Gate, Status, Trigger};
 
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity, SignalId};
@@ -41,6 +41,9 @@ pub fn entry_severity(entry: &Entry) -> Severity {
     if entry.status != Status::Active {
         return Severity::Info;
     }
+    if entry.effect == Effect::AgentInstruction {
+        return Severity::Low;
+    }
 
     let mut worst = Severity::Low;
     for tool in &entry.tools {
@@ -59,7 +62,7 @@ pub fn entry_severity(entry: &Entry) -> Severity {
 
 /// Returns the fail-closed severity floor for an unanalyzed Tier 1 path
 /// matching `entries` (ADR-0009 §4): `Severity::Critical` if any matched entry
-/// derives `Severity::Critical` (`auto` + `none`), otherwise `Severity::High`.
+/// derives `Severity::Critical` (`auto` + `none`, direct execution), otherwise `Severity::High`.
 #[must_use]
 pub fn unanalyzed_severity_for(entries: &[&Entry]) -> Severity {
     if entries
@@ -192,6 +195,31 @@ mod tests {
             let sensitive = name != ".envrc.example";
             assert_eq!(is_sensitive_filename(name.as_bytes()), sensitive, "{name}");
         }
+    }
+
+    #[test]
+    fn agent_instruction_ranks_below_direct_launchers() {
+        let db = synvak_db::Db::embedded().expect("embedded db");
+        let rules = db
+            .entries()
+            .iter()
+            .find(|e| e.id == "agent.cursor.rules")
+            .expect("agent.cursor.rules entry");
+        let hooks = db
+            .entries()
+            .iter()
+            .find(|e| e.id == "agent.cursor.hooks")
+            .expect("agent.cursor.hooks entry");
+
+        assert_eq!(super::entry_severity(rules), crate::finding::Severity::Low);
+        assert_eq!(
+            super::entry_severity(hooks),
+            crate::finding::Severity::Critical
+        );
+        assert_eq!(
+            super::unanalyzed_severity_for(&[rules, hooks]),
+            crate::finding::Severity::Critical
+        );
     }
 
     #[test]

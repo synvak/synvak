@@ -21,6 +21,9 @@ pub struct Entry {
     pub format: Format,
     /// Where the triggered code runs.
     pub execution_context: ExecutionContext,
+    /// Whether the matched file executes code directly or only instructs an AI agent.
+    #[serde(default)]
+    pub effect: Effect,
     /// Platforms where the mechanism applies (a set; order is irrelevant).
     pub platforms: Vec<Platform>,
     /// Ordered closed-grammar globs; order reflects tool precedence.
@@ -90,6 +93,17 @@ pub enum ExecutionContext {
     Container,
     /// Inside a tool-provided sandbox.
     Sandbox,
+}
+
+/// Objective effect of a matched repository file (ADR-0005 §2–§3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Directly executes code or expands code-execution trust.
+    #[default]
+    DirectExecution,
+    /// Injects natural-language instructions into an AI agent's context.
+    AgentInstruction,
 }
 
 /// Operating system family.

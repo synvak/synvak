@@ -206,11 +206,11 @@ checked_at = "2026-12-04"
     fn writes_golden_canonical_json() {
         let db = Db::from_files(&[(PATH, ENTRY)]).expect("valid db");
         let expected = concat!(
-            r#"{"entries":[{"case_sensitive":false,"description":"D","evidence":[{"checked_at":"2026-12-04","#,
+            r#"{"entries":[{"case_sensitive":false,"description":"D","effect":"direct_execution","evidence":[{"checked_at":"2026-12-04","#,
             r#""kind":"official_doc","url":"https://example.com/doc"}],"execution_context":"host","format":"jsonc","#,
             r#""id":"ide.vscode.tasks-folder-open","match":[],"paths":[".vscode/tasks.json"],"#,
             r#""platforms":["linux","windows"],"script_ref_fields":[],"status":"active","title":"T","#,
-            r#""tools":[{"gate":"trust","name":"vscode","trigger":"auto_after_consent"}]}],"schema_version":"1.0"}"#,
+            r#""tools":[{"gate":"trust","name":"vscode","trigger":"auto_after_consent"}]}],"schema_version":"1.1"}"#,
             "\n"
         );
         assert_eq!(db.canonical_json(), expected);
@@ -233,11 +233,11 @@ checked_at = "2026-12-04"
         let db = Db::from_files(&[]).expect("empty db");
         assert_eq!(
             db.canonical_json(),
-            "{\"entries\":[],\"schema_version\":\"1.0\"}\n"
+            "{\"entries\":[],\"schema_version\":\"1.1\"}\n"
         );
         assert_eq!(
             db.sha256_hex(),
-            "02c719d5580852d26413dcce35caea16778efa8454648d891190ceb22df148ee"
+            "455cd0d14b9070be41636d94499d108ef7f53c1fb4fa036f7389357dc6fcc26f"
         );
     }
 

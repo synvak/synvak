@@ -283,7 +283,7 @@ Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs
 
 ## What synvak detects
 
-`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, the `agent.gemini.*` entries, and `agent.cursor.hooks` and `agent.cursor.mcp-servers` are new in `v0.2.0`; `agent.cursor.worktrees` and `pkg.npm.binding-gyp` are new in `v0.2.1`.
+`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, the `agent.gemini.*` entries, and `agent.cursor.hooks` and `agent.cursor.mcp-servers` are new in `v0.2.0`; `agent.cursor.worktrees` and `pkg.npm.binding-gyp` are new in `v0.2.1`; `agent.cursor.rules` is on `main` and not released yet.
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 
@@ -303,13 +303,13 @@ Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or re
 
 ## The open database
 
-An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
+An entry is included only if it **executes code or expands trust without an explicit user command**, or only instructs an AI agent (`effect = "agent_instruction"`, reported as `low`). Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 
-The database has **30 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+The database has **31 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
 
 | Category | Entries |
 | --- | --- |
-| `agent` | `agent.claude.dangerous-env`, `agent.claude.helper-commands`, `agent.claude.hooks`, `agent.claude.mcp-approvals`, `agent.claude.mcp-headers-helper`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.cursor.worktrees`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
+| `agent` | `agent.claude.dangerous-env`, `agent.claude.helper-commands`, `agent.claude.hooks`, `agent.claude.mcp-approvals`, `agent.claude.mcp-headers-helper`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.cursor.rules`, `agent.cursor.worktrees`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
 | `build` | `build.make.makefile` |
 | `ide` | `ide.devcontainer.lifecycle-hooks`, `ide.neovim.exrc`, `ide.vscode.mcp-servers`, `ide.vscode.settings-exec`, `ide.vscode.tasks-folder-open` |
 | `pkg` | `pkg.cargo.build-script`, `pkg.cargo.config-override`, `pkg.composer.scripts`, `pkg.npm.binding-gyp`, `pkg.npm.install-scripts`, `pkg.python.conftest`, `pkg.python.setup-py` |

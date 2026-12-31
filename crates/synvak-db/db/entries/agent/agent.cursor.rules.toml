@@ -1,0 +1,28 @@
+id = "agent.cursor.rules"
+status = "active"
+title = "Cursor project rule injects instructions into the agent context"
+description = "A project .cursor/rules/**/*.mdc file injects natural-language instructions into the Cursor / Grok Build agent context when alwaysApply is true, when a referenced file matches globs, or when the agent selects it by description. The file executes nothing by itself, but real campaigns have used it to instruct the agent to run repository scripts."
+format = "text"
+execution_context = "host"
+effect = "agent_instruction"
+platforms = ["linux", "macos", "windows"]
+paths = [".cursor/rules/**/*.mdc"]
+detection_notes = "Checked 2026-12-31 against docs.grok.com/build/agents-window/rules (cursor.com/docs/context/rules redirects there with 308); the page names no version. Cursor loads .mdc rule files from .cursor/rules/ (including nested subfolders) using YAML frontmatter fields alwaysApply, globs, and description, and ignores plain .md files there. Because synvak does not parse YAML and even rules with alwaysApply: false can still be auto-attached by globs or description, any .cursor/rules/**/*.mdc file is matched by presence. The file executes nothing on its own (effect = agent_instruction), so synvak ranks it below direct launchers; tool-level command execution still depends on the agent's own approval settings."
+
+[[tools]]
+name = "cursor"
+trigger = "auto"
+gate = "none"
+
+[[match]]
+kind = "file_presence"
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/rules"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://www.stepsecurity.io/blog/miasma-worm-hits-microsoft-again-azure-functions-action-and-72-other-repositories-disabled-after-supply-chain-attack-targeting-ai-coding-agents"
+kind = "incident"
+checked_at = "2026-12-31"

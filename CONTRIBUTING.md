@@ -48,7 +48,7 @@ Pull requests:
 
 ## Adding a database entry
 
-1. Check the inclusion rule: the file must execute code or expand trust **without an explicit user command** ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
+1. Check the inclusion rule: the file must execute code or expand trust **without an explicit user command**, or only instruct an AI agent (`effect = "agent_instruction"`) ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 2. Add `crates/synvak-db/db/entries/<category>/<id>.toml` with at least one primary `https://` evidence URL (official docs or source code) and its `checked_at` date.
 3. Add `crates/synvak-db/db/fixtures/<id>/fixture.toml` with at least one `match` case and one `no_match` case. Payloads must be inert (`echo synvak-fixture`); never commit live autorun files.
 4. Answer the six questions of [ADR-0018 §1](docs/adr/0018-detection-quality-bar.md) in the pull request.

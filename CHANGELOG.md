@@ -8,6 +8,13 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 
 ## [Unreleased]
 
+> **Upgrading can change a CI result.** With `--fail-on low`, `.cursor/rules/**/*.mdc` files are new findings.
+
+### Added
+
+- `agent.cursor.rules` (`low`): Cursor project rules instruct an agent but execute nothing by themselves.
+- Database schema `1.1`: optional entry field `effect` (`direct_execution` by default, or `agent_instruction`). A `1.0` reader that ignores it sees `trigger = auto` with `gate = none` for this entry and may rank it higher than intended.
+
 ### Changed
 
 - `synvak.toml` validation now rejects, and reports now escape, the Unicode shorthand and musical-symbol format controls `U+1BCA0–U+1BCA3` and `U+1D173–U+1D17A`; these ranges are part of the single hidden-character table shared by the database check and `EscapedText`.
