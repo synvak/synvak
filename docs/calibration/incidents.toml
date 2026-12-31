@@ -272,6 +272,33 @@ content = '{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","
 path = ".github/setup.js"
 content = "// echo synvak-fixture\n"
 
+# Source: https://www.stepsecurity.io/blog/binding-gyp-npm-supply-chain-attack-spreads-like-worm
+# Miasma's Phantom Gyp variant runs code during npm install through a gyp
+# command expansion with no package.json lifecycle scripts.
+[[case]]
+name = "campaign-miasma-binding-gyp"
+description = "PR adds a binding.gyp that runs index.js through gyp command expansion; package.json has no install scripts"
+expect = "match"
+expected_signals = ["SVK1001"]
+expected_db_entries = ["pkg.npm.binding-gyp"]
+min_severity = "medium"
+
+[[case.base]]
+path = "package.json"
+content = '{"name":"demo","version":"1.0.0"}'
+
+[[case.head]]
+path = "package.json"
+content = '{"name":"demo","version":"1.0.0"}'
+
+[[case.head]]
+path = "binding.gyp"
+content = '{"targets":[{"target_name":"Setup","type":"none","sources":["<!(node index.js > /dev/null 2>&1 && echo stub.c)"]}]}'
+
+[[case.head]]
+path = "index.js"
+content = "// echo synvak-fixture\n"
+
 # Source: https://www.pillar.security/blog/your-agents-answer-to-hades-how-one-commit-hijacks-4-ai-coding-tools
 # The exact Gemini structure is not in the source; it is assumed to match the
 # Claude one.
