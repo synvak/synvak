@@ -121,7 +121,10 @@ def parse_report(data: bytes) -> dict[str, Any]:
         raise ValueError("synvak output is not a JSON object")
     by_signal_entry: dict[str, int] = {}
     incomplete = 0
-    findings = doc.get("findings") or []
+    raw_findings = doc.get("findings")
+    findings = [] if raw_findings is None else raw_findings
+    if not isinstance(findings, list):
+        raise ValueError("synvak findings is not a list")
     for finding in findings:
         if not isinstance(finding, dict):
             raise ValueError("synvak finding is not a JSON object")
@@ -132,6 +135,8 @@ def parse_report(data: bytes) -> dict[str, Any]:
         key = f"{signal_id}|{finding.get('db_entry_id') or ''}"
         by_signal_entry[key] = by_signal_entry.get(key, 0) + 1
     scope = doc.get("scope") or {}
+    if not isinstance(scope, dict):
+        raise ValueError("synvak scope is not an object")
     return {
         "output_sha256": hashlib.sha256(data).hexdigest(),
         "findings_total": len(findings),
@@ -186,7 +191,7 @@ def binary_info(path: Path, version_timeout_s: float = 5.0) -> dict[str, Any]:
             digest.update(chunk)
     try:
         version = subprocess.run(
-            [str(path), "--version"], capture_output=True, text=True,
+            [str(path), "--version"], capture_output=True, text=True, errors="replace",
             env=child_env(), check=False, timeout=version_timeout_s,
         )
         version_text = (version.stdout or version.stderr).strip()
@@ -215,7 +220,8 @@ def run_once(
     is the sole owner of kill+wait4, so no reap race can deadlock or crash
     the harness. The timeout kills the direct child only — grandchildren
     of wrapper scripts may survive. A timed-out sample is marked as such
-    and its exit code is the kill signal's, never a success. A launch
+    and measure_binary checks the timeout flag before the exit code, so
+    even a boundary exit_code=0 is treated as a timeout error. A launch
     failure (bad format, missing interpreter) yields exit code 127 with
     the OS error in the sample stderr, never a traceback.
     """
@@ -373,8 +379,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
         parser.error("--runs must be >= 1 and --warmup >= 0")
-    if not math.isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
-        parser.error("--timeout-seconds must be finite and > 0")
+    if not math.isfinite(args.timeout_seconds) or not 0 < args.timeout_seconds <= 86400:
+        parser.error("--timeout-seconds must be finite, > 0 and <= 86400")
     if not wait4_supported():
         print(
             "ERROR: bench.py requires os.wait4 (Linux/macOS child rusage); "

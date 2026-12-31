@@ -112,8 +112,13 @@ class LaunchFailureTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self._main(body), 2)
 
+    def test_wrongly_typed_report_fields_exit_two(self):
+        for doc in ('{"findings":5}', '{"scope":[1]}'):
+            with self.subTest(doc=doc):
+                self.assertEqual(self._main(f"#!/bin/sh\necho '{doc}'\n"), 2)
+
     def test_non_finite_timeout_exits_two(self):
-        for value in ("nan", "inf"):
+        for value in ("nan", "inf", "1e10"):
             with self.subTest(value=value):
                 self.assertEqual(self._main(
                     "#!/bin/sh\necho '{}'\n", "--timeout-seconds", value), 2)
