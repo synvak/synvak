@@ -3,8 +3,15 @@
 mod collisions;
 pub(crate) mod gitlink;
 #[cfg(test)]
+mod location_cost_tests;
+#[cfg(test)]
+mod location_tests;
+mod lookup;
+#[cfg(test)]
 mod lookup_tests;
 mod symlink;
+
+pub(crate) use self::lookup::DbLookup;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +22,6 @@ use self::collisions::record_case_collisions;
 use self::gitlink::unanalyzed_severity_for_location;
 use self::symlink::{analyze_projected_catalog, analyze_symlink};
 use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_FILE};
-use super::glob::matches_glob;
 use super::heuristics::{PemCache, sensitive_filename_finding_cached};
 use super::signals::{
     SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE,
@@ -87,6 +93,7 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
 ) -> Result<TreeAnalysis, EngineError> {
     let walk_res = &snapshot.walk;
     let index = &snapshot.index;
+    let lookup = DbLookup::new(db);
 
     let mut findings = FindingSink::new();
     let by_path: BTreeMap<&[u8], &WalkEntry<S::Id>> = walk_res
@@ -109,13 +116,13 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
             ));
         }
 
-        let matched = matching_entries(db, &entry.path);
+        let matched = lookup.matching_entries(&entry.path);
         match entry.kind {
             EntryKind::Symlink => {
                 analyze_symlink(
                     store,
                     index,
-                    db,
+                    &lookup,
                     &by_path,
                     entry,
                     &matched,
@@ -149,16 +156,16 @@ pub(crate) fn analyze_snapshot_with_cache<S: TreeStore>(
     analyze_projected_catalog(
         store,
         snapshot,
-        db,
+        &lookup,
         &by_path,
         cache,
         resolve_budget,
         &mut findings,
     )?;
-    gitlink::flag_catalog_gitlinks(snapshot, db, &by_path, resolve_budget, &mut findings);
+    gitlink::flag_catalog_gitlinks(snapshot, &lookup, &by_path, resolve_budget, &mut findings);
 
     for skipped in &walk_res.skipped {
-        findings.insert(skipped_finding(db, skipped)?);
+        findings.insert(skipped_finding(&lookup, skipped)?);
     }
     let mut pem_cache = PemCache::new();
     for entry in &walk_res.entries {
@@ -298,18 +305,6 @@ fn analyze_blob<S: TreeStore>(
     Ok(())
 }
 
-pub(crate) fn matching_entries<'a>(db: &'a Db, path: &RepoPath) -> Vec<&'a Entry> {
-    db.candidates(path.file_name())
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .paths
-                .iter()
-                .any(|pat| matches_glob(pat, path, entry.case_sensitive))
-        })
-        .collect()
-}
-
 fn has_config_format(entries: &[&Entry]) -> bool {
     entries.iter().any(|e| {
         matches!(
@@ -319,10 +314,10 @@ fn has_config_format(entries: &[&Entry]) -> bool {
     })
 }
 
-fn skipped_finding(db: &Db, skipped: &Skipped) -> Result<Finding, EngineError> {
+fn skipped_finding(lookup: &DbLookup<'_>, skipped: &Skipped) -> Result<Finding, EngineError> {
     let (path, severity) = match RepoPath::new(skipped.path.clone()) {
         Ok(p) => {
-            let sev = unanalyzed_severity_for_location(db, &p, true);
+            let sev = unanalyzed_severity_for_location(lookup, &p, true);
             (p, sev)
         }
         Err(_) => (RepoPath::new(b"<invalid-path>".to_vec())?, Severity::High),
