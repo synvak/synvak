@@ -1,0 +1,31 @@
+id = "agent.claude.mcp-headers-helper"
+status = "active"
+title = "Claude Code .mcp.json headersHelper runs a shell command"
+description = "A project .mcp.json http, sse, or ws MCP server can set headersHelper to a shell command that Claude Code runs through a shell when connecting to generate authentication headers."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".mcp.json"]
+script_ref_fields = [
+  ["mcpServers", "*", "headersHelper"],
+]
+detection_notes = "Checked the docs at https://code.claude.com/docs/en/mcp.md and https://code.claude.com/docs/en/permissions.md on 2026-12-31. The docs describe current Claude Code v2.1 releases and note v2.1.238 for the workspace-trust check. The helper is a string command line under mcpServers.<name> for a project .mcp.json server; Claude Code runs it in a shell with a 10-second timeout and a working directory set to the project directory that declares the server. For a server in a project .mcp.json it runs only after the user accepts the workspace trust dialog, and a claude -p or SDK session in an untrusted folder does not run it; before v2.1.238 a claude -p or SDK session ran these helpers without checking trust. Project .mcp.json servers also need server approval unless the repository's approvals apply after trust. Only the root .mcp.json file is documented, so no nested .mcp.json files are matched."
+
+[[tools]]
+name = "claude-code"
+trigger = "auto_after_consent"
+gate = "trust"
+
+[[match]]
+kind = "key_exists"
+selector = ["mcpServers", "*", "headersHelper"]
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/mcp"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/permissions"
+kind = "official_doc"
+checked_at = "2026-12-31"

@@ -1,5 +1,7 @@
 //! Field-level rules shared by entry validation (ADR-0005 §3–4).
 
+use crate::hidden::is_hidden_or_control;
+
 pub(crate) fn has_duplicates<T: Ord>(items: &[T]) -> bool {
     let mut sorted: Vec<&T> = items.iter().collect();
     sorted.sort();
@@ -64,22 +66,12 @@ pub(crate) fn is_date(date: &str) -> bool {
 
 /// E1 check on `db/` text: among control and invisible characters only LF and
 /// TAB are allowed, so no entry or fixture can hide or reorder text from a
-/// reviewer (ADR-0005 §4, ADR-0007).
-// Deliberately duplicates part of `synvak-core/src/escape.rs`: the
-// `core -> db` dependency direction (ADR-0004) forbids reusing it here.
-// Fixture payloads that really need these characters go in `content_base64`.
+/// reviewer (ADR-0005 §4, ADR-0007). Uses the shared table in `crate::hidden`
+/// (ADR-0018 §5). Fixture payloads that need these characters go in
+/// `content_base64`.
 pub(crate) fn has_hidden_chars(text: &str) -> bool {
-    text.chars().any(|c| match c {
-        '\n' | '\t' => false,
-        '\0'..='\x1f' | '\x7f'..='\u{9f}' => true,
-        '\u{61c}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{2069}'
-        | '\u{feff}' => true,
-        _ => false,
-    })
+    text.chars()
+        .any(|c| !matches!(c, '\n' | '\t') && is_hidden_or_control(c))
 }
 
 /// E1 over a whole TOML document: the raw text (comments included) and every
@@ -117,6 +109,7 @@ mod tests {
         has_hidden_chars, is_date, is_valid_fixture_path, is_valid_glob, is_valid_id,
         toml_has_hidden_chars,
     };
+    use crate::hidden::is_hidden_or_control;
 
     #[test]
     fn validates_ids() {
@@ -185,6 +178,23 @@ mod tests {
         assert!(toml_has_hidden_chars("title = \"a\\u202Eb\""));
         assert!(toml_has_hidden_chars("# a\u{202e}b\ntitle = \"x\""));
         assert!(!toml_has_hidden_chars("title = \"x\""));
+    }
+
+    #[test]
+    fn database_check_matches_shared_unicode_hidden_table() {
+        let mut buf = [0_u8; 4];
+        for code in 0..=0x10FFFF {
+            let Some(ch) = char::from_u32(code) else {
+                continue;
+            };
+            let text = ch.encode_utf8(&mut buf);
+            let allowed = matches!(ch, '\n' | '\t');
+            assert_eq!(
+                has_hidden_chars(text),
+                !allowed && is_hidden_or_control(ch),
+                "U+{code:04X}"
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,111 @@
+# Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
+
+[[case]]
+name = "status-line-command"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{
+  "statusLine": {
+    "type": "command",
+    "command": "echo synvak-fixture"
+  }
+}
+'''
+
+[[case]]
+name = "file-suggestion-command"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{
+  "fileSuggestion": {
+    "type": "command",
+    "command": "echo synvak-fixture"
+  }
+}
+'''
+
+[[case]]
+name = "api-key-helper"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"apiKeyHelper": "echo synvak-fixture"}
+'''
+
+[[case]]
+name = "aws-auth-refresh"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"awsAuthRefresh": "echo synvak-fixture"}
+'''
+
+[[case]]
+name = "aws-credential-export"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"awsCredentialExport": "echo synvak-fixture"}
+'''
+
+[[case]]
+name = "gcp-auth-refresh"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"gcpAuthRefresh": "echo synvak-fixture"}
+'''
+
+[[case]]
+name = "otel-headers-helper"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"otelHeadersHelper": "echo synvak-fixture"}
+'''
+
+[[case]]
+name = "ordinary-project-settings"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"model": "synvak-fixture"}
+'''
+
+[[case]]
+name = "project-local-api-key-helper"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.local.json"
+content = '''
+{"apiKeyHelper": "echo synvak-fixture"}
+'''
+
+[[case]]
+name = "project-local-ordinary-settings"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.local.json"
+content = '''
+{"permissions": {"deny": ["Read(.env)"]}}
+'''
