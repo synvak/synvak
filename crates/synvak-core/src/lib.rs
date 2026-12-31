@@ -34,7 +34,7 @@ mod tests {
 
     #[test]
     fn core_links_db_and_version() {
-        assert_eq!(SCHEMA_VERSION, "1.0");
+        assert_eq!(SCHEMA_VERSION, "1.1");
         assert!(!ENGINE_VERSION.is_empty());
     }
 }

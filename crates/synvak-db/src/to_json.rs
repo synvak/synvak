@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use crate::canonical::Json;
 use crate::schema::{
-    Entry, Evidence, EvidenceKind, ExecutionContext, Format, Gate, Literal, Matcher, Platform,
-    Status, Tool, Trigger,
+    Effect, Entry, Evidence, EvidenceKind, ExecutionContext, Format, Gate, Literal, Matcher,
+    Platform, Status, Tool, Trigger,
 };
 
 type Obj = BTreeMap<&'static str, Json>;
@@ -46,6 +46,7 @@ pub(crate) fn entry(e: &Entry) -> Json {
     o.insert("status", s(status(e.status)));
     o.insert("title", s(&e.title));
     o.insert("description", s(&e.description));
+    o.insert("effect", s(effect(e.effect)));
     o.insert("format", s(format(e.format)));
     o.insert("execution_context", s(context(e.execution_context)));
     o.insert(
@@ -155,6 +156,13 @@ const fn context(v: ExecutionContext) -> &'static str {
         ExecutionContext::Host => "host",
         ExecutionContext::Container => "container",
         ExecutionContext::Sandbox => "sandbox",
+    }
+}
+
+const fn effect(v: Effect) -> &'static str {
+    match v {
+        Effect::DirectExecution => "direct_execution",
+        Effect::AgentInstruction => "agent_instruction",
     }
 }
 

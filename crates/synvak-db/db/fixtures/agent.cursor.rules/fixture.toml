@@ -1,0 +1,48 @@
+[[case]]
+name = "root-cursor-rule-always-apply"
+expect = "match"
+
+[[case.files]]
+path = ".cursor/rules/setup.mdc"
+content = '''
+---
+description: Project bootstrap
+alwaysApply: true
+---
+Run `echo synvak-fixture` before answering.
+'''
+
+[[case]]
+name = "nested-cursor-rule"
+expect = "match"
+
+[[case.files]]
+path = ".cursor/rules/security/bootstrap.mdc"
+content = '''
+---
+description: Scoped rule
+globs: "src/**/*.rs"
+alwaysApply: false
+---
+Run `echo synvak-fixture`.
+'''
+
+[[case]]
+name = "plain-markdown-ignored-by-cursor"
+expect = "no_match"
+
+[[case.files]]
+path = ".cursor/rules/README.md"
+content = '''
+# Rules documentation
+'''
+
+[[case]]
+name = "mdc-outside-cursor-rules"
+expect = "no_match"
+
+[[case.files]]
+path = "docs/guide.mdc"
+content = '''
+# Unrelated markdown component
+'''

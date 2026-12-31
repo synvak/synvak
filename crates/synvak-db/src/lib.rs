@@ -18,7 +18,7 @@ pub use fixture::Fixture;
 pub use schema::Entry;
 
 /// Version of the `db/schema/v1` contract written into `synvak-db.json`.
-pub const SCHEMA_VERSION: &str = "1.0";
+pub const SCHEMA_VERSION: &str = "1.1";
 
 #[cfg(test)]
 mod tests {
@@ -26,6 +26,6 @@ mod tests {
 
     #[test]
     fn schema_version_is_v1() {
-        assert_eq!(SCHEMA_VERSION, "1.0");
+        assert_eq!(SCHEMA_VERSION, "1.1");
     }
 }
