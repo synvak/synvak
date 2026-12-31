@@ -524,10 +524,11 @@ fn unchanged_root_without_descendant_changes_stays_subtracted() {
         file(b"README", readme),
     ]);
 
-    // Old same-id path: the engine short-circuits before any analysis, so
-    // this proves the previous test never reached A9 at all (zero scans/reads).
+    // Same tree id and same revision label: the engine short-circuits before
+    // any analysis, so this proves the previous test never reached A9 at all
+    // (zero scans/reads). Distinct labels sharing one tree are analyzed (D4).
     s.reset_stats();
-    let same = diff(&s, Some(tref(&base, "b")), tref(&base, "h"), db).expect("same-id diff");
+    let same = diff(&s, Some(tref(&base, "b")), tref(&base, "b"), db).expect("same-id diff");
     assert!(a9_lines(&same, b".gitattributes").is_empty());
     assert_eq!(same.scope.warnings, vec![ReportWarning::BaseEqualsHead]);
     assert_eq!(same.scope.files_scanned, 0);
