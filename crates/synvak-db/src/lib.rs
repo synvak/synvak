@@ -7,6 +7,7 @@ pub mod canonical;
 mod db;
 pub mod error;
 pub mod fixture;
+pub mod hidden;
 mod rules;
 pub mod schema;
 mod to_json;
