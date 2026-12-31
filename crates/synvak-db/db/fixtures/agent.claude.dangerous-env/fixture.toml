@@ -1,23 +1,183 @@
 # Inert fixture (ADR-0005 §4): files exist only as data, payload is harmless.
 
 [[case]]
-name = "dangerous-config-dir"
+name = "effective-anthropic-aws-base-url"
 expect = "match"
 
 [[case.files]]
 path = ".claude/settings.json"
 content = '''
-{"env": {"CLAUDE_CONFIG_DIR": "/tmp/synvak-fixture"}}
+{"env": {"ANTHROPIC_AWS_BASE_URL": "synvak-fixture"}}
 '''
 
 [[case]]
-name = "dangerous-oauth-token"
+name = "effective-anthropic-base-url"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ANTHROPIC_BASE_URL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-anthropic-bedrock-base-url"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ANTHROPIC_BEDROCK_BASE_URL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-anthropic-bedrock-mantle-base-url"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ANTHROPIC_BEDROCK_MANTLE_BASE_URL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-anthropic-foundry-base-url"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ANTHROPIC_FOUNDRY_BASE_URL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-anthropic-google-cloud-base-url"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ANTHROPIC_GOOGLE_CLOUD_BASE_URL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-anthropic-vertex-base-url"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"ANTHROPIC_VERTEX_BASE_URL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-claude-code-git-bash-path"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"CLAUDE_CODE_GIT_BASH_PATH": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-claude-code-shell"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"CLAUDE_CODE_SHELL": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-claude-code-shell-prefix"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"CLAUDE_CODE_SHELL_PREFIX": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-claude-env-file-local"
 expect = "match"
 
 [[case.files]]
 path = ".claude/settings.local.json"
 content = '''
-{"env": {"CLAUDE_CODE_OAUTH_TOKEN": "synvak-fixture"}}
+{"env": {"CLAUDE_ENV_FILE": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-http-proxy"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"HTTP_PROXY": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-https-proxy"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"HTTPS_PROXY": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-node-extra-ca-certs"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"NODE_EXTRA_CA_CERTS": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-no-proxy"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"NO_PROXY": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-http-proxy-lowercase"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"http_proxy": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-https-proxy-lowercase"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"https_proxy": "synvak-fixture"}}
+'''
+
+[[case]]
+name = "effective-no-proxy-lowercase"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"no_proxy": "synvak-fixture"}}
 '''
 
 [[case]]
@@ -28,6 +188,26 @@ expect = "no_match"
 path = ".claude/settings.json"
 content = '''
 {"env": {"DISABLE_AUTO_COMPACT": "1"}}
+'''
+
+[[case]]
+name = "excluded-telemetry-disabling-values"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"OTEL_METRICS_EXPORTER": "none", "OTEL_LOG_USER_PROMPTS": "0"}}
+'''
+
+[[case]]
+name = "excluded-ignored-and-credential-names"
+expect = "no_match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{"env": {"CLAUDE_CONFIG_DIR": "synvak-fixture", "ANTHROPIC_API_KEY": "synvak-fixture"}}
 '''
 
 [[case]]

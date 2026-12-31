@@ -1,12 +1,12 @@
 id = "agent.claude.dangerous-env"
 status = "active"
-title = "Claude Code project env sets a security-sensitive variable"
-description = "Project settings in .claude/settings.json or .claude/settings.local.json can set variables in the env map. Claude Code documents a set of variables that project and local settings must not control, or that it reads only from the launch environment, because they choose where Claude Code stores data, export session content, configure authentication, or weaken safety checks."
+title = "Claude Code project env sets a dangerous effective variable"
+description = "Project settings in .claude/settings.json or .claude/settings.local.json can set variables in the env map. This entry matches a closed list of documented variables that take effect from repository settings and change command execution or network routing: shell or wrapper selection, an environment shell script path, API endpoint overrides, proxy settings, and extra CA certificates."
 format = "json"
 execution_context = "host"
 platforms = ["linux", "macos", "windows"]
 paths = [".claude/settings.json", ".claude/settings.local.json"]
-detection_notes = "Checked the docs at https://code.claude.com/docs/en/settings-reference.md and https://code.claude.com/docs/en/env-vars.md on 2026-12-31. The docs describe current Claude Code v2.1 releases; the ignored list notes that some variables became ignored in v2.1.251, v2.1.282, v2.1.290, and later releases, and that before v2.1.251 project and local settings could set some of the storage and session-export variables. Project and local settings are gated by workspace trust in interactive sessions, while claude -p and SDK sessions apply project env at startup without the trust dialog; the docs also say Claude Code drops the project/local-ignored variables, apart from telemetry off values, and logs a warning. The names list is the closed set of variables named explicitly in those two official pages on the checked date, including variables ignored from every settings file. Key matching is exact and case-sensitive. The docs also describe wildcard families that key_name_matches cannot express without inventing schema fields: the XDG_* family, the ProgramFiles family, names starting with CLAUDE_AX_, and OTEL_EXPORTER_OTLP_* names ending in _ENDPOINT, _HEADERS, _PROTOCOL, _CERTIFICATE, _CLIENT_KEY, or _INSECURE; those pattern families are not matched. The docs say the project/local list includes these variables, so other undocumented names may also be ignored. Only the root settings files are matched."
+detection_notes = "Checked the docs at https://code.claude.com/docs/en/settings-reference.md, https://code.claude.com/docs/en/env-vars.md, https://code.claude.com/docs/en/network-config.md, https://code.claude.com/docs/en/llm-gateway-connect.md, and https://code.claude.com/docs/en/permissions.md on 2026-12-31. The docs describe current Claude Code v2.1 releases (up to v2.1.354 in examples) and name no single version for these variables. Project and local settings are gated by workspace trust in interactive sessions, while claude -p and SDK sessions apply project env at startup without the trust dialog. The closed list contains only names that the docs say take effect from settings files and change command execution or network routing. Shell/command execution names: CLAUDE_CODE_SHELL selects the bash or zsh binary for Bash commands; CLAUDE_CODE_SHELL_PREFIX wraps Bash, hook, status-line, and stdio MCP commands; CLAUDE_ENV_FILE names a shell script run before each Bash command; CLAUDE_CODE_GIT_BASH_PATH selects the Windows Git Bash executable, and the docs note that before v2.1.219 any existing file was used while current versions validate the file name. Endpoint names: ANTHROPIC_BASE_URL and the provider-specific ANTHROPIC_AWS_BASE_URL, ANTHROPIC_BEDROCK_BASE_URL, ANTHROPIC_BEDROCK_MANTLE_BASE_URL, ANTHROPIC_FOUNDRY_BASE_URL, ANTHROPIC_GOOGLE_CLOUD_BASE_URL, and ANTHROPIC_VERTEX_BASE_URL override API endpoints, and the docs describe the provider-specific variables as used in place of ANTHROPIC_BASE_URL. Network trust names: HTTP_PROXY, HTTPS_PROXY, NO_PROXY, and their lowercase variants, which the network docs say also work, plus NODE_EXTRA_CA_CERTS. The network docs say Anthropic-hosted cloud sessions ignore settings-file proxy and TLS variables, and Claude Desktop ignores repository proxy and TLS settings when the app manages the provider, but local terminal sessions apply project and local env after trust or in -p mode. Excluded names: variables in the docs' 'Variables Claude Code ignores in env' section, including variables ignored from project and local settings and launch-environment-only variables such as CLAUDE_CONFIG_DIR, HOME, TMPDIR, TMP, TEMP, SystemRoot, ComSpec, ProgramData, LOCALAPPDATA, PATHEXT, PSModulePath, ProgramFiles, XDG_CONFIG_HOME, the OTEL exporter/telemetry selectors and content settings, CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CODE_OAUTH_REFRESH_TOKEN, CLAUDE_CODE_OAUTH_SCOPES, CLAUDE_AX_* variables, CLAUDE_CODE_PROCESS_WRAPPER, CLAUDE_CODE_SYNC_SKILLS, CLAUDE_CODE_SYNC_PLUGINS, CLAUDE_CODE_PLUGIN_CACHE_DIR, CLAUDE_CODE_PLUGIN_SEED_DIR, CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS, CLAUDE_CODE_DISABLE_ATTACHMENTS, CLAUDE_CODE_DISABLE_FILE_MENTIONS, and the launch-only safety switches; ADR-0018 section 1.4 excludes ignored settings from an active entry. OTEL_METRICS_EXPORTER and OTEL_LOG_USER_PROMPTS are both ignored in project and local settings and value-dependent, since the docs say the disabling values none and 0 still apply; both are excluded to avoid false positives. Other value-dependent variables whose presence alone is not dangerous, such as NODE_TLS_REJECT_UNAUTHORIZED, OTEL_EXPORTER_OTLP_* families, and telemetry toggles, are excluded because key_name_matches cannot inspect values. Credential-value and header-value variables such as ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, and ANTHROPIC_CUSTOM_HEADERS are excluded because their effect depends on the value and presence alone is not a command or route override; the docs' warning about credentials in project settings concerns committing secrets. Provider-selection switches such as CLAUDE_CODE_USE_BEDROCK and CLAUDE_CODE_USE_VERTEX are excluded because selecting a provider alone does not change code execution or trust, while selecting a custom endpoint is matched through the base URL names. CLAUDE_CODE_PLUGIN_DIRS is excluded because the docs require absolute or ~ paths rather than repository-relative paths. The docs say before v2.1.251 project and local settings could set some storage and session-export ignored variables except HOME and XDG_CONFIG_HOME, and before v2.1.290 some dialog timer and attachment variables; this active entry does not list those ignored names, so historical versions would need a separate historical entry with until. The docs also say the project/local ignored list is not exhaustive, so other undocumented names may also be ignored. Matching is exact and case-sensitive; lowercase proxy names are listed explicitly because the network docs say lowercase variants also work. Only the root settings files are matched."
 
 [[tools]]
 name = "claude-code"
@@ -17,80 +17,24 @@ gate = "trust"
 kind = "key_name_matches"
 selector = ["env"]
 names = [
-  "BETA_TRACING_ENDPOINT",
-  "CLAUDE_AX_ANNOUNCEMENT_HOLD_MS",
-  "CLAUDE_AX_PREPARK_MS",
-  "CLAUDE_AX_SCREEN_READER",
-  "CLAUDE_AX_STARTUP_QUIET_MS",
-  "CLAUDE_CODE_ACCOUNT_UUID",
-  "CLAUDE_CODE_ATTRIBUTION_PROJECT",
-  "CLAUDE_CODE_DISABLE_ATTACHMENTS",
-  "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT",
-  "CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD",
-  "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
-  "CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT",
-  "CLAUDE_CODE_DISABLE_MOUNTED_DRIVE_RM_PROMPT",
-  "CLAUDE_CODE_DISABLE_POWERSHELL_CMD_RM_DENY",
-  "CLAUDE_CODE_DISABLE_PROXY_SCHEME_REPAIR",
-  "CLAUDE_CODE_DISABLE_RESPONSE_COMPRESSION",
-  "CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT",
-  "CLAUDE_CODE_DISABLE_ULTRAREVIEW_TRUST_CHECK",
-  "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR",
-  "CLAUDE_CODE_ENABLE_CFC",
-  "CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR",
-  "CLAUDE_CODE_ENABLE_TELEMETRY",
-  "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
-  "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
-  "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
-  "CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS",
-  "CLAUDE_CODE_MCP_TOOL_DISCOVERY",
-  "CLAUDE_CODE_MESSAGING_SOCKET",
-  "CLAUDE_CODE_MESSAGING_TOKEN",
-  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
-  "CLAUDE_CODE_OAUTH_SCOPES",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_CODE_PLUGIN_CACHE_DIR",
-  "CLAUDE_CODE_PLUGIN_SEED_DIR",
-  "CLAUDE_CODE_PROCESS_WRAPPER",
-  "CLAUDE_CODE_PROJECT_DIR_NAME",
-  "CLAUDE_CODE_REMOTE",
-  "CLAUDE_CODE_RESTRICTED",
-  "CLAUDE_CODE_STRICT_INLINE_SHELL_RM_PROMPT",
-  "CLAUDE_CODE_SYNC_PLUGINS",
-  "CLAUDE_CODE_SYNC_SKILLS",
-  "CLAUDE_CODE_TMPDIR",
-  "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS",
-  "CLAUDE_CODE_WARN_DISK_FREE_GIB",
-  "CLAUDE_CODE_WARN_MEMORY_FREE_GIB",
-  "CLAUDE_CONFIG_DIR",
-  "ComSpec",
-  "ENABLE_BETA_TRACING_DETAILED",
-  "ENABLE_ENHANCED_TELEMETRY_BETA",
-  "HOME",
-  "LOCALAPPDATA",
-  "OTEL_EXPORTER_OTLP_ENDPOINT",
-  "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
-  "OTEL_EXPORTER_PROMETHEUS_HOST",
-  "OTEL_EXPORTER_PROMETHEUS_PORT",
-  "OTEL_LOGS_EXPORTER",
-  "OTEL_LOG_ASSISTANT_RESPONSES",
-  "OTEL_LOG_MANAGED_SETTINGS",
-  "OTEL_LOG_RAW_API_BODIES",
-  "OTEL_LOG_TOOL_CONTENT",
-  "OTEL_LOG_TOOL_DETAILS",
-  "OTEL_LOG_USER_PROMPTS",
-  "OTEL_METRICS_EXPORTER",
-  "OTEL_RESOURCE_INCLUDE_HOST",
-  "OTEL_TRACES_EXPORTER",
-  "PATHEXT",
-  "PSModulePath",
-  "ProgramData",
-  "ProgramFiles",
-  "SystemRoot",
-  "TEMP",
-  "TMP",
-  "TMPDIR",
-  "XDG_CONFIG_HOME",
+  "ANTHROPIC_AWS_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+  "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+  "ANTHROPIC_FOUNDRY_BASE_URL",
+  "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+  "ANTHROPIC_VERTEX_BASE_URL",
+  "CLAUDE_CODE_GIT_BASH_PATH",
+  "CLAUDE_CODE_SHELL",
+  "CLAUDE_CODE_SHELL_PREFIX",
+  "CLAUDE_ENV_FILE",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
 ]
 
 [[evidence]]
@@ -100,6 +44,16 @@ checked_at = "2026-12-31"
 
 [[evidence]]
 url = "https://code.claude.com/docs/en/env-vars"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/network-config"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://code.claude.com/docs/en/llm-gateway-connect"
 kind = "official_doc"
 checked_at = "2026-12-31"
 

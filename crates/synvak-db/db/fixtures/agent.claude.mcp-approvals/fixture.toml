@@ -41,6 +41,16 @@ content = '''
 '''
 
 [[case]]
+name = "project-local-approve-all-servers"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.local.json"
+content = '''
+{"enableAllProjectMcpServers": true}
+'''
+
+[[case]]
 name = "project-local-approve-named-server"
 expect = "match"
 

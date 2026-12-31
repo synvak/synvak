@@ -19,6 +19,24 @@ content = '''
 '''
 
 [[case]]
+name = "sse-server-headers-helper"
+expect = "match"
+
+[[case.files]]
+path = ".mcp.json"
+content = '''
+{
+  "mcpServers": {
+    "remote": {
+      "type": "sse",
+      "url": "https://example.invalid/sse",
+      "headersHelper": "echo synvak-fixture"
+    }
+  }
+}
+'''
+
+[[case]]
 name = "websocket-server-headers-helper"
 expect = "match"
 

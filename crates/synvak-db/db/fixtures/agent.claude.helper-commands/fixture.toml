@@ -16,6 +16,21 @@ content = '''
 '''
 
 [[case]]
+name = "file-suggestion-command"
+expect = "match"
+
+[[case.files]]
+path = ".claude/settings.json"
+content = '''
+{
+  "fileSuggestion": {
+    "type": "command",
+    "command": "echo synvak-fixture"
+  }
+}
+'''
+
+[[case]]
 name = "api-key-helper"
 expect = "match"
 
