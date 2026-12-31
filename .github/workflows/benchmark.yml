@@ -46,6 +46,7 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s scripts -p 'test_bench.py'
           python3 -m unittest discover -s scripts -p 'test_noise_gate.py'
+          python3 -m unittest discover -s scripts -p 'test_synthetic.py'
       - name: Run synthetic benchmarks
         env:
           BENCH_FILES: ${{ inputs.files }}
@@ -60,6 +61,8 @@ jobs:
           case "$runs" in
             ''|*[!0-9]*) echo "ERROR: runs must be digits, got '$runs'" >&2; exit 2 ;;
           esac
+          files=$((10#$files))
+          runs=$((10#$runs))
           mkdir -p artifacts
           : > bench-summary.txt
           {

@@ -50,8 +50,9 @@ from ADR-0008 §1 can be enforced locally with `--fail-on-budget`.
   Criterion both warm up; ripgrep's `benchsuite` is the stdlib precedent
   for this shape of harness).
 - Report median, MAD, p95, min/max; Tukey 1.5×IQR outliers are flagged as
-  warnings, never silently dropped (Criterion). p95 is nearest-rank, so
-  with 7 runs it equals the maximum; the weekly job now defaults to 10 runs.
+  warnings, never silently dropped (Criterion). p95 is nearest-rank: it
+  equals the maximum until 20+ runs, so at the weekly 10-run setting
+  treat p95 as the max, not a tail estimate.
 - A/B comparisons against a previous release binary interleave the two
   binaries per round in seeded order (randomized multiple interleaved
   trials, SPEC/ICPE 2017), so periodic interference hits both equally.
