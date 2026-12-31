@@ -47,8 +47,15 @@ DETERMINISTIC_GIT_ENV = {
 def run_cmd(
     cmd: list[str], *, input_bytes: bytes | None = None, env: dict[str, str] | None = None
 ) -> tuple[int, bytes, bytes, float]:
-    """Run a subprocess without shell expansion; return (rc, stdout, stderr, ms)."""
-    merged = os.environ.copy()
+    """Run a subprocess without shell expansion; return (rc, stdout, stderr, ms).
+
+    Inherited GIT_* variables are scrubbed so caller repository state (GIT_DIR,
+    GIT_INDEX_FILE, object stores, etc.) cannot redirect our git calls; this also
+    drops user git transport settings such as GIT_SSH_COMMAND or GIT_ASKPASS, so
+    callers that need custom auth or prompts must pass them in explicit `env`.
+    Explicit `env` overrides are applied after scrubbing and preserved.
+    """
+    merged = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     if env:
         merged.update(env)
     t0 = time.perf_counter_ns()
