@@ -1,5 +1,6 @@
 //! Unified `diff` / `audit` analysis engine (ADR-0004, ADR-0009).
 
+mod launcher;
 mod report;
 mod run;
 mod subtract;

@@ -11,6 +11,7 @@ use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::error::EngineError;
 use crate::git::{ResolveBudget, TreeStore};
 
+use super::launcher::Launcher;
 use super::subtract::{is_unanalyzed_signal, same_resolved_target};
 
 /// File counters taken from the `head` analysis.
@@ -42,24 +43,28 @@ pub(super) fn run_analyzers<S: TreeStore>(
         Some(bs) => {
             let base_analysis =
                 analyze_snapshot_with_cache(store, bs, db, &mut base_cache, &mut base_resolve)?;
-            for f in head_analysis.findings {
-                if FindingSink::is_truncation_sentinel(&f) {
-                    sink.mark_truncated(f.severity);
-                    continue;
-                }
-                // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never
-                // "equal", so they are sticky and never subtracted in `diff`.
-                let subtract = !is_unanalyzed_signal(&f.signal_id)
-                    && base_analysis.findings.contains(&f)
-                    && same_resolved_target(
-                        bs,
-                        head_snap,
-                        &f.path,
-                        &mut base_resolve,
-                        &mut head_resolve,
-                    );
-                if !subtract {
-                    sink.insert(f);
+            {
+                let mut launcher =
+                    Launcher::new(store, bs, head_snap, db, &mut head_cache, &mut base_cache);
+                for f in head_analysis.findings {
+                    if FindingSink::is_truncation_sentinel(&f) {
+                        sink.mark_truncated(f.severity);
+                        continue;
+                    }
+                    // Fail-closed signals (`SVK9002`/`SVK9003`) mean "unknown", never
+                    // "equal", so they are sticky and never subtracted in `diff`.
+                    let subtract = !is_unanalyzed_signal(&f.signal_id)
+                        && base_analysis.findings.contains(&f)
+                        && same_resolved_target(
+                            bs,
+                            head_snap,
+                            &f.path,
+                            &mut base_resolve,
+                            &mut head_resolve,
+                        );
+                    if !subtract {
+                        sink.insert(launcher.explain(f));
+                    }
                 }
             }
         }
