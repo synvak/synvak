@@ -85,7 +85,7 @@ jobs:
               echo "### $name — $label"
               cat "$log"
             } >> "$GITHUB_STEP_SUMMARY"
-            tee -a bench-summary.txt < "$log" >/dev/null
+            tee -a bench-summary.txt < "$log"
             rm -f "$log"
             if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           }
