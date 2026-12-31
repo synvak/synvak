@@ -59,7 +59,7 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 |---|---|---|
 | 0.3-A1 | No persisted credentials, timeouts, pinned `cargo-deny`, `CODEOWNERS` paths that exist, a dogfood job that compares from the merge base, release archives with fixed owner, order, and time | Two builds of the same commit produce the same Linux archive, and a branch behind `main` gets no findings for changes made on `main`. **Maintainer:** make `synvak-dogfood` and `publish-dry-run` required checks |
 | 0.3-A2 | Checks that reject a new `#[ignore]` without an issue and a drop in the number of tests; PR size and sensitive paths in the job summary; issue forms | A test PR shows each one; no job needs write permission |
-| 0.3-A3 | Weekly job: the property tests with many more cases, and the synthetic benchmark | It runs on schedule and by hand, and blocks no PR |
+| 0.3-A3 | Weekly job: the property tests with many more cases, and the synthetic benchmark. The benchmark part is done: `.github/workflows/benchmark.yml` runs `scripts/bench.py` on synthetic scenarios weekly and by hand, and blocks no PR (see [benchmark design](calibration/benchmark-design.md)); the property-test volume is still pending | It runs on schedule and by hand, and blocks no PR |
 
 ### B. Output and policy for CI
 
