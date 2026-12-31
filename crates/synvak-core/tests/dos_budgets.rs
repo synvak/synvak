@@ -1094,3 +1094,69 @@ fn walk_caps_cumulative_tree_bytes_on_dag_amplified_huge_tree() {
         store.tree_reads()
     );
 }
+
+/// Accepted boundaries: the longest valid segment (`MAX_SEGMENT_BYTES`) and
+/// the longest valid full path (`MAX_PATH_BYTES`) are not skipped, and one
+/// byte past `MAX_PATH_BYTES` is.
+#[test]
+fn accepts_exact_segment_and_path_limit_boundaries() {
+    let db = Db::embedded().expect("embedded db");
+    let svk9003 = SignalId::new(SVK_UNANALYZED_TREE_ENTRY).expect("svk");
+    let mut store = MemTreeStore::new();
+    let blob = store.add_blob(b"ok\n".to_vec());
+
+    // Exact MAX_SEGMENT_BYTES (255) as a root file name.
+    let max_name = vec![b's'; MAX_SEGMENT_BYTES];
+    let seg_root = store.add_tree(vec![RawEntry {
+        name: max_name,
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    let seg_walk = walk(&store, Some(&seg_root)).expect("walk");
+    assert!(seg_walk.skipped.is_empty());
+    assert_eq!(seg_walk.entries.len(), 1);
+    assert_eq!(seg_walk.entries[0].path.as_bytes().len(), MAX_SEGMENT_BYTES);
+    let seg_res = analyze_tree(&store, Some(&seg_root), db).expect("analyze");
+    assert_eq!((seg_res.files_scanned, seg_res.files_skipped), (1, 0));
+    assert!(!seg_res.findings.iter().any(|f| f.signal_id == svk9003));
+
+    // Exact MAX_PATH_BYTES (4096): 17 segments of 240 bytes + 16 slashes.
+    assert_eq!(17 * 240 + 16, MAX_PATH_BYTES);
+    let mut cur = store.add_tree(vec![RawEntry {
+        name: vec![b'f'; 240],
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    for _ in 0..16 {
+        cur = store.add_tree(vec![RawEntry {
+            name: vec![b'd'; 240],
+            mode: 0o040_000,
+            id: cur,
+        }]);
+    }
+    let path_walk = walk(&store, Some(&cur)).expect("walk");
+    assert!(path_walk.skipped.is_empty());
+    assert_eq!(path_walk.entries.len(), 1);
+    assert_eq!(path_walk.entries[0].path.as_bytes().len(), MAX_PATH_BYTES);
+    let path_res = analyze_tree(&store, Some(&cur), db).expect("analyze");
+    assert_eq!((path_res.files_scanned, path_res.files_skipped), (1, 0));
+    assert!(!path_res.findings.iter().any(|f| f.signal_id == svk9003));
+
+    // One byte past MAX_PATH_BYTES is skipped as TooLong.
+    let mut over = store.add_tree(vec![RawEntry {
+        name: vec![b'f'; 241],
+        mode: 0o100_644,
+        id: blob,
+    }]);
+    for _ in 0..16 {
+        over = store.add_tree(vec![RawEntry {
+            name: vec![b'd'; 240],
+            mode: 0o040_000,
+            id: over,
+        }]);
+    }
+    let over_walk = walk(&store, Some(&over)).expect("walk");
+    assert_eq!(over_walk.skipped.len(), 1);
+    assert_eq!(over_walk.skipped[0].reason, SkipReason::TooLong);
+    assert!(over_walk.skipped[0].path.len() <= MAX_PATH_BYTES);
+}

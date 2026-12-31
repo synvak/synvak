@@ -623,6 +623,43 @@ class ReleaseLatencyTests(unittest.TestCase):
         self.assertIn("max=1000.0ms", out.getvalue()); self.assertIn("≥1000ms: 0", out.getvalue())
 
 
+class GitEnvironmentTests(unittest.TestCase):
+    def test_inherited_git_repository_env_does_not_redirect_script_git_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            victim = Path(tmp) / "victim"; victim.mkdir(); git(victim, "init", "--quiet")
+            (victim / "v.txt").write_text("victim")
+            git(victim, "add", "-A"); git(victim, "commit", "-qm", "victim")
+            intended = Path(tmp) / "intended"; intended.mkdir(); git(intended, "init", "--quiet")
+            (intended / "a.txt").write_text("base")
+            git(intended, "add", "-A"); git(intended, "commit", "-qm", "base")
+            base = git(intended, "rev-parse", "HEAD")
+            (intended / "a.txt").write_text("changed")
+            git(intended, "add", "-A"); git(intended, "commit", "-qm", "head")
+            head = git(intended, "rev-parse", "HEAD")
+            plain = Path(tmp) / "plain"; plain.mkdir()
+            victim_before = git(victim, "count-objects", "-v")
+            poison = {
+                "GIT_DIR": str(victim / ".git"),
+                "GIT_WORK_TREE": str(victim),
+                "GIT_INDEX_FILE": str(victim / ".git" / "poison-index"),
+                "GIT_OBJECT_DIRECTORY": str(victim / ".git" / "objects"),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(victim / ".git" / "objects"),
+            }
+            with mock.patch.dict(os.environ, poison):
+                info = noise_gate.classify_target(intended, base, head)
+                self.assertEqual(
+                    (info["changed_paths"], info["changed_bytes"], info["typical"]),
+                    (1, 7, True),
+                )
+                self.assertFalse(noise_gate.is_git_repo(plain))
+                explicit = noise_gate.git_checked(
+                    ["git", "rev-parse", "--git-dir"],
+                    env={"GIT_DIR": str(intended / ".git")},
+                )
+            self.assertEqual(Path(explicit).resolve(), (intended / ".git").resolve())
+            self.assertEqual(git(victim, "count-objects", "-v"), victim_before)
+
+
 class MainCliTests(unittest.TestCase):
     LAT = {"min": 1.0, "p50": 1.0, "p95": 1.0, "max": 1.0}
     RECALL = {"entries": 1, "positives_total": 1, "positives_matched": 1, "recall": 1.0, "negatives_total": 1, "negatives_clean": 1, "failures": [], "latency_ms": LAT, "passed": True}

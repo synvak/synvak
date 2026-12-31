@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 use synvak_db::Db;
 
-use super::matching_entries;
+use super::lookup::matching_entries;
 use crate::analyzers::glob::matches_glob;
 use crate::path::RepoPath;
 
