@@ -23,12 +23,18 @@ priced in steps or bytes, never seconds, in tests
    least-variable metric.
 3. **Macro benchmarks** (informational): `scripts/bench.py` end-to-end on
    synthetic repositories — median and p95 wall time, user/system time,
-   exact child peak RSS.
+   child peak RSS (reported RSS is max(child, harness at fork); values at
+   or below the harness floor are upper bounds).
 4. **Memory**: peak RSS of the child process via `wait4`/`getrusage`
-   (`ru_maxrss`, KiB on Linux, converted from bytes on macOS). It is the
-   maximum of any single process, not a concurrent-tree sum, and can miss
-   short spikes; heap profilers (heaptrack/dhat) rank allocations but
-   distort absolute numbers, so they are not used for budgets.
+   (`ru_maxrss`, KiB on Linux, converted from bytes on macOS). `wait4`
+   reports `max(child peak, harness RSS at fork)`, so each run records
+   `rss_floor_kib` and `rss_exact`; values at or near the floor (within
+   a 10% margin, covering Popen's own allocations after the floor is
+   sampled) are upper
+   bounds, not exact child peaks. It is the maximum of any single process,
+   not a concurrent-tree sum, and can miss short spikes; heap profilers
+   (heaptrack/dhat) rank allocations but distort absolute numbers, so they
+   are not used for budgets.
 
 Wall-clock deltas on shared CI runners are **never gated**: measured
 coefficient of variation on GitHub-hosted runners is ~2.7% (CodSpeed,
@@ -44,7 +50,8 @@ from ADR-0008 §1 can be enforced locally with `--fail-on-budget`.
   Criterion both warm up; ripgrep's `benchsuite` is the stdlib precedent
   for this shape of harness).
 - Report median, MAD, p95, min/max; Tukey 1.5×IQR outliers are flagged as
-  warnings, never silently dropped (Criterion).
+  warnings, never silently dropped (Criterion). p95 is nearest-rank, so
+  with 7 runs it equals the maximum; the weekly job now defaults to 10 runs.
 - A/B comparisons against a previous release binary interleave the two
   binaries per round in seeded order (randomized multiple interleaved
   trials, SPEC/ICPE 2017), so periodic interference hits both equally.
@@ -65,9 +72,10 @@ repositories at any `--files` count:
 | Scenario | Stresses |
 |---|---|
 | `uniform` (default) | tree walk + lookup at 10k/100k (ADR-0008 §1 budgets) |
-| `catalog-heavy` | half the tree is catalog paths in per-service dirs |
-| `padding` | `!pad*` files sorting before a late `zzz/` catalog (Tier-1 reserve) |
-| `symlink` | directory-symlink virtual-path projection (`linkdir -> payload`) |
+| `catalog-heavy` | half the tree is catalog paths, including matching `.envrc` entries, in per-service dirs |
+| `padding` | `!pad*` files sorting before a late `zzz/` `.envrc` catalog (Tier-1 reserve) |
+| `symlink` | directory-symlink virtual-path projection (`linkdir -> payload`), catalog task files only under `payload/` (no root copy) |
+| `blob-bomb` | ~2 MiB `package.json` over the 1 MiB exec-config limit, fail-closed SVK9002 |
 
 ## Honest statistics
 
@@ -75,7 +83,7 @@ repositories at any `--files` count:
   0/n is `z²/(n+z²)`, so certifying ≤2% FPR needs n≥189 benign cases
   (n=100 gives ≈3.7%). The pinned 100-change manifest therefore cannot
   certify the ≤2% gate by itself; it is a regression signal, and the
-  interval is now printed next to the rate.
+  interval is reported alongside the rate in the JSON report.
 - Resolving a 2-point recall difference between two versions needs
   roughly 1,000–2,000 paired cases; below that, report the interval.
 - Timings are comparable only within one run on one runner; the weekly
