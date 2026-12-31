@@ -136,3 +136,36 @@ fn cursor_rules_case_folded_at_root_is_detected_as_low() {
     assert_eq!(rules_findings[0].severity, Severity::Low);
     assert_eq!(rules_findings[0].signal_id.as_str(), "SVK1001");
 }
+
+#[test]
+fn oversized_cursor_rule_is_not_lowered() {
+    let db = Db::embedded().expect("embedded db");
+    let mut store = MemTreeStore::new();
+    let mut blobs = BTreeMap::new();
+    let big = vec![b'a'; 1_048_577];
+    let base = tree_in(&mut store, &mut blobs, &[]);
+    let head = tree_in(
+        &mut store,
+        &mut blobs,
+        &[(".cursor/rules/a.mdc", REG, &big)],
+    );
+    let report = diff(
+        &store,
+        Some(TreeRef {
+            id: &base,
+            oid: "a".repeat(40),
+        }),
+        TreeRef {
+            id: &head,
+            oid: "b".repeat(40),
+        },
+        db,
+    )
+    .expect("diff succeeds");
+    let found: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| (f.signal_id.as_str(), f.severity))
+        .collect();
+    assert_eq!(found, [("SVK9002", Severity::High)]);
+}

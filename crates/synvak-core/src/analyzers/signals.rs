@@ -62,7 +62,7 @@ pub fn entry_severity(entry: &Entry) -> Severity {
 
 /// Returns the fail-closed severity floor for an unanalyzed Tier 1 path
 /// matching `entries` (ADR-0009 §4): `Severity::Critical` if any matched entry
-/// derives `Severity::Critical` (`auto` + `none`), otherwise `Severity::High`.
+/// derives `Severity::Critical` (`auto` + `none`, direct execution), otherwise `Severity::High`.
 #[must_use]
 pub fn unanalyzed_severity_for(entries: &[&Entry]) -> Severity {
     if entries

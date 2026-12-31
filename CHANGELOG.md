@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
+## [Unreleased]
+
+> **Upgrading can change a CI result.** With `--fail-on low`, `.cursor/rules/**/*.mdc` files are new findings.
+
+### Added
+
+- `agent.cursor.rules` (`low`): Cursor project rules instruct an agent but execute nothing by themselves.
+- Database schema `1.1`: optional entry field `effect` (`direct_execution` by default, or `agent_instruction`). A `1.0` reader that ignores it sees `trigger = auto` with `gate = none` for this entry and may rank it higher than intended.
+
 ## [0.2.1] - 2026-12-31
 
 Fixes CLI repository discovery and revision handling, reports new npm and Cursor launchers, and reduces false positives in `.gitattributes` and unchanged JSON launcher diffs.
