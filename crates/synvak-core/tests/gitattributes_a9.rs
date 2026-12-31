@@ -1003,3 +1003,66 @@ fn head_only_macro_used_by_unchanged_nested_file_reports_ancestor_rule() {
         "head-only macro must dirty the nested user"
     );
 }
+
+#[test]
+fn unchanged_rule_with_identical_trailing_same_property_lines_is_subtracted() {
+    // Adding an unrelated line elsewhere must not resurrect a rule whose own
+    // property and every later line touching that property are unchanged.
+    let base = "*.js -diff\n*.md diff\n";
+    let head = "*.sh text eol=lf\n*.js -diff\n*.md diff\n";
+    let rep = root_diff(base, head);
+    assert!(
+        a9_lines(&rep, b".gitattributes").is_empty(),
+        "{:#?}",
+        a9_lines(&rep, b".gitattributes")
+    );
+}
+
+#[test]
+fn changed_trailing_same_property_line_is_not_subtracted() {
+    let base = "*.js -diff\n*.md diff\n";
+    let head = "*.js -diff\n*.md diff\n*.txt -diff\n";
+    let rep = root_diff(base, head);
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 1),
+        "{:#?}",
+        a9_lines(&rep, b".gitattributes")
+    );
+}
+
+#[test]
+fn trailing_line_using_macro_needs_equal_macros_to_subtract() {
+    let base = "[attr]keep diff\n*.js -diff\n*.js keep\n";
+    let head = "[attr]keep foo\n*.js -diff\n*.js keep\n*.sh text\n";
+    let rep = root_diff(base, head);
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 2),
+        "{:#?}",
+        a9_lines(&rep, b".gitattributes")
+    );
+}
+
+#[test]
+fn unchanged_bang_attr_line_is_subtracted_but_changed_is_reported() {
+    let base = "*.js -diff\n*.md !diff\n";
+    let same = "*.sh text eol=lf\n*.js -diff\n*.md !diff\n";
+    let rep = root_diff(base, same);
+    assert!(
+        a9_lines(&rep, b".gitattributes").is_empty(),
+        "{:#?}",
+        a9_lines(&rep, b".gitattributes")
+    );
+    let changed = "*.js -diff\n*.md !diff\n*.txt !diff\n";
+    let rep = root_diff(base, changed);
+    assert!(
+        a9_lines(&rep, b".gitattributes")
+            .iter()
+            .any(|&(l, _)| l == 1),
+        "{:#?}",
+        a9_lines(&rep, b".gitattributes")
+    );
+}
