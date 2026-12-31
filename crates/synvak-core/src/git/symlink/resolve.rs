@@ -14,12 +14,23 @@ use crate::path::RepoPath;
 /// stopping symlink-segment amplification attacks in milliseconds.
 pub const MAX_RESOLVE_STEPS: usize = 500_000;
 
+/// Per-budget projection work counters, compiled only for tests.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectionStats {
+    pub(crate) invocations: u64,
+    pub(crate) visited: u64,
+    pub(crate) retained: u64,
+}
+
 /// Per-tree segment budget shared across all [`TreeIndex::resolve_with_budget`]
 /// calls for one tree snapshot, keeping `base` and `head` decoupled without
 /// putting interior mutability inside [`TreeIndex`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResolveBudget {
     remaining: usize,
+    #[cfg(test)]
+    pub(crate) projection: ProjectionStats,
 }
 
 impl Default for ResolveBudget {
@@ -34,7 +45,15 @@ impl ResolveBudget {
     }
 
     pub(crate) const fn with_limit(limit: usize) -> Self {
-        Self { remaining: limit }
+        Self {
+            remaining: limit,
+            #[cfg(test)]
+            projection: ProjectionStats {
+                invocations: 0,
+                visited: 0,
+                retained: 0,
+            },
+        }
     }
 
     pub(crate) const fn is_exhausted(&self) -> bool {
