@@ -1,7 +1,8 @@
 use synvak_core::analyzers::signals::SVK_UNANALYZED_FILE;
 use synvak_core::git::{MemTreeStore, RawEntry};
 use synvak_core::parsers::{
-    DuplicateKey, JsonErrorKind, JsonMode, JsonValue, MAX_JSON_DEPTH, Span, parse_json,
+    DuplicateKey, JsonErrorKind, JsonMode, JsonValue, MAX_JSON_DEPTH, MAX_RECORDED_DUPLICATES,
+    Span, parse_json,
 };
 use synvak_core::{Db, Severity, TreeRef, audit, diff};
 
@@ -85,6 +86,108 @@ fn sibling_objects_with_same_key_are_not_duplicates() {
     let input = br#"{"tasks": [{"runOn": "default"}, {"runOn": "folderOpen"}]}"#;
     let doc = parse_json(input, JsonMode::Jsonc).expect("parses");
     assert!(doc.duplicates.is_empty());
+}
+
+fn duplicate(key: &str, first: (u32, u32), duplicate: (u32, u32)) -> DuplicateKey {
+    DuplicateKey {
+        key: key.to_owned(),
+        first_span: Span {
+            line: first.0,
+            column: first.1,
+        },
+        duplicate_span: Span {
+            line: duplicate.0,
+            column: duplicate.1,
+        },
+    }
+}
+
+#[test]
+fn nested_duplicate_keys_follow_key_token_order_with_exact_spans() {
+    let json_input = b"{\n  \"a\": 1,\n  \"a\": {\n    \"b\": 2,\n    \"b\": 3\n  }\n}";
+    let doc = parse_json(json_input, JsonMode::Json).expect("json parses");
+    assert_eq!(
+        doc.duplicates,
+        vec![
+            duplicate("a", (2, 3), (3, 3)),
+            duplicate("b", (4, 5), (5, 5)),
+        ]
+    );
+
+    let jsonc_input = br#"{"a":1, "a":{"b":2,"b":3,},}"#;
+    let doc = parse_json(jsonc_input, JsonMode::Jsonc).expect("jsonc parses");
+    assert_eq!(
+        doc.duplicates,
+        vec![
+            duplicate("a", (1, 2), (1, 9)),
+            duplicate("b", (1, 14), (1, 20)),
+        ]
+    );
+}
+
+#[test]
+fn nested_duplicates_keep_first_spans_for_decoded_and_sibling_keys() {
+    let input = b"{\n  \"a\": 1,\n  \"a\": {\n    \"b\": 2,\n    \"\\u0062\": 3\n  },\n  \"c\": {\n    \"b\": 4,\n    \"b\": 5\n  },\n  \"a\": 6\n}";
+    let doc = parse_json(input, JsonMode::Json).expect("parses");
+    assert_eq!(
+        doc.duplicates,
+        vec![
+            duplicate("a", (2, 3), (3, 3)),
+            duplicate("b", (4, 5), (5, 5)),
+            duplicate("b", (8, 5), (9, 5)),
+            duplicate("a", (2, 3), (11, 3)),
+        ]
+    );
+
+    let JsonValue::Object(entries) = doc.root.value else {
+        panic!("expected root object");
+    };
+    let keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, vec!["a", "a", "c", "a"]);
+    for index in [1usize, 2] {
+        let JsonValue::Object(nested) = &entries[index].value.value else {
+            panic!("expected nested object");
+        };
+        let nested_keys: Vec<&str> = nested.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(nested_keys, vec!["b", "b"]);
+    }
+
+    let err = parse_json(br#"{"a":1,"a":{"b":2,"b":}}"#, JsonMode::Json)
+        .expect_err("malformed duplicate value must still error");
+    assert_eq!(err.kind, JsonErrorKind::UnexpectedToken);
+}
+
+#[test]
+fn duplicate_retention_keeps_outer_first_across_cap_boundaries() {
+    for (total_duplicates, retained) in [
+        (MAX_RECORDED_DUPLICATES - 1, MAX_RECORDED_DUPLICATES - 1),
+        (MAX_RECORDED_DUPLICATES, MAX_RECORDED_DUPLICATES),
+        (MAX_RECORDED_DUPLICATES + 1, MAX_RECORDED_DUPLICATES),
+    ] {
+        let inner_duplicates = total_duplicates - 1;
+        let mut json = String::from("{\"outer\":0,\"outer\":{");
+        for i in 0..=inner_duplicates {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str("\n\"i\":0");
+        }
+        json.push_str("\n}}");
+        let doc = parse_json(json.as_bytes(), JsonMode::Json).expect("parses");
+        assert_eq!(doc.duplicates.len(), retained);
+        assert_eq!(doc.duplicates[0], duplicate("outer", (1, 2), (1, 12)));
+        for (index, dup) in doc.duplicates[1..].iter().enumerate() {
+            assert_eq!(dup.key, "i");
+            assert_eq!(dup.first_span, Span { line: 2, column: 1 });
+            assert_eq!(
+                dup.duplicate_span,
+                Span {
+                    line: 3 + index as u32,
+                    column: 1,
+                }
+            );
+        }
+    }
 }
 
 #[test]
