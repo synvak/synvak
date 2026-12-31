@@ -113,7 +113,7 @@ class LaunchFailureTest(unittest.TestCase):
                 self.assertEqual(self._main(body), 2)
 
     def test_wrongly_typed_report_fields_exit_two(self):
-        for doc in ('{"findings":5}', '{"scope":[1]}'):
+        for doc in ('{"findings":5}', '{"scope":[1]}', '{"scope":[]}', '{}'):
             with self.subTest(doc=doc):
                 self.assertEqual(self._main(f"#!/bin/sh\necho '{doc}'\n"), 2)
 
@@ -121,7 +121,17 @@ class LaunchFailureTest(unittest.TestCase):
         for value in ("nan", "inf", "1e10"):
             with self.subTest(value=value):
                 self.assertEqual(self._main(
-                    "#!/bin/sh\necho '{}'\n", "--timeout-seconds", value), 2)
+                    "#!/bin/sh\necho '{\"findings\":[]}'\n", "--timeout-seconds", value), 2)
+
+    def test_non_utf8_version_output_is_tolerated(self):
+        self.assertEqual(self._main(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then "
+            "printf '\\377\\376'; else echo '{\"findings\":[]}'; fi\n"), 0)
+
+    def test_timeout_upper_bound(self):
+        body = "#!/bin/sh\necho '{\"findings\":[]}'\n"
+        self.assertEqual(self._main(body, "--timeout-seconds", "86400"), 0)
+        self.assertEqual(self._main(body, "--timeout-seconds", "86401"), 2)
 
 
 class RunOnceTimeoutTest(unittest.TestCase):

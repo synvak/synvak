@@ -121,6 +121,8 @@ def parse_report(data: bytes) -> dict[str, Any]:
         raise ValueError("synvak output is not a JSON object")
     by_signal_entry: dict[str, int] = {}
     incomplete = 0
+    if "findings" not in doc:
+        raise ValueError("synvak output lacks the findings key")
     raw_findings = doc.get("findings")
     findings = [] if raw_findings is None else raw_findings
     if not isinstance(findings, list):
@@ -134,7 +136,8 @@ def parse_report(data: bytes) -> dict[str, Any]:
             continue
         key = f"{signal_id}|{finding.get('db_entry_id') or ''}"
         by_signal_entry[key] = by_signal_entry.get(key, 0) + 1
-    scope = doc.get("scope") or {}
+    raw_scope = doc.get("scope")
+    scope = {} if raw_scope is None else raw_scope
     if not isinstance(scope, dict):
         raise ValueError("synvak scope is not an object")
     return {
