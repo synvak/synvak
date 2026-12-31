@@ -1,0 +1,44 @@
+id = "agent.cursor.worktrees"
+status = "active"
+title = "Cursor worktree setup runs repository shell commands when a worktree is created"
+description = "A project .cursor/worktrees.json can define setup-worktree, setup-worktree-unix, or setup-worktree-windows as an array of shell commands or a string script path. Grok Build (formerly Cursor) runs them in the new worktree when it creates a worktree in the Agents Window, IDE, or TUI, and no prompt or trust step is documented."
+format = "json"
+execution_context = "host"
+platforms = ["linux", "macos", "windows"]
+paths = [".cursor/worktrees.json"]
+script_ref_fields = [
+  ["setup-worktree"],
+  ["setup-worktree", "[]"],
+  ["setup-worktree-unix"],
+  ["setup-worktree-unix", "[]"],
+  ["setup-worktree-windows"],
+  ["setup-worktree-windows", "[]"],
+]
+detection_notes = "Checked 2026-12-31: cursor.com docs URLs now redirect (308) to docs.grok.com, which brands the product as Grok Build (SpaceXSI Docs). The worktrees page was last updated 2026-12-09 and names no version for worktree setup (it cites Grok Build 3.5 only for worktree discovery and cleanup). It documents .cursor/worktrees.json with three hyphenated keys (setup-worktree, setup-worktree-unix, setup-worktree-windows), each accepting an array of shell commands or a string script path relative to .cursor/worktrees.json; it does not mention a camelCase setupWorktree key. Grok Build checks the file when it creates a worktree in the Agents Window, IDE, or TUI, first in the worktree path and then in the project root. The page documents no prompt or trust step before running setup commands, and the security page says workspace trust is disabled by default, so setup is treated as auto with no gate. The page says nothing about .cursor folders in subdirectories, so only the root file is matched."
+
+[[tools]]
+name = "cursor"
+trigger = "auto"
+gate = "none"
+
+[[match]]
+kind = "key_exists"
+selector = ["setup-worktree"]
+
+[[match]]
+kind = "key_exists"
+selector = ["setup-worktree-unix"]
+
+[[match]]
+kind = "key_exists"
+selector = ["setup-worktree-windows"]
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/configuration/worktrees"
+kind = "official_doc"
+checked_at = "2026-12-31"
+
+[[evidence]]
+url = "https://docs.grok.com/build/agents-window/agent/security"
+kind = "official_doc"
+checked_at = "2026-12-31"

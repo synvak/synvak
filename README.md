@@ -304,11 +304,11 @@ Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or re
 
 An entry is included only if it **executes code or expands trust without an explicit user command**. Entries record verifiable facts with primary evidence, never `synvak`'s severity opinions ([ADR-0005](docs/adr/0005-open-database-format-and-schema.md)).
 
-The database has **24 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
+The database has **25 evidence-backed entries** across 6 categories. Each release also exports them as canonical RFC 8785 [`synvak-db.json`](https://github.com/synvak/synvak/releases/latest):
 
 | Category | Entries |
 | --- | --- |
-| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
+| `agent` | `agent.claude.hooks`, `agent.claude.mcp-servers`, `agent.cursor.hooks`, `agent.cursor.mcp-servers`, `agent.cursor.worktrees`, `agent.gemini.hooks`, `agent.gemini.mcp-servers`, `agent.gemini.sandbox-image`, `agent.gemini.tool-commands` |
 | `build` | `build.make.makefile` |
 | `ide` | `ide.devcontainer.lifecycle-hooks`, `ide.neovim.exrc`, `ide.vscode.mcp-servers`, `ide.vscode.settings-exec`, `ide.vscode.tasks-folder-open` |
 | `pkg` | `pkg.cargo.build-script`, `pkg.cargo.config-override`, `pkg.composer.scripts`, `pkg.npm.install-scripts`, `pkg.python.conftest`, `pkg.python.setup-py` |
