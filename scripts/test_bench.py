@@ -273,6 +273,39 @@ class RunOnceTimeoutTest(unittest.TestCase):
             else:
                 self.fail(f"grandchild {grandchild} survived the timeout kill")
 
+    def test_sigterm_end_to_end_cleans_up(self):
+        if not hasattr(os, "wait4") or shutil.which("cc") is None:
+            self.skipTest("needs wait4 and cc")
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file, scratch = Path(tmp) / "pid", Path(tmp) / "scratch"
+            scratch.mkdir()
+            fake = Path(tmp) / "fake"
+            fake.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 30\n")
+            fake.chmod(0o755)
+            proc = subprocess.Popen(
+                [sys.executable, bench.__file__, "--binary", str(fake),
+                 "--repo", tmp, "--runs", "1", "--exact-rss"],
+                env={**os.environ, "TMPDIR": str(scratch)}, start_new_session=True,
+            )
+            deadline = time.monotonic() + 20
+            while not (pid_file.exists() and pid_file.read_text().strip()):
+                self.assertLess(time.monotonic(), deadline, "child never started")
+                time.sleep(0.02)
+            child = int(pid_file.read_text())
+            os.killpg(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=20), 128 + signal.SIGTERM)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                os.kill(child, signal.SIGKILL)
+                self.fail("measured child survived SIGTERM")
+            self.assertEqual(list(scratch.glob("synvak-*")), [])
+
     def test_sigterm_handler_raises_system_exit(self):
         previous = bench.install_sigterm_handler()
         try:
