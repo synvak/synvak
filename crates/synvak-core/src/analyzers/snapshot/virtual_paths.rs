@@ -7,12 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use synvak_db::Db;
 use synvak_db::schema::Entry;
 
 use super::TreeSnapshot;
 use crate::analyzers::tree::gitlink::{GitlinkCheck, is_catalog_location, links_into_gitlink};
-use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
+use crate::analyzers::tree::{DbLookup, MAX_PROJECTED_SYMLINK_PATHS};
 use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, ResolveBudget, WalkEntry};
 use crate::path::RepoPath;
 
@@ -42,7 +41,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     /// paths that exhausted the projection or hop budget.
     pub(crate) fn project_catalog_paths<'db>(
         &self,
-        db: &'db Db,
+        lookup: &DbLookup<'db>,
         resolve_budget: &mut ResolveBudget,
     ) -> ProjectedCatalog<'db> {
         let mut out = ProjectedCatalog::default();
@@ -75,7 +74,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             }
             // Symlinks whose own path matches the catalog are handled directly
             // (or flagged as non-file targets, including `Resolution::Root`).
-            if !matching_entries(db, &entry.path).is_empty() {
+            if !lookup.matching_entries(&entry.path).is_empty() {
                 continue;
             }
             let initial_prefix = match self.index.resolve_with_budget(&entry.path, resolve_budget) {
@@ -98,7 +97,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 _ => continue,
             };
             self.project_from_link(
-                db,
+                lookup,
                 &by_path,
                 &entry.path,
                 initial_prefix,
@@ -128,7 +127,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     #[allow(clippy::too_many_arguments)]
     fn project_from_link<'db>(
         &self,
-        db: &'db Db,
+        lookup: &DbLookup<'db>,
         by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
         root_link: &RepoPath,
         initial_prefix: Vec<u8>,
@@ -181,7 +180,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 // submodule a checkout fills at a catalog location is unknown.
                 // Resolution runs last: only links at catalog locations pay for it.
                 if matches!(sub_entry.kind, EntryKind::Gitlink | EntryKind::Symlink)
-                    && is_catalog_location(db, &vpath)
+                    && is_catalog_location(lookup, &vpath)
                 {
                     if sub_entry.kind == EntryKind::Gitlink {
                         gitlink_hits.insert(vpath);
@@ -200,7 +199,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                     }
                 }
 
-                let matched = matching_entries(db, &vpath);
+                let matched = lookup.matching_entries(&vpath);
                 if !matched.is_empty() {
                     collected.entry(vpath.clone()).or_insert(matched);
                     continue;
