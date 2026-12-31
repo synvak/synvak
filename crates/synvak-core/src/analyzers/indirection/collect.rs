@@ -18,8 +18,8 @@ use crate::analyzers::budget::{CachedJson, JsonCache, MAX_FINDINGS};
 use crate::analyzers::matcher::selected_strings;
 use crate::analyzers::signals::unanalyzed_severity_for;
 use crate::analyzers::snapshot::TreeSnapshot;
+use crate::analyzers::tree::DbLookup;
 use crate::analyzers::tree::gitlink::unanalyzed_severity_for_location;
-use crate::analyzers::tree::matching_entries;
 use crate::error::EngineError;
 use crate::finding::Severity;
 use crate::git::{EntryKind, Resolution, ResolveBudget, TreeStore};
@@ -70,24 +70,25 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
     resolve_budget: &mut ResolveBudget,
 ) -> Result<ScriptRefs<'db>, EngineError> {
     let mut out = ScriptRefs::default();
+    let lookup = DbLookup::new(db);
     let mut memo: TokenMemo<'db, S::Id> = BTreeMap::new();
     let mut tokens_left = MAX_REF_TOKENS;
     let mut work_bytes_left = MAX_REF_WORK_BYTES;
 
-    let projected = snap.project_catalog_paths(db, resolve_budget);
+    let projected = snap.project_catalog_paths(&lookup, resolve_budget);
     for link in projected.budget_exceeded {
-        let sev = unanalyzed_severity_for_location(db, &link, true);
+        let sev = unanalyzed_severity_for_location(&lookup, &link, true);
         out.overflow.flag(link, sev);
     }
     for hit in projected.gitlink_hits {
-        let sev = unanalyzed_severity_for_location(db, &hit, true);
+        let sev = unanalyzed_severity_for_location(&lookup, &hit, true);
         out.gitlink_refs.flag(hit, sev);
     }
     let physical = snap
         .walk
         .entries
         .iter()
-        .map(|w| (w.path.clone(), matching_entries(db, &w.path)));
+        .map(|w| (w.path.clone(), lookup.matching_entries(&w.path)));
     let virtual_entries = projected
         .paths
         .into_iter()

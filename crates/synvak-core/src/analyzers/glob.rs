@@ -8,6 +8,26 @@
 
 use crate::path::RepoPath;
 
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static GLOB_TRIES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Returns the number of glob checks attempted on the current test thread.
+#[cfg(test)]
+pub(crate) fn glob_tries() -> u64 {
+    GLOB_TRIES.with(Cell::get)
+}
+
+/// Resets the per-thread glob-check counter used by cost regression tests.
+#[cfg(test)]
+pub(crate) fn reset_glob_tries() {
+    GLOB_TRIES.with(|tries| tries.set(0));
+}
+
 /// Returns `true` if `path` matches the closed-grammar `pattern`.
 ///
 /// When `case_sensitive` is `false`, ASCII letters are compared
@@ -34,6 +54,8 @@ use crate::path::RepoPath;
 /// ```
 #[must_use]
 pub fn matches_glob(pattern: &str, path: &RepoPath, case_sensitive: bool) -> bool {
+    #[cfg(test)]
+    GLOB_TRIES.with(|tries| tries.set(tries.get().saturating_add(1)));
     if !is_valid_glob(pattern) {
         return false;
     }

@@ -7,13 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use synvak_db::Db;
 use synvak_db::schema::Entry;
 
-use super::TreeSnapshot;
+use super::{MAX_PROJECTED_SYMLINK_BYTES, TreeSnapshot};
 use crate::analyzers::tree::gitlink::{GitlinkCheck, is_catalog_location, links_into_gitlink};
-use crate::analyzers::tree::{MAX_PROJECTED_SYMLINK_PATHS, matching_entries};
-use crate::git::{EntryKind, MAX_SYMLINK_HOPS, Resolution, ResolveBudget, WalkEntry};
+use crate::analyzers::tree::{DbLookup, MAX_PROJECTED_SYMLINK_PATHS};
+use crate::git::{
+    EntryKind, MAX_PATH_BYTES, MAX_SYMLINK_HOPS, Resolution, ResolveBudget, WalkEntry,
+};
 use crate::path::RepoPath;
 
 /// One catalog-matching virtual path projected through one or more directory symlinks.
@@ -42,7 +43,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     /// paths that exhausted the projection or hop budget.
     pub(crate) fn project_catalog_paths<'db>(
         &self,
-        db: &'db Db,
+        lookup: &DbLookup<'db>,
         resolve_budget: &mut ResolveBudget,
     ) -> ProjectedCatalog<'db> {
         let mut out = ProjectedCatalog::default();
@@ -67,6 +68,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             .collect();
 
         let mut projected_remaining = MAX_PROJECTED_SYMLINK_PATHS;
+        let mut projected_bytes_remaining = MAX_PROJECTED_SYMLINK_BYTES;
         let mut collected: BTreeMap<RepoPath, Vec<&'db Entry>> = BTreeMap::new();
 
         for entry in &self.walk.entries {
@@ -75,7 +77,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
             }
             // Symlinks whose own path matches the catalog are handled directly
             // (or flagged as non-file targets, including `Resolution::Root`).
-            if !matching_entries(db, &entry.path).is_empty() {
+            if !lookup.matching_entries(&entry.path).is_empty() {
                 continue;
             }
             let initial_prefix = match self.index.resolve_with_budget(&entry.path, resolve_budget) {
@@ -98,12 +100,13 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 _ => continue,
             };
             self.project_from_link(
-                db,
+                lookup,
                 &by_path,
                 &entry.path,
                 initial_prefix,
                 resolve_budget,
                 &mut projected_remaining,
+                &mut projected_bytes_remaining,
                 &mut collected,
                 &mut out.budget_exceeded,
                 &mut out.gitlink_hits,
@@ -128,12 +131,13 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
     #[allow(clippy::too_many_arguments)]
     fn project_from_link<'db>(
         &self,
-        db: &'db Db,
+        lookup: &DbLookup<'db>,
         by_path: &BTreeMap<&[u8], &WalkEntry<Id>>,
         root_link: &RepoPath,
         initial_prefix: Vec<u8>,
         resolve_budget: &mut ResolveBudget,
         projected_remaining: &mut usize,
+        projected_bytes_remaining: &mut usize,
         collected: &mut BTreeMap<RepoPath, Vec<&'db Entry>>,
         budget_exceeded: &mut BTreeSet<RepoPath>,
         gitlink_hits: &mut BTreeSet<RepoPath>,
@@ -169,8 +173,17 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 }
 
                 let rest = &sub_path[target_prefix.len()..];
-                let mut vbytes =
-                    Vec::with_capacity(virtual_prefix.as_bytes().len() + 1 + rest.len());
+                let projected_len = virtual_prefix.as_bytes().len() + 1 + rest.len();
+                if projected_len > MAX_PATH_BYTES {
+                    budget_exceeded.insert(root_link.clone());
+                    continue;
+                }
+                if projected_len > *projected_bytes_remaining {
+                    budget_exceeded.insert(root_link.clone());
+                    return;
+                }
+                *projected_bytes_remaining -= projected_len;
+                let mut vbytes = Vec::with_capacity(projected_len);
                 vbytes.extend_from_slice(virtual_prefix.as_bytes());
                 vbytes.push(b'/');
                 vbytes.extend_from_slice(rest);
@@ -181,7 +194,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                 // submodule a checkout fills at a catalog location is unknown.
                 // Resolution runs last: only links at catalog locations pay for it.
                 if matches!(sub_entry.kind, EntryKind::Gitlink | EntryKind::Symlink)
-                    && is_catalog_location(db, &vpath)
+                    && is_catalog_location(lookup, &vpath)
                 {
                     if sub_entry.kind == EntryKind::Gitlink {
                         gitlink_hits.insert(vpath);
@@ -200,7 +213,7 @@ impl<Id: Clone + Ord> TreeSnapshot<Id> {
                     }
                 }
 
-                let matched = matching_entries(db, &vpath);
+                let matched = lookup.matching_entries(&vpath);
                 if !matched.is_empty() {
                     collected.entry(vpath.clone()).or_insert(matched);
                     continue;

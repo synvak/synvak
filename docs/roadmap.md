@@ -15,7 +15,6 @@ Promised in an ADR and not built yet:
 
 | Promise | ADR | Step |
 |---|---|---|
-| One hidden-character table, append-only test for signal IDs | [0018](adr/0018-detection-quality-bar.md) §5, [0009](adr/0009-output-formats-exit-codes-and-signal-ids.md) §1 | 0.2-D2 |
 | `CODEOWNERS` paths and the two missing required checks | [0010](adr/0010-git-github-workflow-and-review-system.md) §3 | 0.3-A1 |
 | Issue forms, PR size and policy report, checks for `#[ignore]` and dropped tests | [0010](adr/0010-git-github-workflow-and-review-system.md) §5–6, [0013](adr/0013-agent-collaboration-and-guardrails.md) §2 | 0.3-A2 |
 | Short capability summary at the top of `text` | [0009](adr/0009-output-formats-exit-codes-and-signal-ids.md) §2 | 0.3-B1 |
@@ -44,7 +43,7 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 | Step | Change | Done when |
 |---|---|---|
 | 0.2-D1 | Use the lookup of A1 everywhere a path is compared with the database | The number of globs tried for one path does not grow with the number of entries |
-| 0.2-D2 | One hidden-character table for the database check and `EscapedText`; a frozen list of signal IDs | One test walks every Unicode code point; another fails if an ID disappears |
+| 0.2-D2 (done) | One hidden-character table for the database check and `EscapedText`; a frozen list of signal IDs | One test walks every Unicode code point; another fails if an ID disappears |
 | 0.2-D3 (done) | Fix confusing CLI errors: find the repository from a subfolder, say "not a git repository" (exit `2`), accept `HEAD~1`, stay quiet when the reader closes the pipe | One CLI test for each case; bare repositories still work; a closed pipe never changes the exit code; no new dependency |
 | 0.2-D4 (done; Cursor for `.vscode/tasks.json` deferred until a Cursor-specific source confirms folder-open task behaviour, see #121) | Three data PRs. `binding.gyp`, which npm builds during an install. Cursor as a second tool in the `.vscode/tasks.json` entry, because it does not ask before running the task. Cursor also [runs the hooks of `.claude/settings.json`](https://docs.grok.com/build/agents-window/reference/third-party-hooks) by default, and ships with workspace trust off, so it is a second tool there too. `.cursor/worktrees.json`, whose [setup commands](https://docs.grok.com/build/agents-window/configuration/worktrees) run when a worktree is created | The variant of Miasma that used `binding.gyp` is detected; a task that runs on folder open and a Claude Code project hook are `critical`; a fixture for `.cursor/worktrees.json`; the tests that need a `high` example use another file |
 | 0.2-D5 | Claude Code: helper commands (`statusLine`, `apiKeyHelper`, and the credential helpers), a closed list of dangerous `env` names, automatic approval of MCP servers, `headersHelper` in `.mcp.json` | One fixture for each key, and one that shows that an ordinary `env` value is not reported |

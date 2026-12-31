@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use synvak_db::Db;
 use synvak_db::schema::Entry;
 
 use super::analyze_blob;
 use super::gitlink::unanalyzed_severity_for_location;
+use super::lookup::DbLookup;
 use crate::analyzers::budget::{FindingSink, JsonCache};
 use crate::analyzers::signals::{
     SVK_SYMLINK_ANOMALY, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, simple_finding,
@@ -22,7 +22,7 @@ use crate::path::RepoPath;
 pub(super) fn analyze_symlink<S: TreeStore>(
     store: &S,
     index: &TreeIndex,
-    db: &Db,
+    lookup: &DbLookup<'_>,
     by_path: &BTreeMap<&[u8], &WalkEntry<S::Id>>,
     entry: &WalkEntry<S::Id>,
     matched_at_link: &[&Entry],
@@ -42,7 +42,7 @@ pub(super) fn analyze_symlink<S: TreeStore>(
         // Budget exhaustion or too-deep targets are unknown, so sticky `SVK9002`.
         Resolution::Unanalyzed => {
             findings.insert(simple_finding(
-                unanalyzed_severity_for_location(db, &entry.path, true),
+                unanalyzed_severity_for_location(lookup, &entry.path, true),
                 SVK_UNANALYZED_FILE,
                 entry.path.clone(),
                 "symlink target could not be analyzed within resolution budget",
@@ -67,7 +67,7 @@ pub(super) fn analyze_symlink<S: TreeStore>(
         // Ambiguous folding cannot pick a target: unknown, so sticky `SVK9002`.
         Resolution::CaseAmbiguous => {
             findings.insert(simple_finding(
-                unanalyzed_severity_for_location(db, &entry.path, true),
+                unanalyzed_severity_for_location(lookup, &entry.path, true),
                 SVK_UNANALYZED_FILE,
                 entry.path.clone(),
                 "symlink target is ambiguous under ASCII case folding",
@@ -154,16 +154,16 @@ fn analyze_link_target<S: TreeStore>(
 pub(super) fn analyze_projected_catalog<S: TreeStore>(
     store: &S,
     snapshot: &TreeSnapshot<S::Id>,
-    db: &Db,
+    lookup: &DbLookup<'_>,
     by_path: &BTreeMap<&[u8], &WalkEntry<S::Id>>,
     cache: &mut JsonCache<S::Id>,
     resolve_budget: &mut ResolveBudget,
     findings: &mut FindingSink,
 ) -> Result<(), EngineError> {
-    let projected = snapshot.project_catalog_paths(db, resolve_budget);
+    let projected = snapshot.project_catalog_paths(lookup, resolve_budget);
     for link_path in projected.budget_exceeded {
         findings.insert(simple_finding(
-            unanalyzed_severity_for_location(db, &link_path, true),
+            unanalyzed_severity_for_location(lookup, &link_path, true),
             SVK_UNANALYZED_FILE,
             link_path,
             "directory symlink projection exceeds analysis budget",
@@ -171,7 +171,7 @@ pub(super) fn analyze_projected_catalog<S: TreeStore>(
     }
     for path in projected.gitlink_hits {
         findings.insert(simple_finding(
-            unanalyzed_severity_for_location(db, &path, true),
+            unanalyzed_severity_for_location(lookup, &path, true),
             SVK_UNANALYZED_TREE_ENTRY,
             path,
             "projected catalog path resolves into a gitlink; contents unanalyzed",
