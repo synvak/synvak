@@ -121,7 +121,8 @@ pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> 
         .as_deref()
         .map(load_cli_config)
         .transpose()?;
-    let report = analyze(&invocation.repo, base, head, cli_config.as_ref())?;
+    let db = Db::embedded().map_err(|_| Failure::Database)?;
+    let report = analyze(&invocation.repo, base, head, cli_config.as_ref(), db)?;
     let document = match invocation.format {
         Format::Json => render_json(&report),
         Format::Text => render_text(
@@ -129,6 +130,7 @@ pub fn execute(invocation: &Invocation, host: Host) -> Result<Outcome, Failure> 
             TextOptions {
                 color: use_color(invocation.color, host),
             },
+            db,
         ),
     };
     let threshold = effective_fail_on(invocation.fail_on, report.policy_fail_on);
@@ -159,8 +161,8 @@ fn analyze(
     base: Option<&str>,
     head: &str,
     cli_config: Option<&BaseConfig>,
+    db: &Db,
 ) -> Result<Report, Failure> {
-    let db = Db::embedded().map_err(|_| Failure::Database)?;
     let root = find_root(repo)?;
     let store = GixTreeStore::open(&root).map_err(Failure::Engine)?;
     // A revision is reported by the object id it names and analyzed by its tree.

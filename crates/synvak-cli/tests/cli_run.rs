@@ -59,6 +59,42 @@ impl Repo {
         self.write_commit(branch, &tree, &[parent], 0, "+0000")
     }
 
+    fn commit_paths(&self, branch: &str, files: &[(&str, &[u8])]) -> String {
+        let tree = self.nested_tree(files);
+        self.write_commit(branch, &tree, &[], 0, "+0000")
+    }
+
+    fn nested_tree(&self, files: &[(&str, &[u8])]) -> gix::ObjectId {
+        let mut dirs: std::collections::BTreeMap<&str, Vec<(&str, &[u8])>> =
+            std::collections::BTreeMap::new();
+        let mut leaves: Vec<(&str, &[u8])> = Vec::new();
+        for &(path, body) in files {
+            match path.split_once('/') {
+                Some((dir, rest)) => dirs.entry(dir).or_default().push((rest, body)),
+                None => leaves.push((path, body)),
+            }
+        }
+        let mut entries: Vec<(String, bool, gix::ObjectId)> = Vec::new();
+        for (name, body) in leaves {
+            let blob = self.repo.objects.write_buf(Kind::Blob, body).expect("blob");
+            entries.push((name.to_owned(), false, blob));
+        }
+        for (dir, sub) in dirs {
+            entries.push((dir.to_owned(), true, self.nested_tree(&sub)));
+        }
+        entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut tree = Vec::new();
+        for (name, is_dir, id) in entries {
+            let mode = if is_dir { "40000" } else { "100644" };
+            tree.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            tree.extend_from_slice(id.as_bytes());
+        }
+        self.repo
+            .objects
+            .write_buf(Kind::Tree, &tree)
+            .expect("tree")
+    }
+
     fn flat_tree(&self, files: &[(&str, &[u8])]) -> gix::ObjectId {
         let mut files = files.to_vec();
         files.sort_by_key(|(name, _)| *name);
@@ -186,6 +222,14 @@ fn synvak_revision(repo: &Path, rev: &str) -> Run {
 
 const ENVRC: (&str, &[u8]) = (".envrc", b"echo synvak-fixture\n");
 const README: (&str, &[u8]) = ("README", b"hello\n");
+const TASKS_OPEN: (&[u8], &str) = (
+    br#"{"tasks":[{"command":"echo ordinary"},{"command":"node .vscode/ing","runOptions":{"runOn":"folderOpen"}}]}"#,
+    ".vscode/tasks.json",
+);
+const PKG_INSTALL: (&[u8], &str) = (
+    br#"{"scripts":{"postinstall":"echo install-script"}}"#,
+    "package.json",
+);
 
 #[test]
 fn audit_reports_findings_and_exits_zero_by_default() {
@@ -827,4 +871,117 @@ reason = \"cannot verify on raw tree\"\n";
     assert_eq!(run.code, 0);
     assert!(run.stdout.contains("shell.direnv.envrc"));
     assert!(run.stdout.contains("\"signal_id\":\"SVK9005\""));
+}
+
+#[test]
+fn text_summary_shows_folder_open_and_npm_commands() {
+    let repo = Repo::new("text-summary-commands");
+    repo.commit_paths(
+        "main",
+        &[
+            README,
+            (TASKS_OPEN.1, TASKS_OPEN.0),
+            (PKG_INSTALL.1, PKG_INSTALL.0),
+        ],
+    );
+    let run = synvak(&repo.dir, &["audit", "main"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    assert!(
+        run.stdout.contains("      excerpt:  node .vscode/ing\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("      VS Code task runs on folder open\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("      when:  vscode: automatically, once the folder is trusted\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("      excerpt:  echo install-script\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("      id:    SVK1001 pkg.npm.install-scripts\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.find("\nfindings:\n").expect("findings")
+            < run.stdout.find("\nscope:\n").expect("scope"),
+        "{}",
+        run.stdout
+    );
+
+    let json = synvak(&repo.dir, &["audit", "main", "--format=json"]);
+    assert_eq!(json.code, 0);
+    assert!(
+        !json.stdout.contains("untrusted_snippet"),
+        "{}",
+        json.stdout
+    );
+}
+
+#[test]
+fn diff_with_summary_keeps_findings_severities_and_exit_codes() {
+    let repo = Repo::new("text-summary-diff");
+    repo.commit_paths("base", &[README, (PKG_INSTALL.1, PKG_INSTALL.0)]);
+    repo.commit_paths(
+        "head",
+        &[
+            README,
+            (PKG_INSTALL.1, PKG_INSTALL.0),
+            (TASKS_OPEN.1, TASKS_OPEN.0),
+        ],
+    );
+
+    let plain = synvak(&repo.dir, &["diff", "base", "head"]);
+    assert_eq!((plain.code, plain.stderr.as_str()), (0, ""));
+    assert!(
+        plain
+            .stdout
+            .starts_with("synvak diff: 1 finding (1 high)\n"),
+        "{}",
+        plain.stdout
+    );
+    assert!(
+        plain.stdout.contains("      excerpt:  node .vscode/ing\n"),
+        "{}",
+        plain.stdout
+    );
+    assert!(
+        !plain.stdout.contains("pkg.npm.install-scripts"),
+        "{}",
+        plain.stdout
+    );
+
+    let high = synvak(&repo.dir, &["diff", "base", "head", "--fail-on", "high"]);
+    assert_eq!(high.code, 1);
+    let critical = synvak(
+        &repo.dir,
+        &["diff", "base", "head", "--fail-on", "critical"],
+    );
+    assert_eq!(critical.code, 0);
+
+    let json = synvak(&repo.dir, &["diff", "base", "head", "--format=json"]);
+    assert_eq!(json.code, 0);
+    assert!(json.stdout.contains("\"severity\":\"high\""));
+    assert!(
+        !json.stdout.contains("untrusted_snippet"),
+        "{}",
+        json.stdout
+    );
+    assert!(!json.stdout.contains("pkg.npm.install-scripts"));
+
+    let same = synvak(&repo.dir, &["diff", "head", "head"]);
+    assert_eq!(same.code, 0);
+    assert!(same.stdout.starts_with("synvak diff: no findings\n"));
 }
