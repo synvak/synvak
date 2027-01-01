@@ -65,6 +65,11 @@ impl EscapedText {
         Self::from_untrusted_bounded(bytes, crate::output::MAX_SNIPPET_CHARS)
     }
 
+    /// Wraps text already escaped by this type plus trusted JSON-like syntax.
+    pub(crate) fn from_safe_escaped(escaped: String) -> Self {
+        Self(escaped)
+    }
+
     /// Bounds already-escaped text to `max_chars` characters, ending in `...`
     /// when cut, without ever splitting an escape sequence.
     ///
@@ -120,7 +125,9 @@ fn take_whole_escapes(escaped: &str, n: usize) -> &str {
 /// Byte length of the ASCII escape sequence at the start of `rest`:
 /// `\u{...}` up to its closing brace, otherwise `\xHH`.
 fn escape_len(rest: &str) -> usize {
-    if rest.starts_with("\\u{") {
+    if rest.starts_with("\\\"") {
+        2
+    } else if rest.starts_with("\\u{") {
         rest.find('}').map_or(rest.len(), |p| p + 1)
     } else {
         4

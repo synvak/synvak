@@ -3,7 +3,7 @@
 use synvak_db::schema::{Effect, Entry, Gate, Status, Trigger};
 
 use crate::escape::EscapedText;
-use crate::finding::{Finding, Severity, SignalId};
+use crate::finding::{CommandMark, Finding, Severity, SignalId};
 use crate::parsers::{JsonErrorKind, JsonMode};
 use crate::path::RepoPath;
 
@@ -78,7 +78,7 @@ pub fn unanalyzed_severity_for(entries: &[&Entry]) -> Severity {
 
 /// Builds a finding tied to a matched [`Entry`].
 #[must_use]
-pub fn entry_finding(entry: &Entry, path: RepoPath) -> Finding {
+pub fn entry_finding(entry: &Entry, path: RepoPath, command: Option<CommandMark>) -> Finding {
     Finding {
         severity: entry_severity(entry),
         signal_id: signal_id(SVK_AUTORUN_MATCH),
@@ -88,6 +88,7 @@ pub fn entry_finding(entry: &Entry, path: RepoPath) -> Finding {
         db_entry_id: Some(entry.id.clone()),
         message: "repository configuration matches known execution trigger",
         snippet: None,
+        command,
     }
 }
 
@@ -108,6 +109,7 @@ pub fn simple_finding(
         db_entry_id: None,
         message,
         snippet: None,
+        command: None,
     }
 }
 
@@ -131,6 +133,7 @@ pub fn located_finding(
         db_entry_id: None,
         message,
         snippet,
+        command: None,
     }
 }
 

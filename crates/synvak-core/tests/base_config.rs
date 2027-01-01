@@ -18,6 +18,7 @@ fn finding(sev: Severity, svk: &'static str, path: &[u8], db_entry_id: Option<&s
         db_entry_id: db_entry_id.map(str::to_owned),
         message: "test finding",
         snippet: None,
+        command: None,
     }
 }
 

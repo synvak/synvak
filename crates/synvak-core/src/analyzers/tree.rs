@@ -241,7 +241,8 @@ fn analyze_blob<S: TreeStore>(
                 }
                 for db_entry in json_entries {
                     if cache.matches_entry(id, mode, db_entry, &doc.root) {
-                        findings.insert(entry_finding(db_entry, report_path.clone()));
+                        let command = cache.commands_for_entry(id, mode, db_entry, &doc.root);
+                        findings.insert(entry_finding(db_entry, report_path.clone(), command));
                     }
                 }
             }
@@ -301,7 +302,7 @@ fn analyze_blob<S: TreeStore>(
             return Ok(());
         }
         for db_entry in presence_entries {
-            findings.insert(entry_finding(db_entry, report_path.clone()));
+            findings.insert(entry_finding(db_entry, report_path.clone(), None));
         }
     }
 

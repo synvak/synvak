@@ -342,5 +342,6 @@ fn finding(
         db_entry_id,
         message,
         snippet: config.map(RepoPath::to_escaped_text),
+        command: None,
     }
 }
