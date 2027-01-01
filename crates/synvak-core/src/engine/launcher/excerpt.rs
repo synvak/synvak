@@ -1,22 +1,6 @@
-//! First head excerpt that a base tree did not have (ADR-0009).
+//! Canonical encoding helpers for launcher excerpts (ADR-0009).
 
-use std::collections::BTreeSet;
-
-use crate::finding::CommandMark;
 use crate::parsers::{JsonNode, JsonValue};
-
-/// Picks the first head excerpt whose text base never selected, so an added
-/// command is named instead of the unchanged one that appears first.
-pub(super) fn changed_excerpt(base: &[CommandMark], head: &[CommandMark]) -> Option<CommandMark> {
-    let base_texts: BTreeSet<&str> = base.iter().map(|mark| mark.text.as_str()).collect();
-    head.iter()
-        .find(|mark| !base_texts.contains(mark.text.as_str()))
-        .map(|mark| CommandMark {
-            text: mark.text.clone(),
-            more: u32::try_from(head.len().saturating_sub(1)).unwrap_or(u32::MAX),
-            cut: mark.cut,
-        })
-}
 
 /// Canonical encoding of one selected JSON value; `None` when a number is present.
 pub(super) fn encode_value(node: &JsonNode, out: &mut Vec<u8>) -> Option<()> {

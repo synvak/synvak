@@ -228,6 +228,101 @@ fn several_commands_show_first_and_plural_more() {
 }
 
 #[test]
+fn audit_two_mcp_servers_shows_first() {
+    let (_, text, json) = audit_files(&[(
+        ".mcp.json",
+        br#"{"mcpServers":{
+            "first":{"command":"node","args":["first.js"]},
+            "second":{"command":"node","args":["second.js"]}
+        }}"#,
+    )]);
+    assert!(text.contains("      excerpt:  node first.js\n"), "{text}");
+    assert!(text.contains("+1 more command"), "{text}");
+    assert!(!text.contains("second.js"), "{text}");
+    assert!(!json.contains("untrusted_snippet"), "{json}");
+}
+
+#[test]
+fn padded_later_command_does_not_hide_the_count() {
+    let padded = format!("a{}b", " ".repeat(9_000));
+    let content = format!(
+        r#"{{"tasks":[
+            {{"command":"one","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"{padded}","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"evil","runOptions":{{"runOn":"folderOpen"}}}}
+        ]}}"#
+    );
+    let (_, text, _) = audit_files(&[(".vscode/tasks.json", content.as_bytes())]);
+    assert!(text.contains("      excerpt:  one\n"), "{text}");
+    assert!(text.contains("+2 more commands"), "{text}");
+}
+
+#[test]
+fn padded_unchanged_command_does_not_hide_an_added_one() {
+    let padded = format!("a{}b", " ".repeat(9_000));
+    let base = format!(
+        r#"{{"tasks":[
+            {{"command":"one","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"{padded}","runOptions":{{"runOn":"folderOpen"}}}}
+        ]}}"#
+    );
+    let head = format!(
+        r#"{{"tasks":[
+            {{"command":"one","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"{padded}","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"evil","runOptions":{{"runOn":"folderOpen"}}}}
+        ]}}"#
+    );
+    let (_, text, _) = diff_files(
+        &[(".vscode/tasks.json", base.as_bytes())],
+        &[(".vscode/tasks.json", head.as_bytes())],
+    );
+    assert!(text.contains("excerpt:  evil\n"), "{text}");
+    assert!(text.contains("+2 more commands"), "{text}");
+}
+
+#[test]
+fn padded_first_command_in_both_trees_does_not_hide_an_added_one() {
+    let padded = format!("a{}b", " ".repeat(4_500));
+    let base = format!(
+        r#"{{"tasks":[
+            {{"command":"{padded}","runOptions":{{"runOn":"folderOpen"}}}}
+        ]}}"#
+    );
+    let head = format!(
+        r#"{{"tasks":[
+            {{"command":"{padded}","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"evil","runOptions":{{"runOn":"folderOpen"}}}}
+        ]}}"#
+    );
+    let (_, text, _) = diff_files(
+        &[(".vscode/tasks.json", base.as_bytes())],
+        &[(".vscode/tasks.json", head.as_bytes())],
+    );
+    assert!(text.contains("excerpt:  evil\n"), "{text}");
+}
+
+#[test]
+fn blank_command_after_an_added_one_does_not_hide_it() {
+    let blank = " ".repeat(9_000);
+    let base = r#"{"tasks":[
+        {"command":"one","runOptions":{"runOn":"folderOpen"}}
+    ]}"#;
+    let head = format!(
+        r#"{{"tasks":[
+            {{"command":"one","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"evil","runOptions":{{"runOn":"folderOpen"}}}},
+            {{"command":"{blank}","runOptions":{{"runOn":"folderOpen"}}}}
+        ]}}"#
+    );
+    let (_, text, _) = diff_files(
+        &[(".vscode/tasks.json", base.as_bytes())],
+        &[(".vscode/tasks.json", head.as_bytes())],
+    );
+    assert!(text.contains("excerpt:  evil\n"), "{text}");
+}
+
+#[test]
 fn duplicate_keys_keep_every_selected_command() {
     let (_, text, _) = audit_files(&[(
         "package.json",

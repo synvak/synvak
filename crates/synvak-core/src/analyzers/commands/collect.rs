@@ -1,26 +1,42 @@
 //! Budgeted traversal and collection for one database entry (ADR-0009).
 
+use std::rc::Rc;
+
 use synvak_db::schema::Matcher;
 
-use super::format::{Display, array_display, parts_display, plain_display};
+use super::format::{Display, array_display, parts_display, parts_showable, plain_display};
 use super::{MAX_COMMAND_WORK, Target};
 use crate::analyzers::matcher::{has_key_name, is_non_null_non_empty, matches_any_literal};
 use crate::parsers::{JsonNode, JsonValue};
 
-pub(super) struct Collector<'a> {
+/// Selected excerpt recorded by reference so it can be encoded or formatted later.
+pub(super) enum Item<'x> {
+    Plain(&'x str),
+    Array(&'x [JsonNode]),
+    Group {
+        command: Option<&'x str>,
+        args: Rc<[&'x str]>,
+    },
+}
+
+pub(super) struct Collector<'a, 'x> {
     matchers: &'a [Matcher],
     pub(super) remaining: u32,
     pub(super) exhausted: bool,
-    pub(super) all: Vec<Display>,
+    pub(super) first: Option<Display>,
+    pub(super) extra: u32,
+    pub(super) items: Vec<Item<'x>>,
 }
 
-impl<'a> Collector<'a> {
+impl<'a, 'x> Collector<'a, 'x> {
     pub(super) fn new(matchers: &'a [Matcher]) -> Self {
         Self {
             matchers,
             remaining: MAX_COMMAND_WORK,
             exhausted: false,
-            all: Vec::new(),
+            first: None,
+            extra: 0,
+            items: Vec::new(),
         }
     }
 
@@ -34,16 +50,24 @@ impl<'a> Collector<'a> {
         true
     }
 
-    fn push_plain(&mut self, raw: &str) {
-        if let Some(display) = plain_display(raw, &mut self.remaining) {
-            self.all.push(display);
-        }
-        if self.remaining == 0 {
+    fn push_plain(&mut self, raw: &'x str) {
+        if self.first.is_none() {
+            if let Some(display) = plain_display(raw, &mut self.remaining) {
+                self.first = Some(display);
+                self.items.push(Item::Plain(raw));
+            }
+            if self.remaining == 0 {
+                self.exhausted = true;
+            }
+        } else if parts_showable(Some(raw), &[], &mut self.remaining) {
+            self.extra = self.extra.saturating_add(1);
+            self.items.push(Item::Plain(raw));
+        } else if self.remaining == 0 {
             self.exhausted = true;
         }
     }
 
-    fn push_array(&mut self, items: &[JsonNode]) {
+    fn push_array(&mut self, items: &'x [JsonNode]) {
         if items.is_empty() {
             return;
         }
@@ -59,15 +83,20 @@ impl<'a> Collector<'a> {
         if !all_strings {
             return;
         }
-        if let Some(display) = array_display(items, &mut self.remaining) {
-            self.all.push(display);
-        }
-        if self.remaining == 0 {
-            self.exhausted = true;
+        if self.first.is_none() {
+            if let Some(display) = array_display(items, &mut self.remaining) {
+                self.first = Some(display);
+                self.items.push(Item::Array(items));
+            } else if self.remaining == 0 {
+                self.exhausted = true;
+            }
+        } else {
+            self.extra = self.extra.saturating_add(1);
+            self.items.push(Item::Array(items));
         }
     }
 
-    fn push_node(&mut self, node: &JsonNode) {
+    fn push_node(&mut self, node: &'x JsonNode) {
         match &node.value {
             JsonValue::Str(s) => self.push_plain(s),
             JsonValue::Array(items) => self.push_array(items),
@@ -75,11 +104,11 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn push_group(&mut self, node: &JsonNode) {
+    fn push_group(&mut self, node: &'x JsonNode) {
         let JsonValue::Object(entries) = &node.value else {
             return;
         };
-        let mut args: Vec<&str> = Vec::new();
+        let mut args: Vec<&'x str> = Vec::new();
         for entry in entries.iter().filter(|entry| entry.key == "args") {
             if !self.spend(1) {
                 return;
@@ -106,6 +135,7 @@ impl<'a> Collector<'a> {
                 _ => {}
             }
         }
+        let args: Rc<[&'x str]> = Rc::from(args);
         let mut found_command = false;
         for entry in entries.iter().filter(|entry| entry.key == "command") {
             if !self.spend(1) {
@@ -113,33 +143,44 @@ impl<'a> Collector<'a> {
             }
             if let JsonValue::Str(command) = &entry.value.value {
                 found_command = true;
-                self.push_group_item(Some(command), &args);
+                self.push_group_item(Some(command), Rc::clone(&args));
                 if self.exhausted {
                     return;
                 }
             }
         }
         if !found_command && !args.is_empty() {
-            self.push_group_item(None, &args);
+            self.push_group_item(None, Rc::clone(&args));
         }
     }
 
-    fn push_group_item(&mut self, command: Option<&str>, args: &[&str]) {
-        if let Some(display) = parts_display(command, args, &mut self.remaining) {
-            self.all.push(display);
-        }
-        if self.remaining == 0 {
+    fn push_group_item(&mut self, command: Option<&'x str>, args: Rc<[&'x str]>) {
+        if self.first.is_none() {
+            if let Some(display) = parts_display(command, &args, &mut self.remaining) {
+                self.first = Some(display);
+                self.items.push(Item::Group { command, args });
+            }
+            if self.remaining == 0 {
+                self.exhausted = true;
+            }
+        } else if parts_showable(command, &args, &mut self.remaining) {
+            self.extra = self.extra.saturating_add(1);
+            self.items.push(Item::Group { command, args });
+            if self.remaining == 0 {
+                self.exhausted = true;
+            }
+        } else if self.remaining == 0 {
             self.exhausted = true;
         }
     }
 }
 
-pub(super) fn walk(
-    node: &JsonNode,
+pub(super) fn walk<'x>(
+    node: &'x JsonNode,
     selector: &[String],
     used: usize,
     target: Target,
-    collector: &mut Collector<'_>,
+    collector: &mut Collector<'_, 'x>,
 ) {
     if !collector.spend(1) {
         return;

@@ -210,7 +210,8 @@ pub struct JsonCache<Id> {
     parsed_bytes: u64,
     matches: BTreeMap<(Id, JsonMode), BTreeMap<String, bool>>,
     matcher_evaluations: u64,
-    commands: BTreeMap<(Id, JsonMode), BTreeMap<String, Vec<CommandMark>>>,
+    commands: BTreeMap<(Id, JsonMode), BTreeMap<String, Option<CommandMark>>>,
+    new_commands: BTreeMap<(Id, Id, String), Option<CommandMark>>,
     command_evaluations: u64,
 }
 
@@ -230,6 +231,7 @@ impl<Id: Ord> JsonCache<Id> {
             matches: BTreeMap::new(),
             matcher_evaluations: 0,
             commands: BTreeMap::new(),
+            new_commands: BTreeMap::new(),
             command_evaluations: 0,
         }
     }
