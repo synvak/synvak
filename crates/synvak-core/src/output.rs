@@ -80,6 +80,7 @@ pub(crate) mod fixtures {
             db_entry_id: None,
             message: "test message",
             snippet: None,
+            command: None,
         }
     }
 

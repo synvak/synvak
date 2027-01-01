@@ -121,6 +121,7 @@ impl<'a, S: TreeStore> Launcher<'a, S> {
         Finding {
             message: SAME_COMMAND_MESSAGE,
             snippet: Some(snippet),
+            command: None,
             ..finding
         }
     }

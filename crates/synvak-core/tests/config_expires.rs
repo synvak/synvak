@@ -25,6 +25,7 @@ fn envrc_finding() -> Finding {
         db_entry_id: Some(ENVRC_ENTRY.to_owned()),
         message: "test",
         snippet: None,
+        command: None,
     }
 }
 

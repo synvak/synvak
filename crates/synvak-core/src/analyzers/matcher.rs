@@ -113,7 +113,7 @@ pub(crate) fn selected_strings<'a>(
     }
 }
 
-fn is_non_null_non_empty(node: &JsonNode) -> bool {
+pub(crate) fn is_non_null_non_empty(node: &JsonNode) -> bool {
     match &node.value {
         JsonValue::Null => false,
         JsonValue::Bool(_) | JsonValue::Int(_) | JsonValue::Number => true,
@@ -123,7 +123,11 @@ fn is_non_null_non_empty(node: &JsonNode) -> bool {
     }
 }
 
-fn matches_any_literal(node: &JsonNode, values: &[Literal], ignore_ascii_case: bool) -> bool {
+pub(crate) fn matches_any_literal(
+    node: &JsonNode,
+    values: &[Literal],
+    ignore_ascii_case: bool,
+) -> bool {
     values.iter().any(|lit| match (lit, &node.value) {
         (Literal::Bool(a), JsonValue::Bool(b)) => a == b,
         (Literal::Int(a), JsonValue::Int(b)) => a == b,
@@ -138,7 +142,7 @@ fn matches_any_literal(node: &JsonNode, values: &[Literal], ignore_ascii_case: b
     })
 }
 
-fn has_key_name(node: &JsonNode, names: &[String]) -> bool {
+pub(crate) fn has_key_name(node: &JsonNode, names: &[String]) -> bool {
     match &node.value {
         JsonValue::Object(entries) => entries
             .iter()

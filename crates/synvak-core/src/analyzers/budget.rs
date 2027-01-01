@@ -6,13 +6,14 @@ use std::rc::Rc;
 
 use synvak_db::schema::Entry;
 
+use super::commands::extract;
 use super::matcher::matches_json;
 use super::signals::{
     SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_UNANALYZED_FILE, json_error_message, simple_finding,
 };
 use super::tree::MAX_CONFIG_BYTES;
 use crate::error::EngineError;
-use crate::finding::{Finding, Severity};
+use crate::finding::{CommandMark, Finding, Severity};
 use crate::git::{Blob, TreeStore};
 use crate::parsers::{JsonDocument, JsonMode, JsonNode, parse_json};
 use crate::path::RepoPath;
@@ -208,6 +209,8 @@ pub struct JsonCache<Id> {
     parsed_bytes: u64,
     matches: BTreeMap<(Id, JsonMode), BTreeMap<String, bool>>,
     matcher_evaluations: u64,
+    commands: BTreeMap<(Id, JsonMode), BTreeMap<String, Option<CommandMark>>>,
+    command_evaluations: u64,
 }
 
 impl<Id: Ord> Default for JsonCache<Id> {
@@ -225,6 +228,8 @@ impl<Id: Ord> JsonCache<Id> {
             parsed_bytes: 0,
             matches: BTreeMap::new(),
             matcher_evaluations: 0,
+            commands: BTreeMap::new(),
+            command_evaluations: 0,
         }
     }
 
@@ -248,6 +253,37 @@ impl<Id: Ord> JsonCache<Id> {
     #[must_use]
     pub const fn matcher_evaluations(&self) -> u64 {
         self.matcher_evaluations
+    }
+
+    /// Returns the bounded command summary for `entry` in `root`, memoized per
+    /// `(id, mode, entry)` so deduplicated paths scan one blob once.
+    pub(crate) fn commands_for_entry(
+        &mut self,
+        id: &Id,
+        mode: JsonMode,
+        entry: &Entry,
+        root: &JsonNode,
+    ) -> Option<CommandMark>
+    where
+        Id: Clone,
+    {
+        if entry.script_ref_fields.is_empty() {
+            return None;
+        }
+        let per_blob = self.commands.entry((id.clone(), mode)).or_default();
+        if let Some(cached) = per_blob.get(entry.id.as_str()) {
+            return cached.clone();
+        }
+        self.command_evaluations = self.command_evaluations.saturating_add(1);
+        let found = extract(entry, root);
+        per_blob.insert(entry.id.clone(), found.clone());
+        found
+    }
+
+    /// Number of uncached command extractions performed by [`Self::commands_for_entry`].
+    #[must_use]
+    pub const fn command_evaluations(&self) -> u64 {
+        self.command_evaluations
     }
 
     /// Returns the cached parse result for `(id, mode)`, reading and parsing
@@ -303,46 +339,4 @@ impl<Id: Ord> JsonCache<Id> {
 }
 
 #[cfg(test)]
-mod tests {
-    use synvak_db::Db;
-
-    use super::JsonCache;
-    use crate::analyzers::snapshot::TreeSnapshot;
-    use crate::analyzers::tree::analyze_snapshot_with_cache;
-    use crate::git::{MemTreeStore, RawEntry, ResolveBudget};
-
-    #[test]
-    fn matcher_runs_once_per_blob_across_deduplicated_paths() {
-        let db = Db::embedded().expect("db");
-        let mut store = MemTreeStore::new();
-        // Many script names, none a Composer lifecycle event: no finding, so
-        // the findings cap never stops the per-path loop early.
-        let names: Vec<String> = (0..2_000).map(|i| format!(r#""s{i}":"x""#)).collect();
-        let doc = format!(r#"{{"scripts":{{{}}}}}"#, names.join(","));
-        let blob = store.add_blob(doc.into_bytes());
-        let leaf = store.add_tree(vec![RawEntry {
-            name: b"composer.json".to_vec(),
-            mode: 0o100_644,
-            id: blob,
-        }]);
-        let root = store.add_tree(
-            (0..500)
-                .map(|i| RawEntry {
-                    name: format!("d{i:03}").into_bytes(),
-                    mode: 0o040_000,
-                    id: leaf,
-                })
-                .collect(),
-        );
-        let snap = TreeSnapshot::read(&store, Some(&root)).expect("snapshot");
-        let mut cache = JsonCache::new();
-        let mut resolve_budget = ResolveBudget::new();
-
-        let analysis =
-            analyze_snapshot_with_cache(&store, &snap, db, &mut cache, &mut resolve_budget)
-                .expect("analysis");
-
-        assert!(analysis.findings.is_empty());
-        assert_eq!(cache.matcher_evaluations(), 1);
-    }
-}
+mod tests;

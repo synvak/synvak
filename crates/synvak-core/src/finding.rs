@@ -92,6 +92,17 @@ impl fmt::Display for SignalId {
     }
 }
 
+/// Selected command excerpt plus truncation state (ADR-0009).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CommandMark {
+    /// Displayed first excerpt, escaped and bounded.
+    pub text: EscapedText,
+    /// Selected excerpts after the one shown.
+    pub more: u32,
+    /// Whether the shown excerpt was shortened.
+    pub cut: bool,
+}
+
 /// A single deterministic analysis finding with total ordering across all fields.
 ///
 /// Field order defines the canonical sort key so parallel workers inserting into
@@ -115,6 +126,8 @@ pub struct Finding {
     pub message: &'static str,
     /// Optional sanitized snippet from untrusted repository content.
     pub snippet: Option<EscapedText>,
+    /// Present when this finding describes the command selected for a database entry.
+    pub command: Option<CommandMark>,
 }
 
 #[cfg(test)]
@@ -160,6 +173,7 @@ mod tests {
             db_entry_id: Some("ide.vscode.tasks-folder-open".to_owned()),
             message: "folderOpen autorun task",
             snippet: Some(EscapedText::from_untrusted(b"runOn: folderOpen")),
+            command: None,
         };
         let f2 = Finding {
             severity: Severity::Critical,
@@ -170,6 +184,7 @@ mod tests {
             db_entry_id: None,
             message: "preinstall script",
             snippet: None,
+            command: None,
         };
 
         let mut set = BTreeSet::new();
