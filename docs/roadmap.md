@@ -17,7 +17,6 @@ Promised in an ADR and not built yet:
 |---|---|---|
 | `CODEOWNERS` paths and the two missing required checks | [0010](adr/0010-git-github-workflow-and-review-system.md) §3 | 0.3-A1 |
 | Issue forms, PR size and policy report, checks for `#[ignore]` and dropped tests | [0010](adr/0010-git-github-workflow-and-review-system.md) §5–6, [0013](adr/0013-agent-collaboration-and-guardrails.md) §2 | 0.3-A2 |
-| Short capability summary at the top of `text` | [0009](adr/0009-output-formats-exit-codes-and-signal-ids.md) §2 | 0.3-B1 |
 | Weekly fuzzing and synthetic benchmark | [0006](adr/0006-determinism-contract-and-testing-strategy.md) §3.4, [0008](adr/0008-performance-budgets-and-benchmarks.md) §3 | 0.3-A3 |
 
 ## v0.2.0 — See the Files Real Attacks Use
@@ -65,7 +64,7 @@ Five campaigns of 2026 committed editor and AI-agent files into repositories: [M
 
 | Step | Change | Done when |
 |---|---|---|
-| 0.3-B1 | `text` says who runs it, when, and which command, before IDs and hashes. The command also fills `untrusted_snippet` in `json` | A hostile command cannot inject control characters and is cut at 120 characters |
+| 0.3-B1 (done) | `text` says who runs it, when, and which command excerpt, before IDs and hashes | A hostile command cannot inject control characters and is cut at 120 characters |
 | 0.3-B2 | `markdown` renderer | Injection tests for HTML, links, images, mentions, tables, and code fences; URLs cannot be clicked; always under 1 MiB |
 | 0.3-B3 | `compact` renderer | Tests for GitHub workflow commands |
 | 0.3-B4 | `--format markdown` and `--format compact` | CLI tests |

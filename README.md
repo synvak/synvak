@@ -170,6 +170,12 @@ Example output on `synvak` itself:
 ```text
 synvak audit: 1 finding (1 medium)
 
+findings:
+  [medium] crates/synvak-db/build.rs
+      Cargo build.rs compiles and runs host Rust code before crate compilation
+      when:  cargo: when you run it
+      id:    SVK1001 pkg.cargo.build-script
+
 scope:
   mode:          audit
   head_oid:      ba2cb2f62f3f681e96fcadd327bada4250c5ea04
@@ -177,11 +183,6 @@ scope:
   files_skipped: 0
   db_sha256:     9621bbb4441b3f4d2519259a104af88b10f72c49a06813bd2277124a755aa5b2
   config_source: default
-
-findings:
-  [medium] SVK1001 crates/synvak-db/build.rs
-      repository configuration matches known execution trigger
-      db_entry: pkg.cargo.build-script
 ```
 
 ### Diff two revisions (`synvak diff`)
@@ -190,10 +191,18 @@ findings:
 synvak diff main HEAD --fail-on high
 ```
 
-Example output when a commit adds `.vscode/tasks.json` with `runOptions.runOn: "folderOpen"`:
+Example output when a commit adds `.vscode/tasks.json` with `runOptions.runOn: "folderOpen"` and `command: "node scripts/setup.js"`:
 
 ```text
 synvak diff: 1 finding (1 high)
+
+findings:
+excerpts can be incomplete; open the file before you trust it
+  [high] .vscode/tasks.json
+      VS Code task runs on folder open
+      excerpt:  node scripts/setup.js
+      when:  vscode: automatically, once the folder is trusted
+      id:    SVK1001 ide.vscode.tasks-folder-open
 
 scope:
   mode:          diff
@@ -203,14 +212,9 @@ scope:
   files_skipped: 0
   db_sha256:     9621bbb4441b3f4d2519259a104af88b10f72c49a06813bd2277124a755aa5b2
   config_source: default
-
-findings:
-  [high] SVK1001 .vscode/tasks.json
-      repository configuration matches known execution trigger
-      db_entry: ide.vscode.tasks-folder-open
 ```
 
-Pass `--format json` for canonical, machine-readable output with untrusted fields structurally separated.
+Pass `--format json` for canonical, machine-readable output with untrusted fields structurally separated. Command lines in `text` are excerpts, labelled `excerpt:` under a notice that they can be incomplete; command excerpts are not placed in JSON `untrusted_snippet`.
 
 ### Explain a signal or database entry (`synvak explain`)
 

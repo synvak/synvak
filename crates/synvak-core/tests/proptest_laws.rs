@@ -156,7 +156,10 @@ proptest! {
 
         prop_assert_eq!(render_json(&audited), render_json(&diff_none));
         let plain = TextOptions { color: false };
-        prop_assert_eq!(render_text(&audited, plain), render_text(&diff_none, plain));
+        prop_assert_eq!(
+            render_text(&audited, plain, db),
+            render_text(&diff_none, plain, db)
+        );
         prop_assert_eq!(audited.findings, diff_empty.findings);
         prop_assert_eq!(audited.scope.files_scanned, diff_empty.scope.files_scanned);
         prop_assert_eq!(audited.scope.files_skipped, diff_empty.scope.files_skipped);
@@ -190,7 +193,10 @@ proptest! {
 
         prop_assert_eq!(render_json(&rep_a), render_json(&rep_b));
         let plain = TextOptions { color: false };
-        prop_assert_eq!(render_text(&rep_a, plain), render_text(&rep_b, plain));
+        prop_assert_eq!(
+            render_text(&rep_a, plain, db),
+            render_text(&rep_b, plain, db)
+        );
     }
 
     /// Law 4: running analysis across multiple threads produces byte-identical output
@@ -211,7 +217,7 @@ proptest! {
         .expect("baseline");
         let plain = TextOptions { color: false };
         let expected_json = render_json(&baseline);
-        let expected_text = render_text(&baseline, plain);
+        let expected_text = render_text(&baseline, plain, db);
 
         thread::scope(|scope| {
             let handles: Vec<_> = (0..4)
@@ -224,7 +230,7 @@ proptest! {
                             db,
                         )
                         .expect("worker");
-                        (render_json(&rep), render_text(&rep, plain))
+                        (render_json(&rep), render_text(&rep, plain, db))
                     })
                 })
                 .collect();
