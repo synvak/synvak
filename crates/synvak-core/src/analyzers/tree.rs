@@ -245,14 +245,18 @@ fn analyze_blob<S: TreeStore>(
                     }
                 }
             }
-            CachedJson::ParseError { line, column } => {
+            CachedJson::ParseError {
+                line,
+                column,
+                message,
+            } => {
                 findings.insert(located_finding(
                     unanalyzed_sev,
                     SVK_UNANALYZED_FILE,
                     report_path.clone(),
                     Some(line),
                     Some(column),
-                    "tier-1 JSON/JSONC parse failure",
+                    message,
                     None,
                 ));
             }

@@ -1,6 +1,6 @@
 # Calibration Report — Held-Out Repositories
 
-Noise on a new sample of repositories, 27 of 30 never used in an earlier calibration. **The noise gate of [ADR-0014 §2](../adr/0014-phased-roadmap-and-noise-validation-gates.md) fails on this corpus**, and one unchanged file in one repository causes almost all of it.
+Noise on a new sample of repositories, 27 of 30 never used in an earlier calibration. **The noise gate of [ADR-0014 §2](../adr/0014-phased-roadmap-and-noise-validation-gates.md) failed on the first run**, and one unchanged file in one repository caused almost all of it. [After the fix](#after-the-fix) it passes.
 
 ## Results
 
@@ -33,6 +33,17 @@ The changes of one repository are not independent of each other, so the interval
 The same file is reported twice, and the second message is wrong: it says that "local script references exceed analysis budget", when the cause is the same parse failure.
 
 The other 28 repositories had no alert in 1,680 changes. That does not pass the gate: leaving `trivy` out after seeing the result would be choosing the sample.
+
+## After the fix
+
+An unchanged strict JSON file with a syntax error is now `medium` in `diff`, and is reported once ([ADR-0009 §4](../adr/0009-output-formats-exit-codes-and-signal-ids.md)). The same two samples, run again:
+
+| Sample | With `high` or `critical` | Wilson 95% | Verdict |
+| --- | --- | --- | --- |
+| Pinned, 300 changes | 1 (0.33%) | 0.06% to 1.86% | **PASS** |
+| 60 per repository, 1,800 changes | 1 (0.06%) | 0.01% to 0.31% | **PASS** |
+
+On the pinned sample, no finding of any other repository changed. The sample showed the problem, so it is no longer an independent check of the fix.
 
 ## Whole repositories
 

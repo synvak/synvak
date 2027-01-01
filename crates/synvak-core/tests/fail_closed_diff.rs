@@ -11,12 +11,18 @@ use synvak_core::analyzers::budget::{MAX_FINDINGS, MAX_TOTAL_PARSED_BYTES};
 use synvak_core::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
 use synvak_core::analyzers::tree::{MAX_CONFIG_BYTES, MAX_PROJECTED_SYMLINK_PATHS};
 use synvak_core::git::{MAX_NESTING_DEPTH, MAX_SYMLINK_HOPS, MemId, MemTreeStore, RawEntry};
+use synvak_core::parsers::MAX_JSON_DEPTH;
 use synvak_core::{Severity, SignalId, TreeRef, diff};
 use synvak_db::Db;
 
 const REG: u16 = 0o100_644;
 const DIR: u16 = 0o040_000;
 const LINK: u16 = 0o120_000;
+const MALFORMED: &str = "tier-1 strict JSON syntax error";
+const PARSE_FAILURE: &str = "tier-1 JSON/JSONC parse failure";
+
+/// Content and mode of one file.
+type Side<'a> = (&'a [u8], u16);
 
 fn run_diff(store: &MemTreeStore, base: MemId, head: MemId) -> synvak_core::Report {
     let db = Db::embedded().expect("embedded db");
@@ -465,4 +471,87 @@ fn diff_never_subtracts_unanalyzed_dir_symlink() {
         has_svk9002_at(&rep, b".vscode"),
         "Unanalyzed directory symlink must fail closed with sticky SVK9002"
     );
+}
+
+/// Diffs `dir/name` from `base` to `head` and returns its `SVK9002` findings.
+fn diff_config(dir: &[u8], name: &[u8], base: Side, head: Side) -> Vec<(Severity, &'static str)> {
+    let mut store = MemTreeStore::new();
+    // `MemTreeStore` gives equal blobs different ids, so reuse the id as Git does.
+    let base_id = store.add_blob(base.0.to_vec());
+    let head_id = if base.0 == head.0 {
+        base_id
+    } else {
+        store.add_blob(head.0.to_vec())
+    };
+    let mut tree = |id, mode| {
+        let leaf = store.add_tree(vec![RawEntry {
+            name: name.to_vec(),
+            mode,
+            id,
+        }]);
+        store.add_tree(vec![RawEntry {
+            name: dir.to_vec(),
+            mode: DIR,
+            id: leaf,
+        }])
+    };
+    let (base, head) = (tree(base_id, base.1), tree(head_id, head.1));
+    let path = [dir, b"/", name].concat();
+    run_diff(&store, base, head)
+        .findings
+        .iter()
+        .filter(|f| f.signal_id.as_str() == SVK_UNANALYZED_FILE && f.path.as_bytes() == path)
+        .map(|f| (f.severity, f.message))
+        .collect()
+}
+
+/// A test file that is broken on purpose must not block every pull request,
+/// but it is never subtracted, and it is reported only once.
+#[test]
+fn diff_lowers_unchanged_strict_json_syntax_error() {
+    let side = (b"{".as_slice(), REG);
+    let found = diff_config(b"testdata", b"composer.json", side, side);
+    assert_eq!(found, [(Severity::Medium, MALFORMED)]);
+}
+
+/// Breaking a config, editing a broken one, or changing its mode stays `high`.
+#[test]
+fn diff_changed_strict_json_syntax_error_stays_high() {
+    let cases: [(Side, Side); 3] = [
+        ((b"{}", REG), (b"{", REG)),
+        ((b"{", REG), (b"{ ", REG)),
+        ((b"{", REG), (b"{", 0o100_755)),
+    ];
+    for (base, head) in cases {
+        let found = diff_config(b"testdata", b"composer.json", base, head);
+        assert_eq!(found, [(Severity::High, MALFORMED)], "{base:?} -> {head:?}");
+    }
+}
+
+/// The real tool may read these files, so they stay `high` when unchanged.
+#[test]
+fn diff_unchanged_config_the_tool_may_read_stays_high() {
+    let depth = MAX_JSON_DEPTH + 1;
+    let deep = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let cases: [(&[u8], &[u8]); 3] = [
+        (b"composer.json", deep.as_bytes()),
+        (
+            b"composer.json",
+            b"{\"scripts\":{\"post-install-cmd\":\"\xff\"}}",
+        ),
+        (b"tasks.json", b"{"),
+    ];
+    for (name, bytes) in cases {
+        let side = (bytes, REG);
+        let found = diff_config(b".vscode", name, side, side);
+        assert_eq!(found, [(Severity::High, PARSE_FAILURE)], "{name:?}");
+    }
+}
+
+/// ADR-0009 §4: a `critical` location is never lowered.
+#[test]
+fn diff_unchanged_malformed_critical_config_stays_critical() {
+    let side = (b"{".as_slice(), REG);
+    let found = diff_config(b".claude", b"settings.json", side, side);
+    assert!(found.iter().any(|(sev, _)| *sev == Severity::Critical));
 }

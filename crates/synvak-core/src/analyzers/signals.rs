@@ -4,6 +4,7 @@ use synvak_db::schema::{Effect, Entry, Gate, Status, Trigger};
 
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity, SignalId};
+use crate::parsers::{JsonErrorKind, JsonMode};
 use crate::path::RepoPath;
 
 /// Autorun or execution trigger matched a `synvak-db` entry.
@@ -130,6 +131,26 @@ pub fn located_finding(
         db_entry_id: None,
         message,
         snippet,
+    }
+}
+
+/// Message for a strict JSON config with a syntax error, which its tool rejects.
+pub(crate) const MALFORMED_JSON_MSG: &str = "tier-1 strict JSON syntax error";
+
+/// Returns the message for a config that failed to parse.
+///
+/// The real tool may still read a JSONC file with errors, one past a parser
+/// limit, or one with invalid UTF-8, so none of them is called malformed.
+pub(super) const fn json_error_message(mode: JsonMode, kind: JsonErrorKind) -> &'static str {
+    match (mode, kind) {
+        (JsonMode::Jsonc, _)
+        | (
+            _,
+            JsonErrorKind::MaxDepthExceeded
+            | JsonErrorKind::MaxNodesExceeded
+            | JsonErrorKind::InvalidUtf8,
+        ) => "tier-1 JSON/JSONC parse failure",
+        _ => MALFORMED_JSON_MSG,
     }
 }
 
