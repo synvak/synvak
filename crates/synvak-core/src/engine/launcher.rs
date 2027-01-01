@@ -113,6 +113,8 @@ impl<'a, S: TreeStore> Launcher<'a, S> {
             // base did not have, so an added server is not hidden behind the
             // unchanged one that appears first in the file.
             return match self.head_cache.new_commands_for_entry(
+                &base_entry.id,
+                &head_entry.id,
                 entry,
                 &head_doc.root,
                 &base_doc.root,

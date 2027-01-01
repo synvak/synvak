@@ -36,18 +36,31 @@ impl<Id: Ord> JsonCache<Id> {
     }
 
     /// Returns the first head excerpt whose selected item base did not have,
-    /// charging one uncached command evaluation (diff excerpts are not cached).
+    /// memoized per `(base_id, head_id, entry)` so repeated paths scan one blob
+    /// pair once.
     pub(crate) fn new_commands_for_entry(
         &mut self,
+        base_id: &Id,
+        head_id: &Id,
         entry: &Entry,
         head_root: &JsonNode,
         base_root: &JsonNode,
-    ) -> Option<CommandMark> {
+    ) -> Option<CommandMark>
+    where
+        Id: Clone,
+    {
+        let key = (base_id.clone(), head_id.clone(), entry.id.clone());
+        if let Some(cached) = self.new_commands.get(&key) {
+            return cached.clone();
+        }
         self.command_evaluations = self.command_evaluations.saturating_add(1);
-        extract_first_new(entry, head_root, base_root)
+        let found = extract_first_new(entry, head_root, base_root);
+        self.new_commands.insert(key, found.clone());
+        found
     }
 
-    /// Number of uncached command extractions performed by [`Self::commands_for_entry`].
+    /// Number of uncached command extractions performed by
+    /// [`Self::commands_for_entry`] and [`Self::new_commands_for_entry`].
     #[must_use]
     pub const fn command_evaluations(&self) -> u64 {
         self.command_evaluations

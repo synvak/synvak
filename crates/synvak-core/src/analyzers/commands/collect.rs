@@ -1,5 +1,7 @@
 //! Budgeted traversal and collection for one database entry (ADR-0009).
 
+use std::rc::Rc;
+
 use synvak_db::schema::Matcher;
 
 use super::format::{Display, array_display, parts_display, parts_showable, plain_display};
@@ -13,7 +15,7 @@ pub(super) enum Item<'x> {
     Array(&'x [JsonNode]),
     Group {
         command: Option<&'x str>,
-        args: Vec<&'x str>,
+        args: Rc<[&'x str]>,
     },
 }
 
@@ -133,6 +135,7 @@ impl<'a, 'x> Collector<'a, 'x> {
                 _ => {}
             }
         }
+        let args: Rc<[&'x str]> = Rc::from(args);
         let mut found_command = false;
         for entry in entries.iter().filter(|entry| entry.key == "command") {
             if !self.spend(1) {
@@ -140,35 +143,29 @@ impl<'a, 'x> Collector<'a, 'x> {
             }
             if let JsonValue::Str(command) = &entry.value.value {
                 found_command = true;
-                self.push_group_item(Some(command), &args);
+                self.push_group_item(Some(command), Rc::clone(&args));
                 if self.exhausted {
                     return;
                 }
             }
         }
         if !found_command && !args.is_empty() {
-            self.push_group_item(None, &args);
+            self.push_group_item(None, Rc::clone(&args));
         }
     }
 
-    fn push_group_item(&mut self, command: Option<&'x str>, args: &[&'x str]) {
+    fn push_group_item(&mut self, command: Option<&'x str>, args: Rc<[&'x str]>) {
         if self.first.is_none() {
-            if let Some(display) = parts_display(command, args, &mut self.remaining) {
+            if let Some(display) = parts_display(command, &args, &mut self.remaining) {
                 self.first = Some(display);
-                self.items.push(Item::Group {
-                    command,
-                    args: args.to_vec(),
-                });
+                self.items.push(Item::Group { command, args });
             }
             if self.remaining == 0 {
                 self.exhausted = true;
             }
-        } else if parts_showable(command, args, &mut self.remaining) {
+        } else if parts_showable(command, &args, &mut self.remaining) {
             self.extra = self.extra.saturating_add(1);
-            self.items.push(Item::Group {
-                command,
-                args: args.to_vec(),
-            });
+            self.items.push(Item::Group { command, args });
             if self.remaining == 0 {
                 self.exhausted = true;
             }

@@ -40,7 +40,7 @@ pub(crate) fn extract_counted(entry: &Entry, root: &JsonNode) -> (Option<Command
 }
 
 /// Extracts the first head excerpt whose selected item base did not have,
-/// sharing one work budget across both trees.
+/// with separate work budgets per tree and a fresh one for the chosen item.
 pub(crate) fn extract_first_new(
     entry: &Entry,
     head_root: &JsonNode,
@@ -50,16 +50,16 @@ pub(crate) fn extract_first_new(
         return None;
     }
     let mut base = Collector::new(&entry.matchers);
-    run_operations(entry, base_root, &mut base);
+    collect(entry, base_root, &mut base);
     let mut head = Collector::new(&entry.matchers);
-    head.remaining = base.remaining;
-    run_operations(entry, head_root, &mut head);
+    collect(entry, head_root, &mut head);
     let base_encodings: BTreeSet<Vec<u8>> = base.items.iter().map(encode_item).collect();
     let chosen = head
         .items
         .iter()
         .find(|item| !base_encodings.contains(&encode_item(item)))?;
-    let display = format_item(chosen, &mut head.remaining)?;
+    let mut remaining = MAX_COMMAND_WORK;
+    let display = format_item(chosen, &mut remaining)?;
     Some(CommandMark {
         text: display.text,
         more: u32::try_from(head.items.len().saturating_sub(1)).unwrap_or(u32::MAX),
@@ -72,7 +72,7 @@ fn summary(entry: &Entry, root: &JsonNode) -> (Option<CommandMark>, u32) {
         return (None, 0);
     }
     let mut collector = Collector::new(&entry.matchers);
-    run_operations(entry, root, &mut collector);
+    collect(entry, root, &mut collector);
     let steps = MAX_COMMAND_WORK.saturating_sub(collector.remaining);
     let result = collector.first.map(|display| CommandMark {
         text: display.text,
@@ -82,7 +82,7 @@ fn summary(entry: &Entry, root: &JsonNode) -> (Option<CommandMark>, u32) {
     (result, steps)
 }
 
-fn run_operations<'x>(entry: &Entry, root: &'x JsonNode, collector: &mut Collector<'_, 'x>) {
+fn collect<'x>(entry: &Entry, root: &'x JsonNode, collector: &mut Collector<'_, 'x>) {
     for op in operations(&entry.script_ref_fields) {
         match op {
             Op::Selector(selector) => walk(root, selector, 0, Target::Node, collector),
@@ -122,7 +122,7 @@ fn encode_item(item: &Item<'_>) -> Vec<u8> {
                 None => out.push(0),
             }
             out.extend_from_slice(&(args.len() as u64).to_le_bytes());
-            for arg in args {
+            for arg in args.iter() {
                 push_bytes(&mut out, arg.as_bytes());
             }
         }
