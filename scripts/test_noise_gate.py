@@ -623,6 +623,30 @@ class ReleaseLatencyTests(unittest.TestCase):
         self.assertIn("max=1000.0ms", out.getvalue()); self.assertIn("≥1000ms: 0", out.getvalue())
 
 
+class WilsonPerEntryTests(unittest.TestCase):
+    def test_wilson_and_per_entry_breakdown_counts_prs_not_findings(self):
+        flagged = finding(db_entry_id="shell.direnv.envrc")
+        duplicate = finding(path=".envrc", db_entry_id="shell.direnv.envrc")
+        result = run_gate(
+            [target(head="h1"), target(head="h2")],
+            [report([flagged, duplicate]), report([])],
+            legacy=True,
+        )
+        self.assertEqual(result["flagged_rate"], 0.5)
+        lo, hi = result["flagged_rate_wilson_95"]
+        self.assertLess(lo, 0.5)
+        self.assertGreater(hi, 0.5)
+        per_entry = result["per_entry_fp_rate"]["shell.direnv.envrc"]
+        self.assertEqual(per_entry["flagged_prs"], 1)
+        self.assertEqual(per_entry["evaluated_prs"], 2)
+        self.assertEqual(per_entry["wilson_95"], [lo, hi])
+
+    def test_wilson_zero_denominator_is_null(self):
+        result = run_gate([], [], legacy=True)
+        self.assertEqual(result["flagged_rate_wilson_95"], [None, None])
+        self.assertEqual(result["per_entry_fp_rate"], {})
+
+
 class GitEnvironmentTests(unittest.TestCase):
     def test_inherited_git_repository_env_does_not_redirect_script_git_calls(self):
         with tempfile.TemporaryDirectory() as tmp:

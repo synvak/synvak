@@ -2,13 +2,25 @@
 """Create a deterministic synthetic git repository for timing synvak.
 
 Usage:
-  python3 scripts/make-synthetic-repo.py PATH [--files N]
+  python3 scripts/make-synthetic-repo.py PATH [--files N] [--scenario NAME]
 
 PATH must not exist. The repository gets two commits on `main`, and `base`
 points at the first, so both `synvak audit --repo PATH` and
 `synvak diff base HEAD --repo PATH` can be measured. The first commit has N files
 (default 10000): ordinary source files plus a few inert catalog files. Files are
 only written to the object store, never checked out.
+
+Scenarios stress different code paths under the same file count:
+  uniform        ordinary files plus the fixed CATALOG (default, historic)
+  catalog-heavy  half the tree is per-service `.envrc` files (root and
+                 `services/api/`) that match the direnv rule at any depth
+  padding        `!pad*` Tier-2 padding files sorting before a late `zzz/`
+                 `.envrc` catalog
+  symlink        a directory symlink (`linkdir -> payload`) with catalog files
+                 under the target, exercising virtual-path projection; the root
+                 `.vscode/tasks.json` entry is omitted
+  blob-bomb      one ~2 MiB `package.json` exceeding the 1 MiB exec-config
+                 limit (expected fail-closed SVK9002), plus ordinary files
 
 Requires git 2.32 or newer. A failed run leaves PATH behind; remove it before
 running again.
@@ -21,7 +33,8 @@ import contextlib
 import os
 import subprocess
 import sys
-from typing import IO
+from itertools import chain
+from typing import IO, Iterator
 
 FIXTURE = "echo synvak-fixture"
 IDENTITY = "synvak-synthetic <synthetic@synvak.invalid>"
@@ -64,9 +77,95 @@ def write_data(out: IO[bytes], text: str) -> None:
     out.write(b"\n")
 
 
-def write_file(out: IO[bytes], path: str, text: str) -> None:
-    out.write(f"M 100644 inline {path}\n".encode())
+Entry = tuple[str, str, str]  # (path, text, git mode)
+CATALOG_ENTRIES: tuple[Entry, ...] = tuple(
+    (path, text, "100644") for path, text in CATALOG.items()
+)
+BLOB_BOMB_ENTRY: Entry = (
+    "package.json",
+    '{"scripts":{"test":"echo ' + "a" * 2_000_000 + '"}}\n',
+    "100644",
+)
+MINIMUM_FILES = {
+    "uniform": len(CATALOG),
+    "catalog-heavy": 15,
+    "padding": 12,
+    "symlink": 8,
+    "blob-bomb": 21,
+}
+
+
+def write_file(out: IO[bytes], entry: Entry) -> None:
+    path, text, mode = entry
+    out.write(f"M {mode} inline {path}\n".encode())
     write_data(out, text)
+
+
+def ordinary_entries(indices: range) -> Iterator[Entry]:
+    for index in indices:
+        yield (ordinary_path(index), source(index, 0), "100644")
+
+
+def catalog_heavy_entries(files: int) -> Iterator[Entry]:
+    count = files // 2
+    templates = (".envrc", "services/api/.envrc")
+    service = 0
+    emitted = 0
+    while emitted < count:
+        for relpath in templates:
+            if emitted >= count:
+                return
+            yield (f"svc{service:04}/{relpath}", CATALOG[relpath], "100644")
+            emitted += 1
+        service += 1
+
+
+def padding_entries(files: int) -> Iterator[Entry]:
+    moved = [
+        (f"zzz/{path}", CATALOG[path], "100644")
+        for path in (".envrc", "services/api/.envrc")
+    ]
+    padding_count = files - len(moved) - 10
+    for index in range(padding_count):
+        yield (f"!pad{index:06}.txt", "padding\n", "100644")
+    yield from moved
+
+
+def symlink_entries(files: int) -> Iterator[Entry]:
+    catalog = tuple(
+        entry for entry in CATALOG_ENTRIES if entry[0] != ".vscode/tasks.json"
+    )
+    extra: list[Entry] = [
+        ("payload/.vscode/tasks.json", CATALOG[".vscode/tasks.json"], "100644"),
+        ("payload/run.sh", f"{FIXTURE}\n", "100755"),
+        # A matching-at-any-depth catalog file under the target makes the
+        # linkdir projection observable as findings at both real paths.
+        ("payload/.envrc", CATALOG[".envrc"], "100644"),
+        ("linkdir", "payload", "120000"),
+    ]
+    yield from catalog
+    yield from extra
+
+
+def scenario_entries(files: int, scenario: str) -> tuple[Iterator[Entry], range]:
+    """Stream first-commit entries plus the ordinary indices commit two touches."""
+    if scenario == "uniform":
+        indices = range(files - len(CATALOG_ENTRIES))
+        return chain(CATALOG_ENTRIES, ordinary_entries(indices)), indices
+    if scenario == "catalog-heavy":
+        indices = range(files - files // 2)
+        return chain(catalog_heavy_entries(files), ordinary_entries(indices)), indices
+    if scenario == "padding":
+        indices = range(10)
+        return chain(padding_entries(files), ordinary_entries(indices)), indices
+    if scenario == "symlink":
+        indices = range(files - 8)
+        return chain(symlink_entries(files), ordinary_entries(indices)), indices
+    if scenario == "blob-bomb":
+        indices = range(files - 1)
+        entries = chain((BLOB_BOMB_ENTRY,), ordinary_entries(indices))
+        return entries, indices
+    raise ValueError(f"unknown scenario: {scenario}")
 
 
 def write_commit(
@@ -77,21 +176,22 @@ def write_commit(
     write_data(out, message)
 
 
-def write_stream(out: IO[bytes], files: int) -> None:
-    ordinary = files - len(CATALOG)
+def write_stream(out: IO[bytes], files: int, scenario: str) -> None:
+    entries, ordinary_indices = scenario_entries(files, scenario)
     write_commit(out, FIRST_DATE, "synthetic base", mark=b"mark :1\n")
-    for path, text in CATALOG.items():
-        write_file(out, path, text)
-    for index in range(ordinary):
-        write_file(out, ordinary_path(index), source(index, 0))
+    for entry in entries:
+        write_file(out, entry)
     # synvak takes no `HEAD~1`, so the diff base needs a name of its own.
     out.write(b"reset refs/heads/base\nfrom :1\n\n")
     # A later commit in the same stream continues from the branch tip.
     write_commit(out, SECOND_DATE, "synthetic change")
     out.write(b"from refs/heads/base\n")
-    write_file(out, "package.json", CHANGED_PACKAGE_JSON)
-    for index in range(0, ordinary, 100):
-        write_file(out, ordinary_path(index), source(index, 1))
+    if scenario == "blob-bomb":
+        write_file(out, BLOB_BOMB_ENTRY)
+    else:
+        write_file(out, ("package.json", CHANGED_PACKAGE_JSON, "100644"))
+    for index in ordinary_indices[::100]:
+        write_file(out, (ordinary_path(index), source(index, 1), "100644"))
     # With --done, git rejects a stream that stops before this line.
     out.write(b"done\n")
 
@@ -104,7 +204,7 @@ def git_environment() -> dict[str, str]:
     return env
 
 
-def create(path: str, files: int) -> None:
+def create(path: str, files: int, scenario: str) -> None:
     env = git_environment()
     os.mkdir(path)  # Fails if anything already exists there.
     subprocess.run(
@@ -117,7 +217,7 @@ def create(path: str, files: int) -> None:
     with subprocess.Popen(command, stdin=subprocess.PIPE, env=env) as process:
         assert process.stdin is not None
         try:
-            write_stream(process.stdin, files)
+            write_stream(process.stdin, files, scenario)
         except BrokenPipeError:
             pass  # git quit early; the exit code checked below says why.
         finally:
@@ -132,12 +232,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("path", help="directory to create (must not exist)")
     parser.add_argument("--files", type=int, default=10_000, help="default: 10000")
+    parser.add_argument(
+        "--scenario",
+        choices=tuple(MINIMUM_FILES),
+        default="uniform",
+        help="scenario to generate (default: uniform)",
+    )
     args = parser.parse_args()
-    if args.files < len(CATALOG):
-        parser.error(f"--files must be at least {len(CATALOG)}")
+    minimum = MINIMUM_FILES[args.scenario]
+    if args.files < minimum:
+        parser.error(f"--files must be at least {minimum} for scenario {args.scenario}")
     if os.path.lexists(args.path):
         parser.error(f"refusing to use an existing path: {args.path}")
-    create(args.path, args.files)
+    create(args.path, args.files, args.scenario)
     return 0
 
 
