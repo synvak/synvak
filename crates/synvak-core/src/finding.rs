@@ -97,7 +97,7 @@ impl fmt::Display for SignalId {
 pub struct CommandMark {
     /// Displayed first excerpt, escaped and bounded.
     pub text: EscapedText,
-    /// Selected excerpts after the one shown.
+    /// Selected excerpts other than the one shown.
     pub more: u32,
     /// Whether the shown excerpt was shortened.
     pub cut: bool,

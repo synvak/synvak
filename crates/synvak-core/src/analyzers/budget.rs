@@ -210,7 +210,7 @@ pub struct JsonCache<Id> {
     parsed_bytes: u64,
     matches: BTreeMap<(Id, JsonMode), BTreeMap<String, bool>>,
     matcher_evaluations: u64,
-    commands: BTreeMap<(Id, JsonMode), BTreeMap<String, Vec<CommandMark>>>,
+    commands: BTreeMap<(Id, JsonMode), BTreeMap<String, Option<CommandMark>>>,
     command_evaluations: u64,
 }
 

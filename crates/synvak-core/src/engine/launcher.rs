@@ -112,13 +112,11 @@ impl<'a, S: TreeStore> Launcher<'a, S> {
             // The selected commands changed: name the first head excerpt that
             // base did not have, so an added server is not hidden behind the
             // unchanged one that appears first in the file.
-            let base_marks =
-                self.base_cache
-                    .all_commands_for_entry(&base_entry.id, mode, entry, &base_doc.root);
-            let head_marks =
-                self.head_cache
-                    .all_commands_for_entry(&head_entry.id, mode, entry, &head_doc.root);
-            return match excerpt::changed_excerpt(&base_marks, &head_marks) {
+            return match self.head_cache.new_commands_for_entry(
+                entry,
+                &head_doc.root,
+                &base_doc.root,
+            ) {
                 Some(command) => Finding {
                     command: Some(command),
                     ..finding

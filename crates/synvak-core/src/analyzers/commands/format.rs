@@ -46,6 +46,27 @@ pub(super) fn parts_display(
     render(collapser.finish(), true)
 }
 
+pub(super) fn plain_showable(raw: &str, remaining: &mut u32) -> bool {
+    for ch in raw.chars() {
+        if !charge(remaining, ch.len_utf8()) {
+            return false;
+        }
+        if !is_collapsible_blank(ch) && !ch.is_ascii_whitespace() {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn parts_showable(command: Option<&str>, args: &[&str], remaining: &mut u32) -> bool {
+    if let Some(command) = command
+        && plain_showable(command, remaining)
+    {
+        return true;
+    }
+    args.iter().any(|arg| plain_showable(arg, remaining))
+}
+
 pub(super) fn array_display(items: &[JsonNode], remaining: &mut u32) -> Option<Display> {
     if items.is_empty() {
         return None;
