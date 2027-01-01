@@ -16,7 +16,7 @@ use super::tokens::tokenize;
 use super::{MAX_REF_NODES, MAX_REF_TOKENS, MAX_REF_WORK_BYTES, TokenResolveError, resolve_token};
 use crate::analyzers::budget::{CachedJson, JsonCache, MAX_FINDINGS};
 use crate::analyzers::matcher::selected_strings;
-use crate::analyzers::signals::{SVK_UNANALYZED_FILE, located_finding, unanalyzed_severity_for};
+use crate::analyzers::signals::{parse_error_finding, unanalyzed_severity_for};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::DbLookup;
 use crate::analyzers::tree::gitlink::unanalyzed_severity_for_location;
@@ -146,15 +146,8 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
                 column,
                 message,
             } if out.unparsed.len() < MAX_FINDINGS => {
-                out.unparsed.insert(located_finding(
-                    all_sev,
-                    SVK_UNANALYZED_FILE,
-                    config_path,
-                    Some(line),
-                    Some(column),
-                    message,
-                    None,
-                ));
+                let found = parse_error_finding(all_sev, config_path, line, column, message);
+                out.unparsed.insert(found);
                 continue;
             }
             _ => {

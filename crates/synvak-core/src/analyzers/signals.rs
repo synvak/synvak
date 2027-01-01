@@ -154,6 +154,27 @@ pub(super) const fn json_error_message(mode: JsonMode, kind: JsonErrorKind) -> &
     }
 }
 
+/// Builds the `SVK9002` finding for a config that failed to parse. Every
+/// analyzer emits the same one, so the sink keeps only one per file.
+pub(super) fn parse_error_finding(
+    severity: Severity,
+    path: RepoPath,
+    line: u32,
+    column: u32,
+    message: &'static str,
+) -> Finding {
+    let (line, column) = (Some(line), Some(column));
+    located_finding(
+        severity,
+        SVK_UNANALYZED_FILE,
+        path,
+        line,
+        column,
+        message,
+        None,
+    )
+}
+
 /// Returns `true` if `name` matches a known sensitive or credential filename (D2).
 #[must_use]
 pub fn is_sensitive_filename(name: &[u8]) -> bool {

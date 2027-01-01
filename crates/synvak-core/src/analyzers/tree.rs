@@ -25,8 +25,8 @@ use super::budget::{CachedJson, FindingSink, JsonCache, MAX_DUPLICATE_KEYS_PER_F
 use super::heuristics::{PemCache, sensitive_filename_finding_cached};
 use super::signals::{
     SVK_CASE_COLLISION, SVK_DUPLICATE_KEY, SVK_SENSITIVE_FILENAME, SVK_SUSPICIOUS_MODE,
-    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding, simple_finding,
-    unanalyzed_severity_for,
+    SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY, entry_finding, located_finding,
+    parse_error_finding, simple_finding, unanalyzed_severity_for,
 };
 use super::snapshot::TreeSnapshot;
 use crate::error::EngineError;
@@ -250,14 +250,13 @@ fn analyze_blob<S: TreeStore>(
                 column,
                 message,
             } => {
-                findings.insert(located_finding(
+                let path = report_path.clone();
+                findings.insert(parse_error_finding(
                     unanalyzed_sev,
-                    SVK_UNANALYZED_FILE,
-                    report_path.clone(),
-                    Some(line),
-                    Some(column),
+                    path,
+                    line,
+                    column,
                     message,
-                    None,
                 ));
             }
             CachedJson::TooLarge => {
