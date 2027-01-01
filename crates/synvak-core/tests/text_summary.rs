@@ -517,6 +517,22 @@ fn command_and_args_form_one_excerpt() {
 }
 
 #[test]
+fn diff_excerpt_names_the_added_mcp_server() {
+    let (_, text, _) = diff_files(
+        &[(
+            ".mcp.json",
+            br#"{"mcpServers":{"old":{"command":"node","args":["old.js"]}}}"#,
+        )],
+        &[(
+            ".mcp.json",
+            br#"{"mcpServers":{"old":{"command":"node","args":["old.js"]},"new":{"command":"node","args":["new.js"]}}}"#,
+        )],
+    );
+    assert!(text.contains("excerpt:  node new.js"), "{text}");
+    assert!(text.contains("+1 more command"), "{text}");
+}
+
+#[test]
 fn controls_blanks_and_json_quoting() {
     let (_, text, _) = audit_files(&[(
         ".vscode/tasks.json",

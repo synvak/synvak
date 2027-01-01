@@ -2,7 +2,7 @@
 
 use synvak_db::schema::Matcher;
 
-use super::format::{Display, array_display, parts_display, parts_showable, plain_display};
+use super::format::{Display, array_display, parts_display, plain_display};
 use super::{MAX_COMMAND_WORK, Target};
 use crate::analyzers::matcher::{has_key_name, is_non_null_non_empty, matches_any_literal};
 use crate::parsers::{JsonNode, JsonValue};
@@ -11,8 +11,7 @@ pub(super) struct Collector<'a> {
     matchers: &'a [Matcher],
     pub(super) remaining: u32,
     pub(super) exhausted: bool,
-    pub(super) first: Option<Display>,
-    pub(super) extra: u32,
+    pub(super) all: Vec<Display>,
 }
 
 impl<'a> Collector<'a> {
@@ -21,8 +20,7 @@ impl<'a> Collector<'a> {
             matchers,
             remaining: MAX_COMMAND_WORK,
             exhausted: false,
-            first: None,
-            extra: 0,
+            all: Vec::new(),
         }
     }
 
@@ -37,16 +35,10 @@ impl<'a> Collector<'a> {
     }
 
     fn push_plain(&mut self, raw: &str) {
-        if self.first.is_none() {
-            if let Some(display) = plain_display(raw, &mut self.remaining) {
-                self.first = Some(display);
-            }
-            if self.remaining == 0 {
-                self.exhausted = true;
-            }
-        } else if parts_showable(Some(raw), &[], &mut self.remaining) {
-            self.extra = self.extra.saturating_add(1);
-        } else if self.remaining == 0 {
+        if let Some(display) = plain_display(raw, &mut self.remaining) {
+            self.all.push(display);
+        }
+        if self.remaining == 0 {
             self.exhausted = true;
         }
     }
@@ -67,14 +59,11 @@ impl<'a> Collector<'a> {
         if !all_strings {
             return;
         }
-        if self.first.is_none() {
-            if let Some(display) = array_display(items, &mut self.remaining) {
-                self.first = Some(display);
-            } else if self.remaining == 0 {
-                self.exhausted = true;
-            }
-        } else {
-            self.extra = self.extra.saturating_add(1);
+        if let Some(display) = array_display(items, &mut self.remaining) {
+            self.all.push(display);
+        }
+        if self.remaining == 0 {
+            self.exhausted = true;
         }
     }
 
@@ -136,19 +125,10 @@ impl<'a> Collector<'a> {
     }
 
     fn push_group_item(&mut self, command: Option<&str>, args: &[&str]) {
-        if self.first.is_none() {
-            if let Some(display) = parts_display(command, args, &mut self.remaining) {
-                self.first = Some(display);
-            }
-            if self.remaining == 0 {
-                self.exhausted = true;
-            }
-        } else if parts_showable(command, args, &mut self.remaining) {
-            self.extra = self.extra.saturating_add(1);
-            if self.remaining == 0 {
-                self.exhausted = true;
-            }
-        } else if self.remaining == 0 {
+        if let Some(display) = parts_display(command, args, &mut self.remaining) {
+            self.all.push(display);
+        }
+        if self.remaining == 0 {
             self.exhausted = true;
         }
     }
