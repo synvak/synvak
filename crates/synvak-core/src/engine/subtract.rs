@@ -1,8 +1,10 @@
 //! Base/head subtraction predicates for [`super::diff`] (fail-closed, ADR-0009).
 
-use crate::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
+use crate::analyzers::signals::{
+    MALFORMED_JSON_MSG, SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY,
+};
 use crate::analyzers::snapshot::TreeSnapshot;
-use crate::finding::SignalId;
+use crate::finding::{Finding, Severity, SignalId};
 use crate::git::{EntryKind, Resolution, ResolveBudget};
 use crate::path::RepoPath;
 
@@ -49,4 +51,23 @@ pub(super) fn same_resolved_target<Id: Clone + Ord>(
         },
         _ => false,
     }
+}
+
+/// Lowers a `high` strict JSON syntax error to `medium` when the config is the
+/// same in both trees, so one broken file does not block every change
+/// (ADR-0009 §4). It is still reported, and `critical` is never lowered.
+pub(super) fn lower_if_unchanged<Id: Clone + Ord>(
+    mut finding: Finding,
+    base: &TreeSnapshot<Id>,
+    head: &TreeSnapshot<Id>,
+    base_resolve: &mut ResolveBudget,
+    head_resolve: &mut ResolveBudget,
+) -> Finding {
+    if finding.severity == Severity::High
+        && finding.message == MALFORMED_JSON_MSG
+        && same_resolved_target(base, head, &finding.path, base_resolve, head_resolve)
+    {
+        finding.severity = Severity::Medium;
+    }
+    finding
 }

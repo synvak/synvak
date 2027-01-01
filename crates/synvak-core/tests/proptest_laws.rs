@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use std::thread;
 
 use proptest::prelude::*;
+use synvak_core::Severity;
 use synvak_core::analyzers::signals::{SVK_UNANALYZED_FILE, SVK_UNANALYZED_TREE_ENTRY};
 use synvak_core::engine::{ReportWarning, TreeRef, audit, diff};
 use synvak_core::git::{MemId, MemTreeStore, RawEntry, Resolution, TreeIndex, walk};
@@ -336,7 +337,8 @@ proptest! {
 
     /// Law 7 (Sticky fail-closed): when `base != head`, every `SVK9002`/`SVK9003`
     /// finding emitted by `audit(head)` must survive `diff(base, head)` even if
-    /// the identical unparseable config also existed in `base`.
+    /// the identical unparseable config also existed in `base`. A strict JSON
+    /// syntax error survives at `medium`.
     #[test]
     fn law_sticky_fail_closed_in_diff(
         base_extra in index_vec(),
@@ -394,8 +396,13 @@ proptest! {
                 SVK_UNANALYZED_FILE | SVK_UNANALYZED_TREE_ENTRY
             )
         }) {
+            // ADR-0009 §4: only an unchanged strict JSON syntax error is lowered.
+            let mut expected = f.clone();
+            if f.severity == Severity::High && f.message == "tier-1 strict JSON syntax error" {
+                expected.severity = Severity::Medium;
+            }
             prop_assert!(
-                diffed.findings.contains(f),
+                diffed.findings.contains(&expected),
                 "diff() must never subtract fail-closed finding {:?}",
                 f
             );

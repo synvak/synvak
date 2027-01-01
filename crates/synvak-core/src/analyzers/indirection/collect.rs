@@ -6,7 +6,7 @@
 //! per path, only the bounded token resolution remains, and it stops in O(1)
 //! once a budget is spent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use synvak_db::Db;
@@ -16,12 +16,12 @@ use super::tokens::tokenize;
 use super::{MAX_REF_NODES, MAX_REF_TOKENS, MAX_REF_WORK_BYTES, TokenResolveError, resolve_token};
 use crate::analyzers::budget::{CachedJson, JsonCache, MAX_FINDINGS};
 use crate::analyzers::matcher::selected_strings;
-use crate::analyzers::signals::unanalyzed_severity_for;
+use crate::analyzers::signals::{parse_error_finding, unanalyzed_severity_for};
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::DbLookup;
 use crate::analyzers::tree::gitlink::unanalyzed_severity_for_location;
 use crate::error::EngineError;
-use crate::finding::Severity;
+use crate::finding::{Finding, Severity};
 use crate::git::{EntryKind, Resolution, ResolveBudget, TreeStore};
 use crate::parsers::{JsonDocument, JsonMode};
 use crate::path::RepoPath;
@@ -56,6 +56,8 @@ pub(super) struct ScriptRefs<'db> {
     pub(super) refs: BTreeMap<RefKey<'db>, (RepoPath, &'db Entry)>,
     /// Configs whose references exceeded a budget (reported fail-closed).
     pub(super) overflow: BoundedFlags,
+    /// Configs that failed to parse (`SVK9002`), at most [`MAX_FINDINGS`].
+    pub(super) unparsed: BTreeSet<Finding>,
     /// Configs whose path or referenced script enters a gitlink (`SVK9003`).
     pub(super) gitlink_refs: BoundedFlags,
     /// Uncached token extractions, one per distinct `(blob, mode, entry)`.
@@ -136,9 +138,22 @@ pub(super) fn collect_refs<'db, S: TreeStore>(
         };
         // Never delegate fail-closed to `analyze_tree`: if a trigger-capable
         // config cannot be parsed, X25 must record overflow directly.
-        let CachedJson::Parsed(doc) = cache.get_or_parse(store, &file.id, mode)? else {
-            out.overflow.flag(config_path, all_sev);
-            continue;
+        let doc = match cache.get_or_parse(store, &file.id, mode)? {
+            CachedJson::Parsed(doc) => doc,
+            // Same finding as `analyze_tree`, so the sink keeps only one.
+            CachedJson::ParseError {
+                line,
+                column,
+                message,
+            } if out.unparsed.len() < MAX_FINDINGS => {
+                let found = parse_error_finding(all_sev, config_path, line, column, message);
+                out.unparsed.insert(found);
+                continue;
+            }
+            _ => {
+                out.overflow.flag(config_path, all_sev);
+                continue;
+            }
         };
         'entries: for entry in entries {
             let key = (file.id.clone(), mode, entry.id.as_str());

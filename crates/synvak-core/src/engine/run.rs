@@ -9,10 +9,11 @@ use crate::analyzers::indirection::indirection_findings_with_caches;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::analyzers::tree::analyze_snapshot_with_cache;
 use crate::error::EngineError;
+use crate::finding::Finding;
 use crate::git::{ResolveBudget, TreeStore};
 
 use super::launcher::Launcher;
-use super::subtract::{is_unanalyzed_signal, same_resolved_target};
+use super::subtract::{is_unanalyzed_signal, lower_if_unchanged, same_resolved_target};
 
 /// File counters taken from the `head` analysis.
 pub(super) struct ScanCounts {
@@ -63,6 +64,10 @@ fn run_analyzers_inner<S: TreeStore>(
     head_resolve: &mut ResolveBudget,
     base_resolve: &mut ResolveBudget,
 ) -> Result<ScanCounts, EngineError> {
+    let lower = |f: Finding, base_resolve: &mut _, head_resolve: &mut _| match base_snap {
+        Some(bs) => lower_if_unchanged(f, bs, head_snap, base_resolve, head_resolve),
+        None => f,
+    };
     let head_analysis =
         analyze_snapshot_with_cache(store, head_snap, db, head_cache, head_resolve)?;
     match base_snap {
@@ -83,6 +88,7 @@ fn run_analyzers_inner<S: TreeStore>(
                         && base_analysis.findings.contains(&f)
                         && same_resolved_target(bs, head_snap, &f.path, base_resolve, head_resolve);
                     if !subtract {
+                        let f = lower(f, base_resolve, head_resolve);
                         sink.insert(launcher.explain(f));
                     }
                 }
@@ -90,7 +96,7 @@ fn run_analyzers_inner<S: TreeStore>(
         }
     }
     // X25 and A7c compare both trees directly, so they bypass the subtraction above.
-    sink.insert_prioritized(indirection_findings_with_caches(
+    let indirect = indirection_findings_with_caches(
         store,
         base_snap,
         head_snap,
@@ -99,7 +105,13 @@ fn run_analyzers_inner<S: TreeStore>(
         head_cache,
         base_resolve,
         head_resolve,
-    )?);
+    )?;
+    sink.insert_prioritized(
+        indirect
+            .into_iter()
+            .map(|f| lower(f, base_resolve, head_resolve))
+            .collect(),
+    );
     sink.insert_prioritized(mode_transition_findings(base_snap, head_snap));
     collect_gitattributes_findings(
         store,

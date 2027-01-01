@@ -8,7 +8,7 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 
 ## [Unreleased]
 
-> **Upgrading can change a CI result.** With `--fail-on low`, `.cursor/rules/**/*.mdc` files are new findings.
+> **Upgrading can change a CI result.** With `--fail-on low`, `.cursor/rules/**/*.mdc` files are new findings. With `--fail-on high`, an unchanged strict JSON file with a syntax error no longer fails `diff`.
 
 ### Added
 
@@ -17,6 +17,8 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 
 ### Changed
 
+- In `diff`, a strict JSON configuration file (such as `composer.json`) with a syntax error that the change does not touch is reported as `SVK9002` at `medium` instead of `high`. Changed files, JSONC files, exceeded limits, files that the tool may still read (a leading BOM, invalid UTF-8, an invalid string escape, or a control character in a string), and `critical` locations keep their severity.
+- A configuration file that cannot be parsed is reported once, without the wrong message about script references.
 - `synvak.toml` validation now rejects, and reports now escape, the Unicode shorthand and musical-symbol format controls `U+1BCA0–U+1BCA3` and `U+1D173–U+1D17A`; these ranges are part of the single hidden-character table shared by the database check and `EscapedText`.
 
 ## [0.2.1] - 2026-12-31
