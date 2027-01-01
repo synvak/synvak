@@ -1,6 +1,6 @@
 # ADR-0011: Release System and Strict Semantic Versioning Policy
 
-- **Status:** Accepted (Amended 2026-12-08)
+- **Status:** Accepted (Amended 2026-12-08, 2027-01-01)
 - **Date:** 2026-12-04
 
 ## Context
@@ -34,6 +34,7 @@
   5. Isolate write permissions (`contents: write`, `id-token: write`, `attestations: write`) exclusively to the final human-approved `release` environment job, publishing a **Draft Release** with binaries, `synvak-db.json`, `SHA256SUMS`, CycloneDX SBOM, and GitHub Artifact Attestations (SLSA).
   6. Decouple downstream package manager updates (Homebrew tap, winget, `cargo-binstall`) into post-publish jobs so third-party registry outages never break a GitHub Release.
   7. **crates.io via Trusted Publishing (2026-12-08 amendment):** `publish-crates.yml` runs on `release: published`, re-checks that the tag is on `main` and matches `Cargo.toml`, and runs `cargo publish --workspace --locked` in the `crates-io` environment with a 30-minute OIDC token from `rust-lang/crates-io-auth-action` (revoked when the job ends). No long-lived crates.io API token is stored anywhere; each crate's Trusted Publisher on crates.io is pinned to this workflow file and environment. Because `release` events run the workflow file from the tagged commit, the `crates-io` environment **must** require maintainer approval and allow only `v*` tags; prereleases are skipped.
+  8. **npm (2027-01-01 amendment):** `publish-npm.yml` also runs on `release: published`. It checks the attestation and the checksum of each release archive, and repacks the same binaries as one package per platform (`@synvak/<os>-<cpu>`) plus `synvak`, a small launcher. Nothing is downloaded or run at install time, so this is not the downloader wrapper that ADR-0007 forbids: a tool that reports install scripts must not have one. The packages run on Linux, macOS (Apple silicon only), and Windows before publishing, and uses npm Trusted Publishing in the `npm` environment, which **must** require maintainer approval and allow only `v*` tags. The first version of each package is published by hand, because npm only accepts a Trusted Publisher on an existing package. Documentation never recommends `npx synvak` inside a repository that is not trusted: `npx` prefers a `synvak` that the repository brings in `node_modules`.
 
 ## Alternatives Considered
 

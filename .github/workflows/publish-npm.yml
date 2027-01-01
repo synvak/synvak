@@ -1,0 +1,130 @@
+name: Publish npm
+
+# Post-publish job (ADR-0011 §3.8). It repacks the binaries of a published
+# GitHub Release as npm packages; it never builds them. A pull request that
+# changes the packages runs everything except the last job, on the latest release.
+on:
+  release:
+    types: [published]
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-npm.yml"
+      - "npm/**"
+      - "scripts/build-npm.py"
+      - "scripts/test_build_npm.py"
+
+permissions: {}
+
+jobs:
+  pack:
+    name: Pack npm packages
+    # Prereleases never reach npm, as with crates.io.
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test_build_npm.py'
+      - name: Download and verify the release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir dist
+          for file in dist/*.tar.gz dist/*.zip dist/SHA256SUMS; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$tag"
+          done
+          python3 scripts/build-npm.py --dist dist --out packages --version "${tag#v}"
+          mkdir tarballs
+          for package in packages/*; do
+            npm pack "./$package" --pack-destination tarballs
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarballs
+          path: tarballs/*.tgz
+
+  smoke:
+    name: Run from npm (${{ matrix.os }})
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, package: linux-x64 }
+          - { os: ubuntu-24.04-arm, package: linux-arm64 }
+          - { os: macos-latest, package: darwin-arm64 }
+          - { os: windows-latest, package: win32-x64 }
+    runs-on: ${{ matrix.os }}
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: tarballs
+      - name: Install the tarballs and check output and exit codes
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          npm install --global ./tarballs/synvak-"$PACKAGE"-*.tgz ./tarballs/synvak-[0-9]*.tgz
+          version=$(basename tarballs/synvak-[0-9]*.tgz .tgz)
+          test "$(synvak --version | tr -d '\r')" = "synvak ${version#synvak-}"
+          git init -q repo
+          echo '{"scripts":{"postinstall":"echo synvak-fixture"}}' > repo/package.json
+          git -C repo add package.json
+          git -C repo -c user.name=t -c user.email=t@example.invalid commit -qm fixture
+          rc=0
+          synvak audit --repo repo --fail-on medium > out.txt || rc=$?
+          test "$rc" -eq 1
+          grep -q pkg.npm.install-scripts out.txt
+
+  publish:
+    name: Publish to npm (Trusted Publishing)
+    if: ${{ github.event_name == 'release' }}
+    needs: smoke
+    runs-on: ubuntu-latest
+    # Must match the Trusted Publisher of each package on npmjs.com (workflow
+    # `publish-npm.yml`, environment `npm`). The workflow runs from the tagged
+    # commit, so the environment MUST require maintainer approval.
+    environment: npm
+    permissions:
+      # npm exchanges this OIDC token for a short-lived one. No token is stored.
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: tarballs
+      - name: Publish the platform packages, then synvak
+        run: |
+          set -euo pipefail
+          publish() {
+            # A rerun after a partial failure skips what is already on npm.
+            if npm view "$1@$2" version > /dev/null 2>&1; then
+              echo "$1@$2 is already published"
+            else
+              npm publish "$3"
+            fi
+          }
+          main=$(echo ./tarballs/synvak-[0-9]*.tgz)
+          version=$(basename "$main" .tgz)
+          version="${version#synvak-}"
+          for package in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
+            publish "@synvak/$package" "$version" "./tarballs/synvak-$package-$version.tgz"
+          done
+          publish synvak "$version" "$main"

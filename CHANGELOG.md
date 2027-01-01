@@ -14,6 +14,7 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 
 - `agent.cursor.rules` (`low`): Cursor project rules instruct an agent but execute nothing by themselves.
 - Database schema `1.1`: optional entry field `effect` (`direct_execution` by default, or `agent_instruction`). A `1.0` reader that ignores it sees `trigger = auto` with `gate = none` for this entry and may rank it higher than intended.
+- npm packages with the released binaries and no install scripts, published after each release.
 
 ### Changed
 
