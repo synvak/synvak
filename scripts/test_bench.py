@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Unit tests for bench.py pure statistics/parsing helpers (stdlib only)."""
 
-import importlib.util
-import json
 import contextlib
+import importlib.util
 import io
+import json
 import os
+import shutil
+import signal
 import subprocess
-from unittest import mock
 import sys
 import tempfile
 import time
 import types
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -90,6 +90,108 @@ class Wait4SupportTest(unittest.TestCase):
         self.assertEqual(bench.wait4_supported(), hasattr(os, "wait4"))
 
 
+class ExactLauncherTest(unittest.TestCase):
+    def test_launcher_reports_child_rss_below_harness_ballast(self):
+        if not hasattr(os, "wait4") or shutil.which("cc") is None:
+            self.skipTest("needs wait4 and a C compiler")
+        ballast = bytearray(200 << 20)
+        launcher = bench.build_launcher()
+        sample, _ = bench.run_once(["/bin/true"], timeout_s=10.0, launcher=launcher)
+        self.assertEqual(sample["rss_mode"], "launcher")
+        self.assertTrue(sample["rss_exact"])
+        self.assertEqual(sample["exit_code"], 0)
+        self.assertLess(sample["rss_kib"], 50 * 1024)
+        self.assertEqual(len(ballast), 200 << 20)
+
+
+@unittest.skipUnless(hasattr(os, "wait4") and shutil.which("cc"), "needs wait4 and cc")
+class LauncherHardeningTest(unittest.TestCase):
+    def _script(self, tmp, name, body):
+        path = Path(tmp) / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def test_corrupt_metrics_fall_back_to_floor(self):
+        cases = (b"", b"12 3", b"1234 56 7", b"-5 -1 -1 0\n",
+                 b"\xff\xfe 1 2 3\n", b"9" * 400 + b" 1 1 0\n",
+                 b"1 " + b"9" * 400 + b" 1 0\n")
+        for raw in cases:
+            with self.subTest(raw=raw[:12]), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "m").write_bytes(raw)
+                fake = self._script(tmp, "l", f'#!/bin/sh\ncat {tmp}/m > "$BENCH_METRICS"\n')
+                sample, _ = bench.run_once(["/bin/true"], 10.0, launcher=fake)
+                self.assertEqual(sample["rss_mode"], "wait4-floor")
+
+    def test_launcher_never_falls_back_to_shell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._script(tmp, "t", "echo '{\"findings\":[]}'\n")
+            sample, data = bench.run_once(
+                [str(target)], 10.0, launcher=bench.build_launcher())
+            self.assertEqual(sample["exit_code"], 127)
+            self.assertEqual(data, b"")
+
+    def _metrics_sample(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "m").write_bytes(raw)
+            fake = self._script(tmp, "l", f'#!/bin/sh\ncat {tmp}/m > "$BENCH_METRICS"\n')
+            return bench.run_once(["/bin/true"], 10.0, launcher=fake)[0]
+
+    def test_non_ascii_digits_fall_back(self):
+        sample = self._metrics_sample("\u00b2 1 1 0\n".encode())
+        self.assertEqual(sample["rss_mode"], "wait4-floor")
+
+    def test_darwin_byte_units_stay_exact(self):
+        with mock.patch.object(bench.sys, "platform", "darwin"):
+            sample = self._metrics_sample(b"41943040 2000 1000 0\n")
+        self.assertEqual(sample["rss_mode"], "launcher")
+        self.assertEqual(sample["rss_kib"], 40960)
+
+    def test_interrupt_kills_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            target = self._script(
+                tmp, "t", f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 20\n")
+            real_wait = bench.threading.Event.wait
+
+            def interrupt(event, timeout=None):
+                if timeout != 15.0:
+                    return real_wait(event, timeout)
+                while not (pid_file.exists() and pid_file.read_text().strip()):
+                    time.sleep(0.02)
+                raise KeyboardInterrupt
+
+            with mock.patch.object(bench.threading.Event, "wait", interrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                bench.run_once([str(target)], 15.0)
+            pid = int(pid_file.read_text())
+            for _ in range(40):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            os.kill(pid, 9)
+            self.fail("child survived KeyboardInterrupt")
+
+    def test_normal_exit_sweeps_background_grandchildren(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            target = self._script(
+                tmp, "t", f"#!/bin/sh\nsleep 30 & echo $! > {pid_file}\nexit 0\n")
+            sample, _ = bench.run_once([str(target)], 10.0)
+            self.assertEqual(sample["exit_code"], 0)
+            pid = int(pid_file.read_text())
+            for _ in range(40):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            os.kill(pid, 9)
+            self.fail("background grandchild survived normal exit")
+
+
 class LaunchFailureTest(unittest.TestCase):
     def _main(self, body: str, *extra: str) -> int:
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +253,68 @@ class RunOnceTimeoutTest(unittest.TestCase):
             sample, _ = bench.run_once(["/bin/true"], timeout_s=0.001)
             self.assertIn(sample["exit_code"], (0, -9))
 
+    def test_timeout_kills_whole_process_group(self):
+        if not hasattr(os, "wait4"):
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            script = Path(tmp) / "wrapper"
+            script.write_text(f"#!/bin/sh\nsleep 30 & echo $! > {pid_file}\nwait\n")
+            script.chmod(0o755)
+            sample, _ = bench.run_once([str(script)], timeout_s=0.3)
+            self.assertTrue(sample["timeout"])
+            grandchild = int(pid_file.read_text().strip())
+            for _ in range(40):
+                try:
+                    os.kill(grandchild, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail(f"grandchild {grandchild} survived the timeout kill")
+
+    def test_sigterm_end_to_end_cleans_up(self):
+        if not hasattr(os, "wait4") or shutil.which("cc") is None:
+            self.skipTest("needs wait4 and cc")
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file, scratch = Path(tmp) / "pid", Path(tmp) / "scratch"
+            scratch.mkdir()
+            fake = Path(tmp) / "fake"
+            fake.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 30\n")
+            fake.chmod(0o755)
+            proc = subprocess.Popen(
+                [sys.executable, bench.__file__, "--binary", str(fake),
+                 "--repo", tmp, "--runs", "1", "--exact-rss"],
+                env={**os.environ, "TMPDIR": str(scratch)}, start_new_session=True,
+            )
+            deadline = time.monotonic() + 20
+            while not (pid_file.exists() and pid_file.read_text().strip()):
+                self.assertLess(time.monotonic(), deadline, "child never started")
+                time.sleep(0.02)
+            child = int(pid_file.read_text())
+            os.killpg(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=20), 128 + signal.SIGTERM)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                os.kill(child, signal.SIGKILL)
+                self.fail("measured child survived SIGTERM")
+            self.assertEqual(list(scratch.glob("synvak-*")), [])
+
+    def test_sigterm_handler_raises_system_exit(self):
+        previous = bench.install_sigterm_handler()
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                os.kill(os.getpid(), signal.SIGTERM)
+            self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, previous or signal.SIG_DFL)
+
     def test_fast_child_is_not_timed_out(self):
         if not hasattr(os, "wait4"):
             self.skipTest("wait4 unavailable on this platform")
@@ -188,6 +352,101 @@ class MainCliTest(unittest.TestCase):
             with mock.patch.object(bench, "wait4_supported", return_value=True), \
                     mock.patch.object(sys, "argv", argv):
                 self.assertEqual(bench.main(), 2)
+
+
+class EndToEndCliTest(unittest.TestCase):
+    def _fake(self, directory: Path, name: str, log: Path | None = None) -> Path:
+        binary = directory / name
+        report = (
+            '{"findings":[{"signal_id":"SVK1001","db_entry_id":"x"},'
+            '{"signal_id":"SVK9002","db_entry_id":null}],'
+            '"scope":{"files_scanned":3,"files_skipped":1}}'
+        )
+        lines = [
+            "#!/bin/sh",
+            'if [ "$1" = "--version" ]; then echo fake-1.0; exit 0; fi',
+            f'echo "{name}" >> "{log}"' if log is not None else "",
+            f"cat <<'EOF'\n{report}\nEOF",
+        ]
+        binary.write_text("\n".join(line for line in lines if line) + "\n",
+                          encoding="utf-8")
+        binary.chmod(0o755)
+        return binary
+
+    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["bench.py", *argv]), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                code = bench.main()
+            except SystemExit as exc:
+                code = int(exc.code)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_ab_end_to_end_reports_labels_deltas_and_interleaved_order(self):
+        if not bench.wait4_supported():
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "order.log"
+            candidate = self._fake(root, "candidate", log)
+            baseline = self._fake(root, "baseline", log)
+            report_path = root / "report.json"
+            code, _stdout, stderr = self._run([
+                "--binary", str(candidate), "--baseline-binary", str(baseline),
+                "--repo", tmp, "--runs", "3", "--warmup", "0",
+                "--report-out", str(report_path),
+            ])
+            self.assertEqual(code, 0, stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(report["results"]), ["baseline", "candidate"])
+            self.assertIsNotNone(report["comparison"]["wall_ms_median_pct_delta"])
+            self.assertIsNotNone(report["comparison"]["rss_kib_median_pct_delta"])
+            order = log.read_text(encoding="utf-8").split()
+            self.assertEqual(len(order), 6)
+            self.assertEqual(sorted(order), ["baseline"] * 3 + ["candidate"] * 3)
+            for index in range(0, 6, 2):
+                self.assertEqual(sorted(order[index:index + 2]),
+                                 ["baseline", "candidate"])
+
+    def test_fail_on_budget_exit_codes(self):
+        if not bench.wait4_supported():
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._fake(Path(tmp), "fake")
+            passing = self._run([
+                "--binary", str(binary), "--repo", tmp, "--runs", "1",
+                "--warmup", "0", "--max-wall-ms", "60000",
+                "--max-rss-mib", "1024", "--fail-on-budget",
+            ])
+            self.assertEqual(passing[0], 0, passing[2])
+            failing = self._run([
+                "--binary", str(binary), "--repo", tmp, "--runs", "1",
+                "--warmup", "0", "--max-wall-ms", "0", "--max-rss-mib", "0",
+                "--fail-on-budget",
+            ])
+            self.assertEqual(failing[0], 1, failing[2])
+            self.assertIn("BUDGET:", failing[1])
+
+    def test_stdout_summary_surfaces_findings_and_files(self):
+        if not bench.wait4_supported():
+            self.skipTest("wait4 unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._fake(Path(tmp), "fake")
+            code, stdout, stderr = self._run([
+                "--binary", str(binary), "--repo", tmp, "--runs", "1",
+                "--warmup", "0",
+            ])
+            self.assertEqual(code, 0, stderr)
+            for field in (
+                "findings_total=2",
+                "incomplete_svk9=1",
+                "files_scanned=3",
+                "files_skipped=1",
+                "deterministic_output=True",
+            ):
+                self.assertIn(field, stdout)
 
 
 class WilsonIntervalTest(unittest.TestCase):
@@ -295,6 +554,10 @@ class SyntheticScenarioTest(unittest.TestCase):
         tree = self._tree("symlink")
         self.assertIn("120000 blob", tree.split("linkdir")[0][-80:])
         self.assertIn("\tpayload/.vscode/tasks.json", tree)
+
+    def test_blob_bomb_has_oversized_package_json(self):
+        tree = self._tree("blob-bomb")
+        self.assertIn("\tpackage.json", tree)
 
 
 if __name__ == "__main__":
