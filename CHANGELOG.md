@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy.md).
 
-## [Unreleased]
+## [0.2.2] - 2027-01-01
+
+Reports Cursor project rules, makes text findings say who runs each command and when with a bounded excerpt, reduces unchanged strict JSON syntax errors in `diff` from high to medium, and packages the released binaries for npm.
 
 > **Upgrading can change a CI result.** With `--fail-on low`, `.cursor/rules/**/*.mdc` files are new findings. With `--fail-on high`, an unchanged strict JSON file with a syntax error no longer fails `diff`.
 
@@ -22,6 +24,10 @@ as specified in [ADR-0011](docs/adr/0011-release-system-and-strict-semver-policy
 - In `diff`, a strict JSON configuration file (such as `composer.json`) with a syntax error that the change does not touch is reported as `SVK9002` at `medium` instead of `high`. Changed files, JSONC files, exceeded limits, files that the tool may still read (a leading BOM, invalid UTF-8, an invalid string escape, or a control character in a string), and `critical` locations keep their severity.
 - A configuration file that cannot be parsed is reported once, without the wrong message about script references.
 - `synvak.toml` validation now rejects, and reports now escape, the Unicode shorthand and musical-symbol format controls `U+1BCA0–U+1BCA3` and `U+1D173–U+1D17A`; these ranges are part of the single hidden-character table shared by the database check and `EscapedText`.
+
+### Fixed
+
+- In `diff`, a text excerpt now names a newly added command (such as a second MCP server added to `.mcp.json`) instead of the unchanged command that appears first in the file. The count of additional commands is unchanged.
 
 ## [0.2.1] - 2026-12-31
 
