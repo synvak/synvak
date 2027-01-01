@@ -111,7 +111,7 @@ pub(crate) fn indirection_findings_with_caches<S: TreeStore>(
         .map(|b| collect_refs(store, b, db, base_cache, base_resolve))
         .transpose()?;
 
-    let mut findings = BTreeSet::new();
+    let mut findings = head_refs.unparsed;
     // Never subtract overflow in `diff`: scripts past the budget were not
     // inspected, so an unchanged config cannot prove its targets are unchanged.
     for (config, &sev) in &head_refs.overflow.paths {

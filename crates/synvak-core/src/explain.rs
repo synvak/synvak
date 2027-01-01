@@ -124,7 +124,8 @@ pub const SIGNALS: &[SignalInfo] = &[
         description: "A Tier 1 file, a catalog configuration or a script it references, \
             exceeds its size budget or fails to parse. It is reported instead of skipped so a \
             corrupted or inflated config cannot hide what it runs.",
-        severity: "high, or critical when the path matches an active auto+none entry that executes directly",
+        severity: "high, or critical when the path matches an active auto+none entry that executes directly; \
+            in diff, medium for a strict JSON syntax error in a file that did not change",
     },
     SignalInfo {
         id: SVK_UNANALYZED_TREE_ENTRY,

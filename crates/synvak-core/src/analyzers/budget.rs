@@ -7,7 +7,9 @@ use std::rc::Rc;
 use synvak_db::schema::Entry;
 
 use super::matcher::matches_json;
-use super::signals::{SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_UNANALYZED_FILE, simple_finding};
+use super::signals::{
+    SVK_CONFIG_EXPIRY, SVK_CONFIG_TAMPER, SVK_UNANALYZED_FILE, json_error_message, simple_finding,
+};
 use super::tree::MAX_CONFIG_BYTES;
 use crate::error::EngineError;
 use crate::finding::{Finding, Severity};
@@ -184,6 +186,8 @@ pub enum CachedJson {
         line: u32,
         /// 1-based column number of the syntax error.
         column: u32,
+        /// Finding message (see `json_error_message`).
+        message: &'static str,
     },
     /// Blob exceeded [`MAX_CONFIG_BYTES`].
     TooLarge,
@@ -290,6 +294,7 @@ impl<Id: Ord> JsonCache<Id> {
             Err(err) => CachedJson::ParseError {
                 line: err.span.line,
                 column: err.span.column,
+                message: json_error_message(mode, err.kind, &bytes),
             },
         };
         self.entries.insert(key, outcome.clone());

@@ -13,7 +13,7 @@
 
 ## Hostile Input & Output Defenses
 
-- **Fail-closed budgets:** Deterministic byte, nesting depth (`<= 64`), symlink hop (`<= 16`), and tree-walk limits bound memory and stack use. Exceeding a Tier 1 budget emits an `UNANALYZED` finding with `high` severity, or `critical` if the path matches a `critical` database entry.
+- **Fail-closed budgets:** Deterministic byte, nesting depth (`<= 64`), symlink hop (`<= 16`), and tree-walk limits bound memory and stack use. Exceeding a Tier 1 budget emits an `UNANALYZED` finding with `high` severity, or `critical` if the path matches a `critical` database entry. In `diff`, an unchanged strict JSON file with a syntax error is reported as `medium` instead of `high`, unless its tool may still read it ([ADR-0009](docs/adr/0009-output-formats-exit-codes-and-signal-ids.md) §4).
 - **Output escaping (`EscapedText`):** Control characters (`C0`, `DEL`, `C1`), bidi/invisible code points, and GitHub Actions workflow commands (`::...::`) are escaped. Links and URLs are not disabled, so do not open one just because a report shows it.
 - **Prompt-injection mitigation:** Untrusted snippets are truncated to `<= 120` escaped characters and structurally separated (`untrusted_path`, `untrusted_snippet`) from trusted tool metadata in JSON output.
 - **Scope header:** Every report includes `mode`, `base_oid` (in `diff`), `head_oid`, `files_scanned`, `files_skipped`, `db_sha256`, and `config_source`, plus an explicit warning if `base_oid == head_oid`.

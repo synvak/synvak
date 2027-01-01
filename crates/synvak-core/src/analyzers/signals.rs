@@ -4,6 +4,7 @@ use synvak_db::schema::{Effect, Entry, Gate, Status, Trigger};
 
 use crate::escape::EscapedText;
 use crate::finding::{Finding, Severity, SignalId};
+use crate::parsers::{JsonErrorKind, JsonMode};
 use crate::path::RepoPath;
 
 /// Autorun or execution trigger matched a `synvak-db` entry.
@@ -131,6 +132,55 @@ pub fn located_finding(
         message,
         snippet,
     }
+}
+
+/// Message for a strict JSON config with a syntax error, which its tool rejects.
+pub(crate) const MALFORMED_JSON_MSG: &str = "tier-1 strict JSON syntax error";
+
+/// Returns the message for a config that failed to parse.
+///
+/// The real tool may still read a JSONC file with errors, one past a parser
+/// limit, or one with a leading BOM, invalid UTF-8, or a lone surrogate (an
+/// `InvalidEscape` that `JSON.parse` accepts), so none of them is called
+/// malformed.
+pub(super) fn json_error_message(
+    mode: JsonMode,
+    kind: JsonErrorKind,
+    bytes: &[u8],
+) -> &'static str {
+    match (mode, kind) {
+        _ if bytes.starts_with(b"\xef\xbb\xbf") => "tier-1 JSON/JSONC parse failure",
+        (JsonMode::Jsonc, _)
+        | (
+            _,
+            JsonErrorKind::MaxDepthExceeded
+            | JsonErrorKind::MaxNodesExceeded
+            | JsonErrorKind::InvalidUtf8
+            | JsonErrorKind::InvalidEscape,
+        ) => "tier-1 JSON/JSONC parse failure",
+        _ => MALFORMED_JSON_MSG,
+    }
+}
+
+/// Builds the `SVK9002` finding for a config that failed to parse. Every
+/// analyzer emits the same one, so the sink keeps only one per file.
+pub(super) fn parse_error_finding(
+    severity: Severity,
+    path: RepoPath,
+    line: u32,
+    column: u32,
+    message: &'static str,
+) -> Finding {
+    let (line, column) = (Some(line), Some(column));
+    located_finding(
+        severity,
+        SVK_UNANALYZED_FILE,
+        path,
+        line,
+        column,
+        message,
+        None,
+    )
 }
 
 /// Returns `true` if `name` matches a known sensitive or credential filename (D2).

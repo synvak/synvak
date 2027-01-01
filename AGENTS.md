@@ -52,7 +52,7 @@ crates/
 
 Rules derived from security hardening audits; apply to every change in `engine.rs`, `engine/`, `git/`, `budget.rs`, `parsers/`, and `analyzers/`:
 
-- **Sticky fail-closed:** Never subtract `SVK9002`, `SVK9003`, or any incomplete/truncated result in `diff()`. Unanalyzed means "unknown", never "unchanged". Sole exception: C5 stays silent in `audit` and for a provably unchanged `CODEOWNERS` (ADR-0016 §1, §4).
+- **Sticky fail-closed:** Never subtract `SVK9002`, `SVK9003`, or any incomplete/truncated result in `diff()`. Unanalyzed means "unknown", never "unchanged". An unchanged strict JSON syntax error is lowered to `medium`, never removed (ADR-0009 §4). Sole exception: C5 stays silent in `audit` and for a provably unchanged `CODEOWNERS` (ADR-0016 §1, §4).
 - **No `(None, None)` equality:** Absence of evidence (`None == None`), synthetic sentinels, directory symlinks, and `Resolution::Unanalyzed` are never equal in `diff()`.
 - **Decoupled tree budgets:** Keep `base` and `head` caches and parse budgets independent so `head` cannot exhaust `base`'s budget.
 - **No delegated fail-closed:** Each analyzer must emit or record its own fail-closed state on unparseable/budgeted inputs instead of assuming another analyzer's finding will survive `diff()`.
