@@ -1,0 +1,118 @@
+name: Benchmarks
+
+# Roadmap 0.3-A3 (benchmark part): weekly synthetic-repo benchmarks plus a
+# manual run on demand. This job runs on a schedule only — it is not a PR
+# check and blocks nothing. Wall-clock numbers on shared runners carry
+# 20-40% jitter (ADR-0008 §3), so reports are informational: they record
+# median/p95 wall time, child peak RSS (wait4 ru_maxrss; reported RSS is
+# max(child, harness at fork), so values at/below the harness floor are
+# upper bounds), output determinism, and finding counts for human triage.
+# Absolute ADR-0008 ceilings are reported against (--max-rss-mib and
+# --max-wall-ms), not gated on, in this job.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      files:
+        description: "Largest synthetic repo size"
+        default: "100000"
+      runs:
+        description: "Measured repetitions per scenario"
+        default: "20"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  benchmarks:
+    name: synthetic benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --locked --release
+      - name: Run benchmark harness tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_bench.py'
+          python3 -m unittest discover -s scripts -p 'test_noise_gate.py'
+          python3 -m unittest discover -s scripts -p 'test_synthetic.py'
+      - name: Run synthetic benchmarks
+        env:
+          BENCH_FILES: ${{ inputs.files }}
+          BENCH_RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          files="${BENCH_FILES:-100000}"
+          runs="${BENCH_RUNS:-20}"
+          case "$files" in
+            ''|*[!0-9]*) echo "ERROR: files must be digits, got '$files'" >&2; exit 2 ;;
+          esac
+          case "$runs" in
+            ''|*[!0-9]*) echo "ERROR: runs must be digits, got '$runs'" >&2; exit 2 ;;
+          esac
+          files=$((10#$files))
+          runs=$((10#$runs))
+          mkdir -p artifacts
+          : > bench-summary.txt
+          {
+            echo "# synvak benchmarks (informational, ADR-0008 §3)"
+            echo "Weekly schedule/manual run; blocks no PR. Wall-clock deltas on shared runners are noisy — triage by hand before acting."
+          } >> "$GITHUB_STEP_SUMMARY"
+          bench() {
+            # $1 = report name, $2 = summary label, remaining args forwarded to bench.py
+            # Output is buffered and appended to the summary together with
+            # its heading after the run, so a failed scenario never leaves
+            # an empty heading behind (its error output is kept instead).
+            name="$1"; label="$2"; shift 2
+            log="$(mktemp)"
+            rc=0
+            python3 scripts/bench.py --binary target/release/synvak --exact-rss \
+              --runs "$runs" --warmup 1 --report-out "artifacts/$name.json" "$@" \
+              >"$log" 2>&1 || rc=$?
+            {
+              echo ""
+              echo "### $name — $label"
+              cat "$log"
+            } >> "$GITHUB_STEP_SUMMARY"
+            tee -a bench-summary.txt < "$log"
+            rm -f "$log"
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          }
+          sizes="10000"
+          if [ "$files" != "10000" ]; then
+            sizes="$sizes $files"
+          fi
+          for size in $sizes; do
+            repo="$RUNNER_TEMP/synth-$size"
+            python3 scripts/make-synthetic-repo.py "$repo" --files "$size"
+            bench "audit-uniform-$size" "repo=$repo mode=audit files=$size" \
+              --repo "$repo" --mode audit --max-rss-mib 256 --max-wall-ms 10000
+            bench "diff-uniform-$size" "repo=$repo mode=diff files=$size" \
+              --repo "$repo" --mode diff --max-rss-mib 384 --max-wall-ms 2000
+          done
+          for scenario in catalog-heavy padding symlink blob-bomb; do
+            repo="$RUNNER_TEMP/synth-10000-$scenario"
+            python3 scripts/make-synthetic-repo.py "$repo" \
+              --files 10000 --scenario "$scenario"
+            bench "audit-$scenario-10000" "repo=$repo mode=audit files=10000" \
+              --repo "$repo" --mode audit --max-rss-mib 256 --max-wall-ms 10000
+            bench "diff-$scenario-10000" "repo=$repo mode=diff files=10000" \
+              --repo "$repo" --mode diff --max-rss-mib 384 --max-wall-ms 2000
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmarks-${{ github.run_id }}
+          path: artifacts/*.json
+          if-no-files-found: warn
