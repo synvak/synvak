@@ -94,6 +94,33 @@ class BuildNpmTest(unittest.TestCase):
         self.build()
         self.assertEqual(self.launch("term").returncode, -15)
 
+    @unittest.skipUnless(NODE and os.name == "posix", "needs node and a POSIX shell")
+    def test_launcher_never_runs_a_binary_from_a_relative_node_path(self):
+        self.build()
+        repo = self.out / "repo"
+        for package in self.out.glob("*-*"):
+            shutil.copytree(package, repo / "node_modules" / "@synvak" / package.name)
+        command = [NODE, self.out / "synvak" / "bin" / "synvak.js"]
+        env = {**os.environ, "NODE_PATH": "node_modules"}
+        result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (3, ""))
+        self.assertIn("NODE_PATH", result.stderr)
+
+    @unittest.skipUnless(NODE and os.name == "posix", "needs node and a POSIX shell")
+    def test_launcher_forwards_a_signal_to_the_binary(self):
+        self.build()
+        for package in self.out.glob("*-*"):
+            shutil.copytree(package, self.out / "node_modules" / "@synvak" / package.name)
+        for binary in self.out.glob("node_modules/@synvak/*/bin/synvak"):
+            binary.write_text("#!/bin/sh\necho $$\nexec sleep 30\n")
+        command = [NODE, self.out / "synvak" / "bin" / "synvak.js"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as launcher:
+            child = int(launcher.stdout.readline())
+            launcher.terminate()
+            self.assertEqual(launcher.wait(10), -15)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 9)
+
     @unittest.skipUnless(NODE, "needs node")
     def test_launcher_without_a_binary_is_an_environment_error(self):
         self.build()
