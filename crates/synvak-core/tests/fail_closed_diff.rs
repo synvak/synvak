@@ -533,10 +533,11 @@ fn diff_changed_strict_json_syntax_error_stays_high() {
 fn diff_unchanged_config_the_tool_may_read_stays_high() {
     let depth = MAX_JSON_DEPTH + 1;
     let deep = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-    let cases: [(&[u8], &[u8]); 6] = [
+    let cases: [(&[u8], &[u8]); 7] = [
         // `JSON.parse` accepts a lone surrogate, so npm and Claude Code do too.
         (b"composer.json", br#"{"d":"\ud83d"}"#),
         (b"composer.json", br#"{"d":"\ude00"}"#),
+        (b"composer.json", b"{\"d\":\"\t\"}"),
         // npm strips a leading BOM; the rule is the same for every strict file.
         (b"composer.json", b"\xef\xbb\xbf{}"),
         (b"composer.json", deep.as_bytes()),
