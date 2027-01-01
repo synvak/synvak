@@ -25,15 +25,51 @@ pub(super) enum Target {
     Group,
 }
 
-/// Extracts the bounded excerpt for `entry` from parsed `root`.
-pub(crate) fn extract(entry: &Entry, root: &JsonNode) -> Option<CommandMark> {
-    extract_counted(entry, root).0
+/// Extracts every bounded excerpt `entry` selects in `root`, in document order.
+///
+/// Each mark carries `more = 0`; callers that show a single excerpt derive the
+/// hidden count from the list length.
+pub(crate) fn extract_all(entry: &Entry, root: &JsonNode) -> Vec<CommandMark> {
+    run(entry, root)
+        .0
+        .into_iter()
+        .map(|display| CommandMark {
+            text: display.text,
+            more: 0,
+            cut: display.cut,
+        })
+        .collect()
 }
 
-/// Same as [`extract`], also returning the steps consumed.
+/// Same as [`extract_all`], summarized as the first excerpt plus the hidden
+/// count, also returning the steps consumed.
+#[cfg(test)]
 pub(crate) fn extract_counted(entry: &Entry, root: &JsonNode) -> (Option<CommandMark>, u32) {
+    let (all, steps) = run(entry, root);
+    let result = all.first().map(|display| CommandMark {
+        text: display.text.clone(),
+        more: count_beyond_first(all.len()),
+        cut: display.cut,
+    });
+    (result, steps)
+}
+
+/// Summarizes every selected excerpt as the first one plus the hidden count.
+pub(crate) fn summarize(all: &[CommandMark]) -> Option<CommandMark> {
+    all.first().map(|first| CommandMark {
+        text: first.text.clone(),
+        more: count_beyond_first(all.len()),
+        cut: first.cut,
+    })
+}
+
+fn count_beyond_first(len: usize) -> u32 {
+    u32::try_from(len.saturating_sub(1)).unwrap_or(u32::MAX)
+}
+
+fn run(entry: &Entry, root: &JsonNode) -> (Vec<format::Display>, u32) {
     if entry.script_ref_fields.is_empty() {
-        return (None, 0);
+        return (Vec::new(), 0);
     }
     let mut collector = Collector::new(&entry.matchers);
     for op in operations(&entry.script_ref_fields) {
@@ -46,12 +82,7 @@ pub(crate) fn extract_counted(entry: &Entry, root: &JsonNode) -> (Option<Command
         }
     }
     let steps = MAX_COMMAND_WORK.saturating_sub(collector.remaining);
-    let result = collector.first.map(|display| CommandMark {
-        text: display.text,
-        more: collector.extra,
-        cut: display.cut,
-    });
-    (result, steps)
+    (collector.all, steps)
 }
 
 fn operations(fields: &[Vec<String>]) -> Vec<Op<'_>> {

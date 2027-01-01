@@ -12,6 +12,8 @@ use crate::analyzers::signals::SVK_AUTORUN_MATCH;
 use crate::analyzers::snapshot::TreeSnapshot;
 use crate::escape::EscapedText;
 use crate::finding::Finding;
+
+mod excerpt;
 use crate::git::TreeStore;
 use crate::parsers::{JsonDocument, JsonMode, JsonNode, JsonValue};
 
@@ -107,7 +109,22 @@ impl<'a, S: TreeStore> Launcher<'a, S> {
             return finding;
         };
         if head_enc != base_enc {
-            return finding;
+            // The selected commands changed: name the first head excerpt that
+            // base did not have, so an added server is not hidden behind the
+            // unchanged one that appears first in the file.
+            let base_marks =
+                self.base_cache
+                    .all_commands_for_entry(&base_entry.id, mode, entry, &base_doc.root);
+            let head_marks =
+                self.head_cache
+                    .all_commands_for_entry(&head_entry.id, mode, entry, &head_doc.root);
+            return match excerpt::changed_excerpt(&base_marks, &head_marks) {
+                Some(command) => Finding {
+                    command: Some(command),
+                    ..finding
+                },
+                None => finding,
+            };
         }
         let Some(snippet) = self.cached_snippet(
             &head_entry.id,
@@ -189,7 +206,7 @@ fn selected_encoding(doc: &JsonDocument, entry: &Entry) -> Option<Vec<u8>> {
             .any(|p| matches!(p.first().map(String::as_str), Some("[]" | "*")));
     let mut out = Vec::new();
     if whole {
-        encode_value(&doc.root, &mut out)?;
+        excerpt::encode_value(&doc.root, &mut out)?;
         return Some(out);
     }
     for path in paths {
@@ -197,7 +214,7 @@ fn selected_encoding(doc: &JsonDocument, entry: &Entry) -> Option<Vec<u8>> {
         collect_selected(&doc.root, path, &mut matches);
         out.extend_from_slice(&(matches.len() as u64).to_le_bytes());
         for node in matches {
-            encode_value(node, &mut out)?;
+            excerpt::encode_value(node, &mut out)?;
         }
     }
     Some(out)
@@ -226,42 +243,6 @@ fn collect_selected<'a>(node: &'a JsonNode, selector: &[String], out: &mut Vec<&
         }
         _ => {}
     }
-}
-
-fn encode_value(node: &JsonNode, out: &mut Vec<u8>) -> Option<()> {
-    match &node.value {
-        JsonValue::Null => out.push(0),
-        JsonValue::Bool(b) => out.extend_from_slice(&[1, u8::from(*b)]),
-        JsonValue::Int(i) => {
-            out.push(2);
-            out.extend_from_slice(&i.to_le_bytes());
-        }
-        // `JsonValue::Number` is never equal (ADR-0006 determinism; no floats).
-        JsonValue::Number => return None,
-        JsonValue::Str(s) => {
-            out.push(4);
-            out.extend_from_slice(&(s.len() as u64).to_le_bytes());
-            out.extend_from_slice(s.as_bytes());
-        }
-        JsonValue::Array(items) => {
-            out.push(5);
-            out.extend_from_slice(&(items.len() as u64).to_le_bytes());
-            for item in items {
-                encode_value(item, out)?;
-            }
-        }
-        JsonValue::Object(entries) => {
-            out.push(6);
-            out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
-            for entry in entries {
-                let key = entry.key.as_bytes();
-                out.extend_from_slice(&(key.len() as u64).to_le_bytes());
-                out.extend_from_slice(key);
-                encode_value(&entry.value, out)?;
-            }
-        }
-    }
-    Some(())
 }
 
 /// Bounded escaped snippet naming changed top-level keys without cloning them.

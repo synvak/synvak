@@ -86,11 +86,11 @@ Many developer tools run code from files inside a repository with no explicit co
 
 Download the archive for your platform from the [latest GitHub Release](https://github.com/synvak/synvak/releases/latest):
 
-- Linux: `synvak-v0.2.1-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.2.1-aarch64-unknown-linux-musl.tar.gz`
-- macOS: `synvak-v0.2.1-x86_64-apple-darwin.tar.gz`, `synvak-v0.2.1-aarch64-apple-darwin.tar.gz`
-- Windows: `synvak-v0.2.1-x86_64-pc-windows-msvc.zip`
+- Linux: `synvak-v0.2.2-x86_64-unknown-linux-musl.tar.gz`, `synvak-v0.2.2-aarch64-unknown-linux-musl.tar.gz`
+- macOS: `synvak-v0.2.2-x86_64-apple-darwin.tar.gz`, `synvak-v0.2.2-aarch64-apple-darwin.tar.gz`
+- Windows: `synvak-v0.2.2-x86_64-pc-windows-msvc.zip`
 
-Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.2.1.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
+Each release also publishes `SHA256SUMS`, a CycloneDX SBOM (`synvak-v0.2.2.cdx.json`), GitHub Artifact Attestations (SLSA build provenance), and the canonical `synvak-db.json` snapshot.
 
 Verify checksums:
 
@@ -101,7 +101,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 Verify SLSA build provenance with the GitHub CLI:
 
 ```sh
-gh attestation verify synvak-v0.2.1-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
+gh attestation verify synvak-v0.2.2-x86_64-unknown-linux-musl.tar.gz --repo synvak/synvak
 ```
 
 ### Build from source
@@ -287,7 +287,7 @@ Fatal errors (`2`, `3`) always take precedence over `0` and `1` ([ADR-0009](docs
 
 ## What synvak detects
 
-`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, the `agent.gemini.*` entries, and `agent.cursor.hooks` and `agent.cursor.mcp-servers` are new in `v0.2.0`; `agent.cursor.worktrees` and `pkg.npm.binding-gyp` are new in `v0.2.1`; `agent.cursor.rules` is on `main` and not released yet.
+`synvak.toml` and `--config`, `SVK5006`, `SVK9004`, `SVK9005`, the `agent.gemini.*` entries, and `agent.cursor.hooks` and `agent.cursor.mcp-servers` are new in `v0.2.0`; `agent.cursor.worktrees` and `pkg.npm.binding-gyp` are new in `v0.2.1`; `agent.cursor.rules` is new in `v0.2.2`.
 
 Signal IDs are permanent and opaque (`SVK1001`–`SVK9999`), never deleted or reused:
 

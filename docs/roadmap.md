@@ -9,7 +9,8 @@ What `synvak` does next, step by step and in order. There are no dates: a versio
 
 ## Where Things Stand
 
-- **`v0.2.1`:** fixes for CLI repository discovery and revision syntax, `.gitattributes`, JSON launcher messages, and X25 severity, plus 26 database entries (adding `binding.gyp`, `.cursor/worktrees.json`, and Cursor as a second tool for Claude Code hooks). It is published (step 0.2-D8 done) and is the latest release on [GitHub Releases](https://github.com/synvak/synvak/releases).
+- **`v0.2.1`:** fixes for CLI repository discovery and revision syntax, `.gitattributes`, JSON launcher messages, and X25 severity, plus 26 database entries (adding `binding.gyp`, `.cursor/worktrees.json`, and Cursor as a second tool for Claude Code hooks). It is published (step 0.2-D8 done) and was the latest release on [GitHub Releases](https://github.com/synvak/synvak/releases).
+- **`v0.2.2`:** Cursor project rules (`agent.cursor.rules`, `low`), text findings that say who runs each command and when with bounded excerpts, lower noise in `diff` for unchanged strict JSON syntax errors, the remaining Claude Code launcher keys, and npm packaging of the released binaries. Prepared; the maintainer signs and pushes the `v0.2.2` tag to publish.
 
 Promised in an ADR and not built yet:
 
