@@ -294,7 +294,7 @@ impl<Id: Ord> JsonCache<Id> {
             Err(err) => CachedJson::ParseError {
                 line: err.span.line,
                 column: err.span.column,
-                message: json_error_message(mode, err.kind),
+                message: json_error_message(mode, err.kind, &bytes),
             },
         };
         self.entries.insert(key, outcome.clone());

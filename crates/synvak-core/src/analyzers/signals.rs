@@ -140,9 +140,15 @@ pub(crate) const MALFORMED_JSON_MSG: &str = "tier-1 strict JSON syntax error";
 /// Returns the message for a config that failed to parse.
 ///
 /// The real tool may still read a JSONC file with errors, one past a parser
-/// limit, or one with invalid UTF-8, so none of them is called malformed.
-pub(super) const fn json_error_message(mode: JsonMode, kind: JsonErrorKind) -> &'static str {
+/// limit, or one with a leading BOM or invalid UTF-8, so none of them is
+/// called malformed.
+pub(super) fn json_error_message(
+    mode: JsonMode,
+    kind: JsonErrorKind,
+    bytes: &[u8],
+) -> &'static str {
     match (mode, kind) {
+        _ if bytes.starts_with(b"\xef\xbb\xbf") => "tier-1 JSON/JSONC parse failure",
         (JsonMode::Jsonc, _)
         | (
             _,

@@ -533,7 +533,12 @@ fn diff_changed_strict_json_syntax_error_stays_high() {
 fn diff_unchanged_config_the_tool_may_read_stays_high() {
     let depth = MAX_JSON_DEPTH + 1;
     let deep = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-    let cases: [(&[u8], &[u8]); 3] = [
+    let cases: [(&[u8], &[u8]); 4] = [
+        // npm strips a leading BOM and runs the scripts.
+        (
+            b"package.json",
+            b"\xef\xbb\xbf{\"scripts\":{\"postinstall\":\"node x.js\"}}",
+        ),
         (b"composer.json", deep.as_bytes()),
         (
             b"composer.json",
